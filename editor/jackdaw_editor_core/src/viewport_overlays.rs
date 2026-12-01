@@ -478,10 +478,18 @@ fn marker_color(is_selected: bool) -> Color {
     }
 }
 
+/// Filter matching scene-authored entities loaded from a `.bsn` document
+/// ([`jackdaw_bsn::AstNodeRef`]) as well as freshly spawned templates carrying
+/// `Marker` before document registration, while excluding editor-internal
+/// entities ([`crate::EditorEntity`]).
+type SceneAuthoredFilter<Marker> = (
+    Or<(With<jackdaw_bsn::AstNodeRef>, With<Marker>)>,
+    Without<crate::EditorEntity>,
+);
+
 /// Point light: three axis-aligned circles at range radius. Filtered
-/// by the [`SceneLight`](crate::entity_ops::SceneLight) marker so
-/// editor-local lights (e.g. the material-preview rig) stay out of
-/// the main viewport.
+/// to scene-authored lights so editor-local lights (e.g. the
+/// material-preview rig) stay out of the main viewport.
 fn draw_point_light_gizmo(
     mut gizmos: Gizmos<EntityGizmoGroup>,
     settings: Res<OverlaySettings>,
@@ -494,7 +502,7 @@ fn draw_point_light_gizmo(
             &InheritedVisibility,
             Has<Selected>,
         ),
-        With<crate::entity_ops::SceneLight>,
+        SceneAuthoredFilter<crate::entity_ops::SceneLight>,
     >,
 ) {
     for (_entity, light, tf, inherited_vis, selected) in &query {
@@ -537,7 +545,7 @@ fn draw_spot_light_gizmo(
             &InheritedVisibility,
             Has<Selected>,
         ),
-        With<crate::entity_ops::SceneLight>,
+        SceneAuthoredFilter<crate::entity_ops::SceneLight>,
     >,
 ) {
     for (light, tf, inherited_vis, selected) in &query {
@@ -580,7 +588,10 @@ fn draw_dir_light_gizmo(
     camera_query: Query<(&GlobalTransform, &Projection), With<MainViewportCamera>>,
     query: Query<
         (&GlobalTransform, &InheritedVisibility, Has<Selected>),
-        (With<DirectionalLight>, With<crate::entity_ops::SceneLight>),
+        (
+            With<DirectionalLight>,
+            SceneAuthoredFilter<crate::entity_ops::SceneLight>,
+        ),
     >,
 ) {
     for (tf, inherited_vis, selected) in &query {
@@ -604,10 +615,18 @@ fn draw_dir_light_gizmo(
     }
 }
 
-/// Camera frustum. Filtered by
-/// [`SceneCamera`](crate::entity_ops::SceneCamera) so the main
-/// viewport camera and the material-preview camera don't get a
-/// frustum gizmo.
+type CameraGizmoFilter = (
+    Or<(
+        With<Camera3d>,
+        With<Camera2d>,
+        With<crate::entity_ops::SceneCamera>,
+    )>,
+    SceneAuthoredFilter<crate::entity_ops::SceneCamera>,
+);
+
+/// Camera frustum. Filtered to scene-authored cameras (`.bsn` document
+/// nodes or [`SceneCamera`](crate::entity_ops::SceneCamera)) so the main
+/// viewport camera and preview cameras don't get a frustum gizmo.
 fn draw_camera_gizmo(
     mut gizmos: Gizmos<EntityGizmoGroup>,
     settings: Res<OverlaySettings>,
@@ -619,7 +638,7 @@ fn draw_camera_gizmo(
             &InheritedVisibility,
             Has<Selected>,
         ),
-        With<crate::entity_ops::SceneCamera>,
+        CameraGizmoFilter,
     >,
 ) {
     for (projection, tf, inherited_vis, selected) in &query {
@@ -781,7 +800,13 @@ fn draw_audio_source_marker(
 /// viewport camera the volumetric-fog pass so the fog is visible.
 fn ensure_volumetric_fog(
     mut commands: Commands,
-    fog_volumes: Query<(), With<crate::entity_ops::SceneFogVolume>>,
+    fog_volumes: Query<
+        (),
+        (
+            With<FogVolume>,
+            SceneAuthoredFilter<crate::entity_ops::SceneFogVolume>,
+        ),
+    >,
     cameras: Query<Entity, (With<MainViewportCamera>, Without<VolumetricFog>)>,
 ) {
     if fog_volumes.is_empty() {
@@ -796,15 +821,18 @@ fn ensure_volumetric_fog(
 
 /// Fog volume: small constant-size marker so it stays findable, plus
 /// the actual volume box (unit cube scaled by `Transform.scale`) when
-/// selected or the bounding-box override is on. Filtered by the
-/// [`SceneFogVolume`](crate::entity_ops::SceneFogVolume) marker.
+/// selected or the bounding-box override is on. Filtered to
+/// scene-authored fog volumes.
 fn draw_fog_volume_gizmo(
     mut gizmos: Gizmos<EntityGizmoGroup>,
     settings: Res<OverlaySettings>,
     camera_query: Query<(&GlobalTransform, &Projection), With<MainViewportCamera>>,
     query: Query<
         (&GlobalTransform, &InheritedVisibility, Has<Selected>),
-        (With<FogVolume>, With<crate::entity_ops::SceneFogVolume>),
+        (
+            With<FogVolume>,
+            SceneAuthoredFilter<crate::entity_ops::SceneFogVolume>,
+        ),
     >,
 ) {
     for (global, inherited_vis, selected) in &query {
@@ -1357,5 +1385,111 @@ mod axis_label_tests {
                 "an axis label must be Pickable::IGNORE, or it dead-zones the viewport corner",
             );
         }
+    }
+}
+
+/// `.bsn` saves strip `jackdaw_editor_core::*` markers (`SceneCamera`,
+/// `SceneLight`, `SceneFogVolume`), so loaded scene entities only carry
+/// `AstNodeRef` plus their Bevy components. Overlay gizmos must still match
+/// them while ignoring `EditorEntity` cameras and lights.
+#[cfg(test)]
+mod scene_authored_gizmo_tests {
+    use super::*;
+
+    #[test]
+    fn bsn_loaded_cameras_and_lights_match_gizmo_filters_while_editor_entities_do_not() {
+        let mut world = World::new();
+        let cam_ast_node = world.spawn_empty().id();
+        let sun_ast_node = world.spawn_empty().id();
+
+        let bsn_camera = world
+            .spawn((
+                Camera3d::default(),
+                Visibility::Visible,
+                jackdaw_bsn::AstNodeRef {
+                    patches_entity: cam_ast_node,
+                },
+            ))
+            .id();
+        let template_camera = world
+            .spawn((
+                Camera3d::default(),
+                Visibility::Visible,
+                crate::entity_ops::SceneCamera,
+            ))
+            .id();
+        let editor_camera = world
+            .spawn((
+                Camera3d::default(),
+                Visibility::Visible,
+                crate::EditorEntity,
+            ))
+            .id();
+
+        let matched_cameras: Vec<Entity> = world
+            .query_filtered::<Entity, CameraGizmoFilter>()
+            .iter(&world)
+            .collect();
+        assert!(
+            matched_cameras.contains(&bsn_camera),
+            "a camera loaded from .bsn without SceneCamera must draw a camera gizmo",
+        );
+        assert!(
+            matched_cameras.contains(&template_camera),
+            "a newly spawned SceneCamera must draw a camera gizmo",
+        );
+        assert!(
+            !matched_cameras.contains(&editor_camera),
+            "editor-owned cameras must never draw a scene camera gizmo",
+        );
+
+        let bsn_sun = world
+            .spawn((
+                DirectionalLight::default(),
+                jackdaw_bsn::AstNodeRef {
+                    patches_entity: sun_ast_node,
+                },
+            ))
+            .id();
+        let editor_light = world
+            .spawn((DirectionalLight::default(), crate::EditorEntity))
+            .id();
+
+        let matched_dir_lights: Vec<Entity> = world
+            .query_filtered::<Entity, (
+                With<DirectionalLight>,
+                SceneAuthoredFilter<crate::entity_ops::SceneLight>,
+            )>()
+            .iter(&world)
+            .collect();
+        assert!(matched_dir_lights.contains(&bsn_sun));
+        assert!(!matched_dir_lights.contains(&editor_light));
+    }
+
+    #[test]
+    fn bsn_loaded_fog_volume_enables_volumetric_fog_on_viewport_camera() {
+        let mut app = App::new();
+        app.add_systems(Update, ensure_volumetric_fog);
+        let ast_node = app.world_mut().spawn_empty().id();
+        let viewport_cam = app.world_mut().spawn(MainViewportCamera).id();
+        app.world_mut()
+            .spawn((FogVolume::default(), crate::EditorEntity));
+        app.update();
+        assert!(
+            !app.world().entity(viewport_cam).contains::<VolumetricFog>(),
+            "an editor-owned fog volume must not touch viewport cameras",
+        );
+
+        app.world_mut().spawn((
+            FogVolume::default(),
+            jackdaw_bsn::AstNodeRef {
+                patches_entity: ast_node,
+            },
+        ));
+        app.update();
+        assert!(
+            app.world().entity(viewport_cam).contains::<VolumetricFog>(),
+            "a .bsn-loaded fog volume without SceneFogVolume must enable VolumetricFog",
+        );
     }
 }
