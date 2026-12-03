@@ -95,6 +95,11 @@ pub struct NavInputContext;
 #[require(InputContext)]
 pub struct PointerInputContext;
 
+/// Root of an input context initialized once for the editor process.
+/// Its actions and bindings are shared by every project opened in that process.
+#[derive(Component)]
+pub(crate) struct PersistentInputContext;
+
 // ---- Entities that carry the contexts ----
 
 /// Resource that holds the entity owning the modal context.
@@ -183,6 +188,7 @@ pub(crate) fn spawn_contexts(
             ContextActivity::INACTIVE,
             Name::new("ModalInputContext"),
             crate::EditorEntity,
+            PersistentInputContext,
         ))
         .id();
 
@@ -203,6 +209,7 @@ pub(crate) fn spawn_contexts(
             // Default priority = 0 (low).
             Name::new("NavInputContext"),
             crate::EditorEntity,
+            PersistentInputContext,
         ))
         .id();
 
@@ -270,6 +277,7 @@ pub(crate) fn spawn_contexts(
             PointerInputContext,
             Name::new("PointerInputContext"),
             crate::EditorEntity,
+            PersistentInputContext,
         ))
         .id();
 

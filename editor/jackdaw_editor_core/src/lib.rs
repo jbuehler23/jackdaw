@@ -1612,9 +1612,13 @@ fn cleanup_editor(world: &mut World) {
     // 1. Clear scene entities
     scene_io::clear_scene_entities(world);
 
-    // 2. Despawn all EditorEntity entities
+    // 2. Tear down editor entities owned by the project. The startup input
+    // contexts retain the action IDs used by the active keymap.
     let editor_entities: Vec<Entity> = world
-        .query_filtered::<Entity, With<EditorEntity>>()
+        .query_filtered::<Entity, (
+            With<EditorEntity>,
+            Without<input_contexts::PersistentInputContext>,
+        )>()
         .iter(world)
         .collect();
     for entity in editor_entities {

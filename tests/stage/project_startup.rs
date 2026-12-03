@@ -441,6 +441,164 @@ fn going_home_forgets_the_projects_types() {
 }
 
 #[test]
+fn viewport_mouse_look_survives_returning_home_and_reopening_a_project() {
+    use bevy::{
+        input::{
+            ButtonState,
+            mouse::{MouseButtonInput, MouseMotion},
+        },
+        ui::{UiGlobalTransform, widget::ViewportNode},
+        window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    };
+    use jackdaw::{
+        AppState,
+        input_contexts::{ModalContextEntity, NavContextEntity, PointerContextEntity},
+        project_select::PendingAutoOpen,
+        viewport::{MainViewportCamera, SceneViewport},
+    };
+
+    let project = project_with_tabs(&["a"]);
+    let mut app = editor_opening(project.path());
+    for _ in 0..16 {
+        app.update();
+    }
+    let contexts = [
+        app.world().resource::<NavContextEntity>().0,
+        app.world().resource::<PointerContextEntity>().0,
+        app.world().resource::<ModalContextEntity>().0,
+    ];
+
+    for round in 0..=2 {
+        let world = app.world_mut();
+        assert_eq!(*world.resource::<State<AppState>>().get(), AppState::Editor);
+        for context in contexts {
+            assert!(
+                world.get_entity(context).is_ok(),
+                "input context lost in round {round}"
+            );
+        }
+
+        let (panel, camera) = world
+            .query_filtered::<(Entity, &ViewportNode), With<SceneViewport>>()
+            .iter(world)
+            .find_map(|(panel, node)| {
+                let camera = node.camera?;
+                world.get::<MainViewportCamera>(camera)?;
+                Some((panel, camera))
+            })
+            .expect("project has a 3D viewport");
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window");
+        // Target the real layout. A headless UI update can recompute layout
+        // between the press and motion events.
+        let layout = world.get::<ComputedNode>(panel).unwrap();
+        assert!(
+            layout.size().min_element() > 0.0,
+            "viewport was not laid out"
+        );
+        let centre = world.get::<UiGlobalTransform>(panel).unwrap().translation
+            * layout.inverse_scale_factor();
+        world
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(Some(centre));
+        // Begin with focus in the viewport, as after clicking out of a field.
+        world
+            .resource_mut::<bevy::input_focus::InputFocus>()
+            .clear();
+
+        let before = world.get::<Transform>(camera).unwrap().rotation;
+        world.write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window,
+        });
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<jackdaw::viewport::ActiveViewport>()
+                .camera,
+            Some(camera),
+            "press did not target the 3D viewport in round {round}"
+        );
+        assert!(
+            app.world()
+                .resource::<jackdaw::viewport::CameraFlyActive>()
+                .0
+        );
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::new(80.0, 20.0),
+        });
+        app.update();
+        let after = app.world().get::<Transform>(camera).unwrap().rotation;
+        let nav = app
+            .world()
+            .resource::<jackdaw::jackdaw_camera::CameraNavInput>();
+        let enabled = app
+            .world()
+            .get::<jackdaw::jackdaw_camera::JackdawCameraSettings>(camera)
+            .unwrap()
+            .enabled;
+        let projection = app.world().get::<Projection>(camera).unwrap();
+        assert!(nav.fly_active, "fly action was inactive in round {round}");
+        assert_eq!(
+            nav.look_delta,
+            Vec2::new(80.0, 20.0),
+            "mouse delta did not reach the camera bridge in round {round}"
+        );
+        assert!(enabled, "camera was disabled in round {round}");
+        assert!(
+            matches!(projection, Projection::Perspective(_)),
+            "expected a perspective camera in round {round}"
+        );
+        assert!(
+            before.angle_between(after).abs() > 0.05,
+            "camera did not turn in round {round}"
+        );
+        assert_eq!(
+            app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+            CursorGrabMode::Locked
+        );
+
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Released,
+            window,
+        });
+        app.update();
+        // Cursor synchronization can run before the viewport's input pass.
+        app.update();
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        assert!(cursor.visible, "cursor stayed hidden in round {round}");
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+
+        if round < 2 {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(AppState::ProjectSelect);
+            app.update();
+            assert_eq!(
+                *app.world().resource::<State<AppState>>().get(),
+                AppState::ProjectSelect
+            );
+            assert!(
+                app.world().get_entity(camera).is_err(),
+                "old project camera was retained"
+            );
+            app.world_mut().insert_resource(PendingAutoOpen {
+                path: project.path().to_path_buf(),
+                skip_build: true,
+            });
+            for _ in 0..16 {
+                app.update();
+            }
+        }
+    }
+}
+
+#[test]
 fn going_home_closes_the_projects_tabs() {
     let project = project_with_tabs(&["a", "b"]);
     let mut app = editor_opening(project.path());
