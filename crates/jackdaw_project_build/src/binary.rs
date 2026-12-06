@@ -1,6 +1,7 @@
 //! Builds a project as its own cargo binary. The project is a normal Bevy
 //! app, so `cargo build` in the project root is the whole build.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -562,8 +563,12 @@ const HOST_BUILD_VARS: &[&str] = &[
     "CARGO_BIN_NAME",
     "CARGO_PRIMARY_PACKAGE",
     "CARGO_TARGET_TMPDIR",
-    // Set by `cargo run` for the process it launches; inheriting them would put
-    // the editor's dependency libraries on the project's search path.
+];
+
+/// Library search paths. `cargo run` puts the editor's own build directories
+/// on them for the process it launches, and the user's shell may hold entries
+/// a game needs to find system libraries.
+const LIBRARY_PATH_VARS: &[&str] = &[
     "LD_LIBRARY_PATH",
     "DYLD_LIBRARY_PATH",
     "DYLD_FALLBACK_LIBRARY_PATH",
@@ -581,7 +586,8 @@ const HOST_BUILD_PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_CFG_", "CARGO_FEATUR
 /// builds.
 ///
 /// `CARGO_HOME`, `RUSTUP_HOME` and `PATH` are deliberately kept: they locate the
-/// toolchain and the shared package cache.
+/// toolchain and the shared package cache. The library search paths are kept
+/// too, less the entries inside the editor's own cargo target directory.
 pub fn detach_from_host_build(command: &mut Command) {
     for variable in HOST_BUILD_VARS {
         command.env_remove(variable);
@@ -593,6 +599,58 @@ pub fn detach_from_host_build(command: &mut Command) {
             command.env_remove(&key);
         }
     }
+    for variable in LIBRARY_PATH_VARS {
+        match inherited_search_path(variable) {
+            Some(path) => command.env(variable, path),
+            None => command.env_remove(variable),
+        };
+    }
+}
+
+/// The value of a search path variable a build or a game should start from.
+///
+/// For the library path variables this is what the editor was started with,
+/// less the entries inside the editor's own cargo target directory.
+fn inherited_search_path(variable: &str) -> Option<OsString> {
+    let inherited = std::env::var_os(variable)?;
+    if !LIBRARY_PATH_VARS.contains(&variable) {
+        return Some(inherited);
+    }
+    let editor_target = std::env::current_exe()
+        .ok()
+        .and_then(|exe| cargo_target_dir_of(&exe));
+    without_entries_under(&inherited, editor_target.as_deref())
+}
+
+/// The cargo target directory `exe` was built into, when it sits in one.
+fn cargo_target_dir_of(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".rustc_info.json").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// `search_path` without the entries inside `excluded`, or `None` when nothing
+/// is left. Entries are compared with symlinks resolved, and an empty entry,
+/// which the loader reads as the working directory, is kept.
+fn without_entries_under(search_path: &OsStr, excluded: Option<&Path>) -> Option<OsString> {
+    let excluded = excluded.map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
+    let kept: Vec<PathBuf> = std::env::split_paths(search_path)
+        .filter(|entry| {
+            let Some(excluded) = &excluded else {
+                return true;
+            };
+            if entry.as_os_str().is_empty() {
+                return true;
+            }
+            let resolved = entry.canonicalize().unwrap_or_else(|_| entry.clone());
+            !resolved.starts_with(excluded)
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
 }
 
 /// Whether a variable describes this process's build rather than the
@@ -608,12 +666,20 @@ fn is_host_build_var(name: &str) -> bool {
 ///
 /// Keeps it from opening a console window of its own, detaches it from the
 /// editor's build environment, then puts the build's `deps/`
-/// on the dynamic library search path. One function rather than two calls at
-/// each site, because the detach clears the library-path variables.
+/// on the dynamic library search path.
 pub fn prepare_game_command(command: &mut Command, binary: &Path) {
     jackdaw_env::without_console_window(command);
     detach_from_host_build(command);
     apply_dynamic_library_path(command, binary);
+}
+
+/// `inherited` with `first` ahead of it.
+fn search_path_after(first: PathBuf, inherited: Option<OsString>) -> Option<OsString> {
+    let mut paths = vec![first];
+    if let Some(inherited) = &inherited {
+        paths.extend(std::env::split_paths(inherited));
+    }
+    std::env::join_paths(paths).ok()
 }
 
 /// The environment variable holding the dynamic library search path.
@@ -641,11 +707,7 @@ fn apply_dynamic_library_path(command: &mut Command, binary: &Path) {
         return;
     }
     let variable = dynamic_library_path_var();
-    let mut paths = vec![deps];
-    if let Some(existing) = std::env::var_os(variable) {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    if let Ok(joined) = std::env::join_paths(paths) {
+    if let Some(joined) = search_path_after(deps, inherited_search_path(variable)) {
         command.env(variable, joined);
     }
 }
@@ -736,7 +798,104 @@ mod tests {
         assert!(is_host_build_var("CARGO_TARGET_DIR"));
         assert!(is_host_build_var("CARGO_PKG_VERSION"));
         assert!(is_host_build_var("CARGO_FEATURE_DEFAULT"));
-        assert!(is_host_build_var("LD_LIBRARY_PATH"));
+    }
+
+    #[test]
+    fn a_library_path_keeps_the_users_entries_and_drops_the_editors_build() {
+        let target = Path::new("/work/jackdaw/target");
+        let inherited = std::env::join_paths([
+            Path::new("/work/jackdaw/target/debug/deps"),
+            Path::new("/nix/store/vulkan-loader/lib"),
+            Path::new("/work/jackdaw/target/debug"),
+            Path::new("/run/opengl-driver/lib"),
+        ])
+        .unwrap();
+        let kept = without_entries_under(&inherited, Some(target)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&kept).collect::<Vec<_>>(),
+            [
+                PathBuf::from("/nix/store/vulkan-loader/lib"),
+                PathBuf::from("/run/opengl-driver/lib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_library_path_is_kept_whole_for_an_installed_editor() {
+        let inherited = std::env::join_paths([
+            Path::new("/nix/store/vulkan-loader/lib"),
+            Path::new("/run/opengl-driver/lib"),
+        ])
+        .unwrap();
+        assert_eq!(
+            without_entries_under(&inherited, None).as_deref(),
+            Some(inherited.as_os_str())
+        );
+    }
+
+    #[test]
+    fn a_library_path_holding_only_the_editors_build_is_left_unset() {
+        let inherited =
+            std::env::join_paths([Path::new("/work/jackdaw/target/debug/deps")]).unwrap();
+        assert_eq!(
+            without_entries_under(&inherited, Some(Path::new("/work/jackdaw/target"))),
+            None
+        );
+    }
+
+    #[test]
+    fn an_editor_built_by_cargo_knows_its_target_directory() {
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(target.path().join(".rustc_info.json"), "{}").unwrap();
+        let exe = target.path().join("debug").join("jackdaw");
+        assert_eq!(cargo_target_dir_of(&exe).as_deref(), Some(target.path()));
+
+        let installed = tempfile::tempdir().unwrap();
+        assert_eq!(
+            cargo_target_dir_of(&installed.path().join("bin").join("jd")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_library_path_keeps_an_entry_for_the_working_directory() {
+        let inherited = OsString::from("/nix/store/vulkan-loader/lib:");
+        if cfg!(windows) {
+            return;
+        }
+        assert_eq!(
+            without_entries_under(&inherited, Some(Path::new("/work/jackdaw/target"))),
+            Some(inherited)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_build_reached_through_a_symlink_is_still_dropped() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("real-target");
+        std::fs::create_dir_all(target.join("debug/deps")).unwrap();
+        let link = home.path().join("tgt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let inherited =
+            std::env::join_paths([link.join("debug/deps"), PathBuf::from("/usr/lib")]).unwrap();
+        let kept = without_entries_under(&inherited, Some(&target)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&kept).collect::<Vec<_>>(),
+            [PathBuf::from("/usr/lib")]
+        );
+    }
+
+    #[test]
+    fn a_games_own_libraries_come_before_the_inherited_ones() {
+        let inherited = std::env::join_paths([Path::new("/usr/lib")]).unwrap();
+        let joined = search_path_after(PathBuf::from("/game/deps"), Some(inherited)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [PathBuf::from("/game/deps"), PathBuf::from("/usr/lib")]
+        );
+        let alone = search_path_after(PathBuf::from("/game/deps"), None).unwrap();
+        assert_eq!(alone, OsString::from("/game/deps"));
     }
 
     #[test]
