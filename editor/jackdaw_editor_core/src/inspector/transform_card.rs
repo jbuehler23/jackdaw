@@ -1,22 +1,17 @@
-﻿//! The `Transform` card shows translation, rotation in Euler degrees, the
+//! The `Transform` card shows translation, rotation in Euler degrees, the
 //! underlying quaternion, and scale. Dragging an Euler angle previews the
 //! rotation and commits a single undo step on release.
 
 use bevy::{
-    ecs::system::SystemState,
-    feathers::tokens as axis_colors,
-    input_focus::InputFocus,
-    prelude::*,
-    reflect::PartialReflect,
-    ui_widgets::ValueChange,
+    ecs::system::SystemState, feathers::tokens as axis_colors, input_focus::InputFocus, prelude::*,
+    reflect::PartialReflect, ui_widgets::ValueChange,
 };
 use jackdaw_feathers::{
-    tokens,
     icons::{EditorFont, IconFont},
     number_input::{
-        NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue,
-        is_scrubbing_or_focused,
+        NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue, is_scrubbing_or_focused,
     },
+    tokens,
 };
 
 use super::reflect_fields::spawn_card_field_row;
@@ -35,27 +30,45 @@ pub(crate) fn fill_transform_card_body(world: &mut World, source: Entity, body: 
         return;
     };
 
-    let editor_font = world.get_resource::<EditorFont>()
-        .map(|font| font.0.clone()).unwrap_or_default();
-    let icon_font = world.get_resource::<IconFont>()
-        .map(|font| font.0.clone()).unwrap_or_default();
-    let registry = world.get_resource::<AppTypeRegistry>()
-        .cloned().unwrap_or_default();
+    let editor_font = world
+        .get_resource::<EditorFont>()
+        .map(|font| font.0.clone())
+        .unwrap_or_default();
+    let icon_font = world
+        .get_resource::<IconFont>()
+        .map(|font| font.0.clone())
+        .unwrap_or_default();
+    let registry = world
+        .get_resource::<AppTypeRegistry>()
+        .cloned()
+        .unwrap_or_default();
 
     let mut state: SystemState<(Commands, Query<&Name>)> = SystemState::new(world);
 
     if let Ok((mut commands, names)) = state.get_mut(world) {
-        let reflected_row = |commands: &mut Commands,
-                             label: &str,
-                             path: &str,
-                             value: &dyn PartialReflect| {
-            spawn_card_field_row(
-                commands, body, label, value, path, source,
-                Transform::type_path(), &names, &registry, &editor_font, &icon_font,
-            );
-        };
+        let reflected_row =
+            |commands: &mut Commands, label: &str, path: &str, value: &dyn PartialReflect| {
+                spawn_card_field_row(
+                    commands,
+                    body,
+                    label,
+                    value,
+                    path,
+                    source,
+                    Transform::type_path(),
+                    &names,
+                    &registry,
+                    &editor_font,
+                    &icon_font,
+                );
+            };
 
-        reflected_row(&mut commands, "Translation", "translation", &transform.translation);
+        reflected_row(
+            &mut commands,
+            "Translation",
+            "translation",
+            &transform.translation,
+        );
         spawn_euler_row(&mut commands, body, source, transform.rotation);
         reflected_row(&mut commands, "Quaternion", "rotation", &transform.rotation);
         reflected_row(&mut commands, "Scale", "scale", &transform.scale);
@@ -71,32 +84,39 @@ fn euler_degrees(rotation: Quat) -> Vec3 {
 }
 
 fn spawn_euler_row(commands: &mut Commands, body: Entity, source: Entity, rotation: Quat) {
-    let column = commands.spawn((
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: px(tokens::SPACING_XS),
-            width: Val::Percent(100.0),
-            ..default()
-        },
-        ChildOf(body),
-    )).id();
+    let column = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(tokens::SPACING_XS),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+            ChildOf(body),
+        ))
+        .id();
 
     commands.spawn((
         Text::new("Rotation (°)"),
-        TextFont { font_size: tokens::TEXT_SIZE_SM, ..default() },
+        TextFont {
+            font_size: tokens::TEXT_SIZE_SM,
+            ..default()
+        },
         TextColor(tokens::TEXT_TERTIARY),
         ChildOf(column),
     ));
 
-    let axes_row = commands.spawn((
-        Node {
-            flex_direction: FlexDirection::Row,
-            column_gap: px(tokens::SPACING_MD),
-            width: Val::Percent(100.0),
-            ..default()
-        },
-        ChildOf(column),
-    )).id();
+    let axes_row = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: px(tokens::SPACING_MD),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+            ChildOf(column),
+        ))
+        .id();
 
     let degrees = euler_degrees(rotation);
     let axes = [
@@ -105,14 +125,16 @@ fn spawn_euler_row(commands: &mut Commands, body: Entity, source: Entity, rotati
         ("Z", axis_colors::TEXT_INPUT_Z_AXIS),
     ];
     for (axis, (label, color)) in axes.into_iter().enumerate() {
-        commands.spawn_scene(bsn! {
-            @ScrubNumberInput { @sigil_color: {color}, @label_text: {label} }
-        }).insert((
-            ChildOf(axes_row),
-            EulerAxisInput { source, axis },
-            NumberInputPrecision(2),
-            ScrubNumberInputValue::F64(f64::from(degrees[axis])),
-        ));
+        commands
+            .spawn_scene(bsn! {
+                @ScrubNumberInput { @sigil_color: {color}, @label_text: {label} }
+            })
+            .insert((
+                ChildOf(axes_row),
+                EulerAxisInput { source, axis },
+                NumberInputPrecision(2),
+                ScrubNumberInputValue::F64(f64::from(degrees[axis])),
+            ));
     }
 }
 
@@ -144,7 +166,11 @@ pub(super) fn on_euler_change(
     };
 
     let is_final = event.is_final;
-    *drag_start = if is_final { None } else { Some((widget, degrees)) };
+    *drag_start = if is_final {
+        None
+    } else {
+        Some((widget, degrees))
+    };
 
     degrees[input.axis] = value;
     let rotation = Quat::from_euler(
@@ -155,7 +181,8 @@ pub(super) fn on_euler_change(
     );
     let json = serde_json::json!(rotation.to_array());
 
-    commands.entity(widget)
+    commands
+        .entity(widget)
         .insert(ScrubNumberInputValue::F64(event.value));
 
     commands.queue(move |world: &mut World| {
