@@ -32,15 +32,15 @@ pub(super) fn update_color_picker_visuals(
             match sub.part.channel() {
                 None => {
                     if has_plane {
-                        widget.insert(ColorPlaneValue(Vec3::new(rgba[0], rgba[2], rgba[1])));
+                        widget.try_insert(ColorPlaneValue(Vec3::new(rgba[0], rgba[2], rgba[1])));
                     }
                     if has_swatch {
-                        widget.insert(ColorSwatchValue(color));
+                        widget.try_insert(ColorSwatchValue(color));
                     }
                 }
                 Some(channel) => {
                     if has_slider {
-                        widget.insert((SliderValue(rgba[channel]), SliderBaseColor(color)));
+                        widget.try_insert((SliderValue(rgba[channel]), SliderBaseColor(color)));
                     }
                 }
             }
@@ -60,5 +60,57 @@ pub(super) fn update_trigger_display(
             }
             **text = hex.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::SystemState;
+
+    use super::super::ColorPart;
+    use super::*;
+
+    #[test]
+    fn a_widget_despawned_before_its_colour_arrives_is_skipped() {
+        let mut world = World::new();
+        let state = ColorPickerState {
+            brightness: 1.0,
+            ..default()
+        };
+        let shown = Color::Srgba(state.to_srgba());
+        let picker = world.spawn(state).id();
+        let mut swatch = || {
+            world
+                .spawn((
+                    ColorSubWidget {
+                        picker,
+                        part: ColorPart::Whole,
+                    },
+                    ColorSwatchValue(Color::BLACK),
+                ))
+                .id()
+        };
+        let despawned = swatch();
+        let live = swatch();
+        assert_ne!(shown, Color::BLACK);
+
+        let mut state: SystemState<(
+            Commands,
+            Query<(Entity, &ColorPickerState), Changed<ColorPickerState>>,
+            Query<(
+                Entity,
+                &ColorSubWidget,
+                Has<ColorPlaneValue>,
+                Has<ColorSwatchValue>,
+                Has<SliderValue>,
+            )>,
+        )> = SystemState::new(&mut world);
+        let (commands, pickers, widgets) = state.get_mut(&mut world).unwrap();
+        update_color_picker_visuals(commands, pickers, widgets);
+
+        world.despawn(despawned);
+        state.apply(&mut world);
+
+        assert_eq!(world.get::<ColorSwatchValue>(live).unwrap().0, shown);
     }
 }
