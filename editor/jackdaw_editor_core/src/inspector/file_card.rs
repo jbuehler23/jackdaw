@@ -15,9 +15,7 @@ use bevy::prelude::*;
 use jackdaw_api::op::Operator as _;
 use jackdaw_feathers::button::{ButtonOperatorCall, ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::icons::{Icon, IconFont};
-use jackdaw_feathers::panel_card::{
-    DisclosureSection, PanelCardCollapseState, PanelCardProps, spawn_panel_card,
-};
+use jackdaw_feathers::panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card};
 use jackdaw_feathers::tokens;
 
 use crate::EditorEntity;
@@ -276,9 +274,6 @@ pub(crate) fn fill_file_card(world: &mut World, inspector: Entity, source: Entit
             ComponentName(title.clone()),
             ComponentDisplayTypePath(FILE_CARD_TYPE.to_string()),
         ));
-        commands
-            .entity(card.disclosure)
-            .insert(DisclosureSection(card.section));
         commands
             .entity(card.body)
             .insert(super::ComponentDisplayBody);

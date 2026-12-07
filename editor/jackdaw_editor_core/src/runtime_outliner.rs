@@ -11,7 +11,10 @@ use bevy::feathers::theme::ThemedText;
 use bevy::prelude::*;
 use bevy::ui_widgets::ToggleChecked;
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::panel_card::DisclosureSection;
+use jackdaw_feathers::icons::IconFont;
+use jackdaw_feathers::panel_card::{
+    DisclosureSection, PanelCardCollapseState, PanelCardProps, spawn_panel_card,
+};
 use jackdaw_feathers::tokens;
 use jackdaw_widgets::collapsible::CollapsibleSection;
 
@@ -198,17 +201,22 @@ fn spawn_missing_sections(world: &mut World) {
         .iter(world)
         .filter(|mount| !held.contains(mount))
         .collect();
+    let icon_font = world
+        .get_resource::<IconFont>()
+        .map(|font| font.0.clone())
+        .unwrap_or_default();
     for mount in bare {
         let mut commands = world.commands();
-        let (section, body) = jackdaw_feathers::collapsible::collapsible_section_open(
+        let card = spawn_panel_card(
             &mut commands,
-            "Runtime",
             mount,
-            false,
+            PanelCardProps::new("Runtime").default_collapsed(true),
+            &icon_font,
+            &PanelCardCollapseState::default(),
         );
-        commands.entity(section).insert((
+        commands.entity(card.section).insert((
             RuntimeGroupSection {
-                body,
+                body: card.body,
                 shown: None,
                 picked: None,
             },

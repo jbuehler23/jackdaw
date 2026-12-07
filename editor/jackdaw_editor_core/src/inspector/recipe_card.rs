@@ -11,6 +11,7 @@ use jackdaw_feathers::{
     field_row::{FieldRowProps, spawn_field_row},
     icons::{Icon, IconFont},
     number_input::{HardLimit, NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue},
+    panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card},
     text_edit::{
         TextEditCommitEvent, TextEditProps, TextEditWrapper, set_text_input_value, text_edit,
     },
@@ -249,9 +250,15 @@ fn spawn_steps(
     starter: bool,
     icon_font: &Handle<Font>,
 ) {
-    let (section, steps) =
-        jackdaw_feathers::collapsible::collapsible_section_open(commands, "Steps", body, false);
-    commands.entity(section).insert(RecipeSteps { root });
+    let card = spawn_panel_card(
+        commands,
+        body,
+        PanelCardProps::new("Steps").default_collapsed(true),
+        icon_font,
+        &PanelCardCollapseState::default(),
+    );
+    commands.entity(card.section).insert(RecipeSteps { root });
+    let steps = card.body;
     for (index, call) in calls.iter().enumerate() {
         commands.spawn((
             Text::new(format!("{index}  {}", call.id)),

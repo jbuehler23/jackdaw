@@ -96,38 +96,36 @@ fn update_terrain_inspector(
         // it renders for a terrain that has never been sculpted or generated.
         // Read-only: resolution and size drive chunk layout, and no operator
         // resizes those.
-        let (_section, body) =
-            jackdaw_feathers::collapsible::collapsible_section(&mut commands, "Terrain", container);
         if let Ok(terrain) = terrain_data.get(terrain_entity_id) {
             // Cell size is authored; extent is whatever the terrain has been
             // sculpted into, so it is reported rather than offered.
             let shape = terrain_store.grid_shape(terrain);
             spawn_readonly_field(
                 &mut commands,
-                body,
+                container,
                 "Cell Size",
                 &format!("{:.2} m", terrain.cell_size),
             );
             spawn_readonly_field(
                 &mut commands,
-                body,
+                container,
                 "Cells",
                 &format!("{} x {}", shape.resolution, shape.resolution),
             );
             spawn_readonly_field(
                 &mut commands,
-                body,
+                container,
                 "Ground",
                 &format!("{:.1} x {:.1} m", shape.size.x, shape.size.y),
             );
             spawn_readonly_field(
                 &mut commands,
-                body,
+                container,
                 "Max Height",
                 &format!("{:.1}", terrain.max_height),
             );
             if let Some(reason) = terrain_store.load_failed_reason(&terrain.data_path) {
-                spawn_error_hint(&mut commands, body, &format!("read-only: {reason}"));
+                spawn_error_hint(&mut commands, container, &format!("read-only: {reason}"));
             }
         }
     }
