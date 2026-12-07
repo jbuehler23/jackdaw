@@ -3,6 +3,7 @@
 //! bar, and the muted meta row every panel opens with. Keeping these in one
 //! module is what makes the three panels read as one tool instead of three.
 
+use bevy::feathers::controls::FeathersListView;
 use bevy::prelude::*;
 
 use jackdaw_feathers::tokens;
@@ -94,6 +95,33 @@ pub fn panel_meta(subtitle: &str, right: &str) -> impl Bundle + use<> {
             ),
         ],
     )
+}
+
+/// Spawn a [`FeathersListView`] as the last child of `panel`, filling the
+/// panel's remaining height. Rows go under the column marked `M` inside it.
+pub fn spawn_rows_list<M: Component + Clone + Default + Unpin>(world: &mut World, panel: Entity) {
+    let spawned = world.spawn_scene(bsn! {
+        @FeathersListView {
+            @rows: bsn_list! {
+                M
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(px(tokens::SPACING_SM)),
+                }
+            }
+        }
+        Node {
+            width: percent(100),
+            flex_grow: 1.0,
+            min_height: px(0),
+        }
+    });
+    match spawned {
+        Ok(mut list) => {
+            list.insert(ChildOf(panel));
+        }
+        Err(error) => error!("a debug panel list did not spawn: {error}"),
+    }
 }
 
 #[cfg(test)]

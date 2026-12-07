@@ -9,7 +9,6 @@ pub mod field_row;
 pub mod file_browser;
 pub mod icons;
 pub mod inspector_card;
-pub mod list_view;
 pub mod menu_bar;
 pub mod number_input;
 pub mod options_bar;
@@ -59,7 +58,6 @@ impl Plugin for EditorFeathersPlugin {
             dialog::plugin,
             text_edit::plugin,
             variant_edit::plugin,
-            list_view::plugin,
             toast::plugin,
             number_input::ScrubNumberInputPlugin,
         ));

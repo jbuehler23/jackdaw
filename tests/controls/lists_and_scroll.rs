@@ -1,23 +1,23 @@
 //! Lists and scrolling containers.
 //!
-//! A list is `ListBox`, a row is `FeathersListRow`, and a scrolling pair
-//! is `ScrollArea` beside `FeathersScrollbar`: the wheel and the thumb are
-//! the widgets', not the editor's.
+//! A list is `FeathersListView`, and a scrolling pair is `ScrollArea` beside
+//! `FeathersScrollbar`: the wheel and the thumb are the widgets', not the
+//! editor's.
 
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
-use bevy::feathers::controls::{FeathersListRow, FeathersScrollbar};
+use bevy::feathers::controls::{FeathersListView, FeathersScrollbar};
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerScroll},
     pointer::{Location, PointerId},
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{ListBox, ListItem, ScrollArea, Scrollbar, ScrollbarThumb};
+use bevy::ui_widgets::{ListBox, ScrollArea, Scrollbar, ScrollbarThumb};
 use bevy::window::{PrimaryWindow, WindowRef};
 
-use jackdaw_feathers::list_view::{list_row, list_view};
+use jackdaw_editor_remote::debug::style::spawn_rows_list;
 use jackdaw_feathers::scroll::scrollbar;
 
 fn window_target(app: &mut App) -> NormalizedRenderTarget {
@@ -31,69 +31,108 @@ fn window_target(app: &mut App) -> NormalizedRenderTarget {
         .expect("the primary window normalizes")
 }
 
-/// A list container is the list widget, and a row spawned into it comes
-/// back as a feathers list row: a `ListItem` the widget paints.
+#[derive(Component, Clone, Default)]
+struct PanelRows;
+
+/// A debug panel's rows sit in a feathers list view that fills the rest of
+/// the panel and scrolls them, with the list's own scrollbar.
 #[test]
-fn a_list_is_a_list_box_and_its_rows_are_list_items() {
+fn a_debug_panel_scrolls_its_rows_in_a_list_view() {
     let mut app = util::editor_test_app();
 
-    let list = app.world_mut().spawn(list_view()).id();
-    let row = app
+    let panel = app
         .world_mut()
-        .spawn((list_row(), Node::default(), ChildOf(list)))
+        .spawn(Node {
+            width: px(300.0),
+            height: px(200.0),
+            flex_direction: FlexDirection::Column,
+            ..default()
+        })
         .id();
-    app.update();
-    app.update();
-
-    assert!(
-        app.world().get::<ListBox>(list).is_some(),
-        "the container is the list widget",
-    );
-    assert!(
-        app.world().get::<FeathersListRow>(row).is_some(),
-        "the row's scene landed on the row",
-    );
-    assert!(
-        app.world().get::<ListItem>(row).is_some(),
-        "so the row is a list item the widget knows",
-    );
-}
-
-/// A row keeps the layout it was spawned with. The scene writes a row
-/// `Node` of its own over the entity, and a caller that sized or padded
-/// its row means that.
-#[test]
-fn a_list_row_keeps_the_layout_it_was_spawned_with() {
-    let mut app = util::editor_test_app();
-
-    let row = app
+    app.world_mut().spawn((
+        Node {
+            height: px(50.0),
+            ..default()
+        },
+        ChildOf(panel),
+    ));
+    spawn_rows_list::<PanelRows>(app.world_mut(), panel);
+    let rows = app
         .world_mut()
-        .spawn((
-            list_row(),
+        .query_filtered::<Entity, With<PanelRows>>()
+        .single(app.world())
+        .expect("the list holds one rows column");
+    for _ in 0..20 {
+        app.world_mut().spawn((
             Node {
-                column_gap: px(17.0),
+                height: px(30.0),
                 ..default()
             },
-            children![Text::new("one")],
-        ))
-        .id();
+            ChildOf(rows),
+        ));
+    }
     app.update();
     app.update();
 
-    assert_eq!(
-        app.world().get::<Node>(row).map(|node| node.column_gap),
-        Some(px(17.0)),
-        "the caller's layout outlives the scene's",
-    );
-    let children = app
+    let scroll_area = app
         .world()
-        .get::<Children>(row)
-        .expect("the row still has its caption");
+        .get::<ChildOf>(rows)
+        .expect("the rows column has a parent")
+        .parent();
     assert!(
-        children
-            .iter()
-            .any(|child| app.world().get::<Text>(child).is_some()),
-        "and so does its caption",
+        app.world().get::<ScrollArea>(scroll_area).is_some(),
+        "the rows sit in the list's scroll area",
+    );
+    let list = app
+        .world()
+        .get::<ChildOf>(scroll_area)
+        .expect("the scroll area has a parent")
+        .parent();
+    assert!(
+        app.world().get::<FeathersListView>(list).is_some()
+            && app.world().get::<ListBox>(list).is_some(),
+        "which belongs to a feathers list view",
+    );
+    assert_eq!(
+        app.world().get::<ChildOf>(list).map(ChildOf::parent),
+        Some(panel),
+        "spawned into the panel",
+    );
+    let has_bar = app
+        .world()
+        .get::<Children>(list)
+        .expect("the list holds its scroll area and bar")
+        .iter()
+        .any(|child| {
+            app.world()
+                .get::<Scrollbar>(child)
+                .is_some_and(|bar| bar.target == scroll_area)
+        });
+    assert!(has_bar, "the list's scrollbar moves its scroll area");
+
+    let list_height = app
+        .world()
+        .get::<ComputedNode>(list)
+        .expect("the list is laid out")
+        .size()
+        .y;
+    let panel_height = app
+        .world()
+        .get::<ComputedNode>(panel)
+        .expect("the panel is laid out")
+        .size()
+        .y;
+    assert!(
+        list_height < panel_height,
+        "the list fits in the panel below its header rather than growing to its rows, got {list_height} of {panel_height}",
+    );
+    let scroll = app
+        .world()
+        .get::<ComputedNode>(scroll_area)
+        .expect("the scroll area is laid out");
+    assert!(
+        scroll.content_size().y > scroll.size().y,
+        "so rows that do not fit scroll",
     );
 }
 

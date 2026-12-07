@@ -4,10 +4,14 @@
 
 use std::time::{Duration, Instant};
 
+use bevy::feathers::controls::FeathersListRow;
 use bevy::prelude::*;
+use bevy::ui::Selected;
 use jackdaw::boot_ops::run_op_clause;
 use jackdaw::pie::InstanceKey;
-use jackdaw::runtime_outliner::{RUNTIME_REFRESH, runtime_group_labels, runtime_group_open};
+use jackdaw::runtime_outliner::{
+    RUNTIME_REFRESH, RuntimeEntityRow, runtime_group_labels, runtime_group_open,
+};
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
 use jackdaw_pie_protocol::event::{from_bytes, to_bytes};
@@ -269,6 +273,51 @@ fn the_runtime_group_shows_only_while_playing_and_lists_what_the_game_spawned() 
     jackdaw::pie::handle_stop(watching.app.world_mut());
     watching.app.update();
     assert_eq!(runtime_group_open(watching.app.world_mut()), None);
+}
+
+/// Each runtime entity is a feathers list row, indented under its runtime
+/// parent, and the picked one is drawn selected.
+#[test]
+fn runtime_rows_are_list_rows_indented_under_their_parent() {
+    let (mut watching, editor_end) = editor_and_link();
+    watching.play(editor_end);
+    watching.open_group(true);
+    watching.answer_runtime(runtime_answer());
+    watching.until(|world| runtime_group_labels(world).is_some_and(|labels| labels.len() > 1));
+    watching.pick(42);
+    watching.until(|world| jackdaw::runtime_outliner::runtime_row_picked(world) == Some(42));
+
+    let world = watching.app.world_mut();
+    let mut rows = world.query::<(
+        &RuntimeEntityRow,
+        &Node,
+        Has<FeathersListRow>,
+        Has<Selected>,
+    )>();
+    let rows: Vec<(u64, Val, bool, bool)> = rows
+        .iter(world)
+        .map(|(row, node, list_row, selected)| (row.0, node.padding.left, list_row, selected))
+        .collect();
+    assert!(
+        rows.iter().all(|(_, _, list_row, _)| *list_row),
+        "every runtime row is a feathers list row"
+    );
+    let indent = |entity: u64| {
+        rows.iter()
+            .find(|(row, ..)| *row == entity)
+            .and_then(|(_, left, ..)| match left {
+                Val::Px(px) => Some(*px),
+                _ => None,
+            })
+            .expect("the row is shown with a pixel indent")
+    };
+    assert!(indent(43) > indent(42), "Spark sits indented under Bullet");
+    let selected: Vec<u64> = rows
+        .iter()
+        .filter(|(.., selected)| *selected)
+        .map(|(row, ..)| *row)
+        .collect();
+    assert_eq!(selected, vec![42], "only the picked row is selected");
 }
 
 #[test]

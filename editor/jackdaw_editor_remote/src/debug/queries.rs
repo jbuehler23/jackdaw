@@ -11,7 +11,6 @@ use bevy::{prelude::*, tasks::Task, tasks::futures_lite::future};
 use serde_json::{Value, json};
 
 use jackdaw_feathers::button::{ButtonClickEvent, ButtonProps, ButtonVariant, button};
-use jackdaw_feathers::list_view::list_view;
 use jackdaw_feathers::picker::{
     PickerItems, PickerProps, SelectInput, SpawnItemInput, match_text, picker_item,
 };
@@ -106,7 +105,7 @@ pub(crate) struct WithoutChips;
 #[derive(Component)]
 pub(crate) struct MatchCountText;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 pub(crate) struct ResultsList;
 
 /// Marks a builder "Add" button and which filter side it adds to.
@@ -257,7 +256,7 @@ pub(crate) fn poll_query_task(
 // --------------------------- Panel ---------------------------
 
 /// Build the live queries panel content (no header: the dock tab is the title).
-pub fn queries_panel_content() -> impl Bundle {
+fn queries_panel_content() -> impl Bundle {
     (
         QueriesPanel,
         Node {
@@ -297,20 +296,14 @@ pub fn queries_panel_content() -> impl Bundle {
                     ..default()
                 },
             ),
-            (
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    overflow: Overflow::scroll_y(),
-                    padding: UiRect::all(Val::Px(tokens::SPACING_SM)),
-                    ..default()
-                },
-                children![(ResultsList, list_view())],
-            ),
         ],
     )
+}
+
+/// Spawn the live queries panel under `window`, its results in a list view.
+pub fn spawn_queries_panel(window: &mut ChildSpawner<'_>) {
+    let panel = window.spawn(queries_panel_content()).id();
+    style::spawn_rows_list::<ResultsList>(window.world_mut(), panel);
 }
 
 /// One filter side: a compact bordered group sized to its own content, not

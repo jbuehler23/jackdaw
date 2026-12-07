@@ -13,7 +13,6 @@ use bevy::ui_widgets::observe;
 use serde::Deserialize;
 
 use jackdaw_feathers::button::ButtonClickEvent;
-use jackdaw_feathers::list_view::list_view;
 use jackdaw_feathers::tokens;
 
 use super::style;
@@ -93,7 +92,7 @@ pub(crate) struct ArchMeta;
 #[derive(Component)]
 pub(crate) struct ArchHeader;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 pub(crate) struct ArchRows;
 
 /// Marks a clickable column header and the sort it selects.
@@ -113,7 +112,7 @@ const NUMERIC_COL_WIDTH: f32 = 96.0;
 const ID_COL_WIDTH: f32 = 52.0;
 
 /// Build the archetypes panel content (no header: the dock tab is the title).
-pub fn archetypes_panel_content() -> impl Bundle {
+fn archetypes_panel_content() -> impl Bundle {
     (
         ArchetypesPanel,
         Node {
@@ -144,20 +143,14 @@ pub fn archetypes_panel_content() -> impl Bundle {
                 },
                 BorderColor::all(tokens::BORDER_SUBTLE),
             ),
-            (
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    overflow: Overflow::scroll_y(),
-                    padding: UiRect::all(Val::Px(tokens::SPACING_SM)),
-                    ..default()
-                },
-                children![(ArchRows, list_view())],
-            ),
         ],
     )
+}
+
+/// Spawn the archetypes panel under `window`, its rows in a list view.
+pub fn spawn_archetypes_panel(window: &mut ChildSpawner<'_>) {
+    let panel = window.spawn(archetypes_panel_content()).id();
+    style::spawn_rows_list::<ArchRows>(window.world_mut(), panel);
 }
 
 /// A plain, non-sortable column-header label at a fixed width.

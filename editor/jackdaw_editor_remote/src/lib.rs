@@ -85,7 +85,7 @@ impl JackdawExtension for RemoteEditorExtension {
                 .with_default_area(DefaultArea::Center)
                 .with_priority(22)
                 .with_build(|window| {
-                    window.spawn(crate::debug::queries::queries_panel_content());
+                    crate::debug::queries::spawn_queries_panel(window);
                 }),
         );
 
@@ -95,7 +95,7 @@ impl JackdawExtension for RemoteEditorExtension {
                 .with_default_area(DefaultArea::Center)
                 .with_priority(23)
                 .with_build(|window| {
-                    window.spawn(crate::debug::archetypes::archetypes_panel_content());
+                    crate::debug::archetypes::spawn_archetypes_panel(window);
                 }),
         );
 
@@ -105,7 +105,7 @@ impl JackdawExtension for RemoteEditorExtension {
                 .with_default_area(DefaultArea::Center)
                 .with_priority(24)
                 .with_build(|window| {
-                    window.spawn(crate::debug::schedules::schedules_panel_content());
+                    crate::debug::schedules::spawn_schedules_panel(window);
                 }),
         );
 
