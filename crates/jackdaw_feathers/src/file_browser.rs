@@ -64,64 +64,6 @@ pub fn file_browser_item_with_icon(
     )
 }
 
-/// Spawn a file browser item for list view mode.
-pub fn file_browser_list_item(item: &FileBrowserItem, icon_font: &IconFont) -> impl Bundle {
-    file_browser_list_item_with_icon(item, icon_font, None)
-}
-
-/// Spawn a file browser item for list view mode with an optional icon
-/// override for non-directory entries. Directories always use `Icon::Folder`.
-pub fn file_browser_list_item_with_icon(
-    item: &FileBrowserItem,
-    icon_font: &IconFont,
-    icon_override: Option<Icon>,
-) -> impl Bundle {
-    let icon = if item.is_directory {
-        Icon::Folder
-    } else {
-        icon_override.unwrap_or_else(|| file_icon(&item.file_name))
-    };
-    let icon_color = if item.is_directory {
-        tokens::DIR_ICON_COLOR
-    } else {
-        tokens::FILE_ICON_COLOR
-    };
-    let font = icon_font.0.clone();
-
-    (
-        item.clone(),
-        crate::list_view::list_row(),
-        Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            padding: UiRect::axes(Val::Px(tokens::SPACING_MD), Val::Px(tokens::SPACING_SM)),
-            column_gap: Val::Px(tokens::SPACING_MD),
-            width: Val::Percent(100.0),
-            border_radius: BorderRadius::all(Val::Px(tokens::BORDER_RADIUS_SM)),
-            ..Default::default()
-        },
-        children![
-            (
-                Text::new(String::from(icon.unicode())),
-                TextFont {
-                    font: font.into(),
-                    font_size: tokens::TEXT_SIZE,
-                    ..Default::default()
-                },
-                TextColor(icon_color),
-            ),
-            (
-                Text::new(item.file_name.clone()),
-                TextFont {
-                    font_size: tokens::TEXT_SIZE,
-                    ..Default::default()
-                },
-                ThemedText,
-            )
-        ],
-    )
-}
-
 pub fn file_icon(name: &str) -> Icon {
     // Check for compound extensions first
     if name.ends_with(".template.json") {

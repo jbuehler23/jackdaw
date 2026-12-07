@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use bevy::feathers::controls::FeathersListRow;
 use bevy::feathers::theme::ThemedText;
 use bevy::prelude::*;
 use bevy::ui_widgets::ToggleChecked;
@@ -382,9 +383,9 @@ fn spawn_row(commands: &mut Commands, body: Entity, row: &RuntimeRow) {
             depth,
         } => {
             let row = commands
-                .spawn((
+                .spawn_scene(bsn! { @FeathersListRow })
+                .insert((
                     RuntimeEntityRow(*entity),
-                    jackdaw_feathers::list_view::list_row(),
                     Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,

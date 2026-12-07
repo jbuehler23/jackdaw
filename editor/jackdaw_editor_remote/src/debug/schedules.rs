@@ -12,7 +12,6 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use jackdaw_feathers::list_view::list_view;
 use jackdaw_feathers::tokens;
 
 use super::style;
@@ -71,11 +70,11 @@ struct SchedulesPanel;
 #[derive(Component)]
 pub(crate) struct SchedMeta;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 pub(crate) struct SchedRows;
 
 /// Build the schedules panel content (no header: the dock tab is the title).
-pub fn schedules_panel_content() -> impl Bundle {
+fn schedules_panel_content() -> impl Bundle {
     (
         SchedulesPanel,
         Node {
@@ -85,28 +84,20 @@ pub fn schedules_panel_content() -> impl Bundle {
             ..default()
         },
         BackgroundColor(tokens::PANEL_BG),
-        children![
-            (
-                SchedMeta,
-                Node {
-                    width: Val::Percent(100.0),
-                    ..default()
-                },
-            ),
-            (
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    overflow: Overflow::scroll_y(),
-                    padding: UiRect::all(Val::Px(tokens::SPACING_SM)),
-                    ..default()
-                },
-                children![(SchedRows, list_view())],
-            ),
-        ],
+        children![(
+            SchedMeta,
+            Node {
+                width: Val::Percent(100.0),
+                ..default()
+            },
+        )],
     )
+}
+
+/// Spawn the schedules panel under `window`, its cards in a list view.
+pub fn spawn_schedules_panel(window: &mut ChildSpawner<'_>) {
+    let panel = window.spawn(schedules_panel_content()).id();
+    style::spawn_rows_list::<SchedRows>(window.world_mut(), panel);
 }
 
 /// One schedule card: a bordered panel with a muted name/hint header row
