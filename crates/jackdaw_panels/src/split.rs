@@ -1,5 +1,5 @@
 use bevy::{
-    ecs::{query::QueryFilter, spawn::SpawnableList},
+    ecs::spawn::SpawnableList,
     picking::cursor::{CursorIconPlugin, EntityCursor, OverrideCursor},
     prelude::*,
     window::SystemCursorIcon,
@@ -20,6 +20,14 @@ pub struct Panel {
 
 #[derive(Component)]
 pub struct PanelHandle;
+
+/// On a handle the pointer is over.
+#[derive(Component)]
+struct HandleHovered;
+
+/// On a handle being dragged. It stays lit when the pointer runs ahead of it.
+#[derive(Component)]
+struct HandleDragged;
 
 pub fn panel_group<C: SpawnableList<ChildOf> + Send + Sync + 'static>(
     min_ratio: f32,
@@ -58,12 +66,8 @@ impl Plugin for SplitPanelPlugin {
             .add_observer(on_handle_added)
             .add_observer(on_handle_drag_start)
             .add_observer(on_handle_drag_end)
-            .add_observer(set_background_on_with::<PointerOver, With<PanelHandle>>(
-                HANDLE_HOVER_COLOR,
-            ))
-            .add_observer(set_background_on_with::<PointerOut, With<PanelHandle>>(
-                Color::NONE,
-            ))
+            .add_observer(on_handle_over)
+            .add_observer(on_handle_out)
             .add_observer(handle_panel_drag)
             .add_systems(Update, recalculate_changed_panels);
     }
@@ -177,10 +181,15 @@ fn on_handle_drag_start(
     handles: Query<&ChildOf, With<PanelHandle>>,
     nodes: Query<&Node>,
     mut override_cursor: ResMut<OverrideCursor>,
+    mut commands: Commands,
 ) {
     let Ok(&ChildOf(parent)) = handles.get(trigger.event_target()) else {
         return;
     };
+
+    commands
+        .entity(trigger.event_target())
+        .insert((HandleDragged, BackgroundColor(HANDLE_HOVER_COLOR)));
 
     let Ok(node) = nodes.get(parent) else {
         return;
@@ -195,13 +204,24 @@ fn on_handle_drag_start(
 
 fn on_handle_drag_end(
     trigger: On<PointerDragEnd>,
-    handles: Query<&ChildOf, With<PanelHandle>>,
+    handles: Query<(&ChildOf, Has<HandleHovered>), With<PanelHandle>>,
     nodes: Query<&Node>,
     mut override_cursor: ResMut<OverrideCursor>,
+    mut commands: Commands,
 ) {
-    let Ok(&ChildOf(parent)) = handles.get(trigger.event_target()) else {
+    let Ok((&ChildOf(parent), hovered)) = handles.get(trigger.event_target()) else {
         return;
     };
+
+    let background = if hovered {
+        HANDLE_HOVER_COLOR
+    } else {
+        Color::NONE
+    };
+    commands
+        .entity(trigger.event_target())
+        .remove::<HandleDragged>()
+        .insert(BackgroundColor(background));
 
     let Ok(node) = nodes.get(parent) else {
         return;
@@ -285,15 +305,30 @@ fn handle_panel_drag(
     drag.propagate(false);
 }
 
-fn set_background_on_with<E: EntityEvent, F: QueryFilter>(
-    color: Color,
-) -> impl Fn(On<E>, Commands, Query<(), F>) {
-    move |event, mut commands, filter| {
-        if filter.contains(event.event_target()) {
-            commands
-                .entity(event.event_target())
-                .insert(BackgroundColor(color));
-        }
+fn on_handle_over(
+    trigger: On<PointerOver>,
+    handles: Query<(), With<PanelHandle>>,
+    mut commands: Commands,
+) {
+    if handles.contains(trigger.event_target()) {
+        commands
+            .entity(trigger.event_target())
+            .insert((HandleHovered, BackgroundColor(HANDLE_HOVER_COLOR)));
+    }
+}
+
+fn on_handle_out(
+    trigger: On<PointerOut>,
+    handles: Query<Has<HandleDragged>, With<PanelHandle>>,
+    mut commands: Commands,
+) {
+    let Ok(dragged) = handles.get(trigger.event_target()) else {
+        return;
+    };
+    let mut handle = commands.entity(trigger.event_target());
+    handle.remove::<HandleHovered>();
+    if !dragged {
+        handle.insert(BackgroundColor(Color::NONE));
     }
 }
 
