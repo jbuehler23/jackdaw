@@ -20,6 +20,10 @@ pub const SCHEMA_FLAG: &str = "--jackdaw-extract-schema";
 /// project's own crates, whatever they are called.
 pub const PROJECT_CRATES_ENV: &str = "JACKDAW_PROJECT_CRATES";
 
+/// Set on a schema run that should leave the game's renderer as the game
+/// configured it, for a game whose plugins need one to build.
+pub const SCHEMA_KEEP_RENDERER_ENV: &str = "JACKDAW_SCHEMA_KEEP_RENDERER";
+
 /// Which crates hold the game's own code rather than the engine's or the
 /// editor's.
 ///

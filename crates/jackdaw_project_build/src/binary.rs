@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use jackdaw_env::process::StderrCapture;
 use jackdaw_env::user_toolchain_command;
 use jackdaw_schema::{
-    PROJECT_CRATES_ENV, ProjectSchema, SCHEMA_FLAG, parse_from_stdout, write_schema,
+    PROJECT_CRATES_ENV, ProjectSchema, SCHEMA_FLAG, SCHEMA_KEEP_RENDERER_ENV, parse_from_stdout,
+    write_schema,
 };
 
 use crate::build::{BuildEvent, ProjectBuildError, parse_build_line};
@@ -209,7 +210,16 @@ pub fn build_project_binary_cancellable(
     // Ask the freshly built game for its types: a throwaway run that prints and
     // exits. A failure here is not fatal, and the editor keeps its prior schema.
     let schema = match run_binary_extractor(&binary, spec) {
-        Ok(schema) => Some(schema),
+        Ok((schema, panic)) => {
+            if let Some(panic) = panic {
+                let message = format!(
+                    "project schema is incomplete, the game panicked while reporting its types: {panic}"
+                );
+                tracing::warn!("{message}");
+                report(BuildEvent::Log(message));
+            }
+            Some(schema)
+        }
         Err(err) => {
             tracing::warn!("project schema extraction skipped: {err}");
             report(BuildEvent::Log(format!(
@@ -439,34 +449,130 @@ fn extractor_timeout() -> Duration {
     extractor_timeout_from(std::env::var(EXTRACTOR_TIMEOUT_VAR).ok().as_deref())
 }
 
+/// What a failed extractor run said, without the game's startup log: the
+/// panic if there was one, else the last lines of stderr. A missing GPU or
+/// display gets a pointer to the fix.
+fn extractor_failure_summary(stderr: &str) -> String {
+    const PANIC_LINES: usize = 8;
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return "it printed nothing".to_string();
+    }
+    let mut kept: Vec<&str> = match lines.iter().position(|line| line.contains("panicked at")) {
+        Some(start) => lines[start..]
+            .iter()
+            .take_while(|line| {
+                !line.starts_with("note: run with") && !line.starts_with("stack backtrace:")
+            })
+            .copied()
+            .collect(),
+        None => lines[lines.len().saturating_sub(5)..].to_vec(),
+    };
+    let cut = kept.len() > PANIC_LINES;
+    kept.truncate(PANIC_LINES);
+    let mut summary = kept.join("\n");
+    if cut {
+        summary.push_str("\n...");
+    }
+    let needs_gpu_or_display = ["Unable to find a GPU", "EventLoop", "event loop"]
+        .iter()
+        .any(|needle| summary.contains(needle));
+    if needs_gpu_or_display {
+        summary.push_str(
+            "\nA game reports its types without a window or a GPU when its plugin group goes \
+             through `jackdaw_runtime::maybe_windowless` and `RenderPlugin` is not set again \
+             after that.",
+        );
+    }
+    summary
+}
+
+/// A schema, and the panic the game hit on the way when the schema is only
+/// what its link-time inventory holds.
+type Extracted = (ProjectSchema, Option<String>);
+
 /// Ask a built project binary for its schema.
 ///
 /// The binary is the same artifact Play runs; the flag makes it report and exit
 /// before it opens a window. `cwd` is the project root so the game resolves
 /// assets as it would when played.
 ///
-/// The run is under a deadline, because the extractor answers from inside the
+/// The game is first asked without a renderer. If that run fails or panics,
+/// it is asked again with the renderer it would play with, for a game whose
+/// plugins need one to build.
+///
+/// Each run is under a deadline, because the extractor answers from inside the
 /// game's own `App` build and a project whose plugins block would otherwise hang
 /// the editor's build. A kill becomes an ordinary extractor failure.
-fn run_binary_extractor(binary: &Path, spec: &ShimSpec) -> Result<ProjectSchema, String> {
+fn run_binary_extractor(binary: &Path, spec: &ShimSpec) -> Result<Extracted, String> {
     if !binary.is_file() {
         return Err(format!("game binary not found at {}", binary.display()));
     }
     let project_crates =
         crate::cargo_meta::project_crates(&spec.project_root, &spec.package_name, &spec.crate_name);
-    let child = extractor_command(binary, spec, &project_crates)
-        .spawn()
-        .map_err(|e| format!("spawn extractor: {e}"))?;
-    let output = wait_with_deadline(child, extractor_timeout())?;
+    let run = |renderer: Renderer| {
+        let mut command = extractor_command(binary, spec, &project_crates);
+        if renderer == Renderer::Kept {
+            command.env(SCHEMA_KEEP_RENDERER_ENV, "1");
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("spawn extractor: {e}"))?;
+        let output = wait_with_deadline(child, extractor_timeout())?;
+        let mut extracted = read_extractor_output(&output)?;
+        extracted.0.project_crates.clone_from(&project_crates);
+        Ok(extracted)
+    };
+    better_extraction(run(Renderer::Off), || run(Renderer::Kept))
+}
+
+/// Whether the extractor run leaves the game's renderer as the game set it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    Off,
+    Kept,
+}
+
+/// The first run if it was whole, else whichever of the two got further: a
+/// whole second run, then a schema from either, then the first failure.
+fn better_extraction(
+    first: Result<Extracted, String>,
+    second: impl FnOnce() -> Result<Extracted, String>,
+) -> Result<Extracted, String> {
+    if matches!(first, Ok((_, None))) {
+        return first;
+    }
+    let second = second();
+    if matches!(second, Ok((_, None))) {
+        return second;
+    }
+    if first.is_err() && second.is_ok() {
+        second
+    } else {
+        first
+    }
+}
+
+/// The schema one extractor run printed, with the panic it recovered from if
+/// it did.
+fn read_extractor_output(output: &Output) -> Result<Extracted, String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         return Err(format!(
-            "extractor failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "extractor failed ({}): {}",
+            output.status,
+            extractor_failure_summary(&stderr)
         ));
     }
-    let mut schema = parse_from_stdout(&output.stdout)?;
-    schema.project_crates = project_crates;
-    Ok(schema)
+    let schema = parse_from_stdout(&output.stdout)?;
+    let panic = stderr
+        .contains("panicked at")
+        .then(|| extractor_failure_summary(&stderr));
+    Ok((schema, panic))
 }
 
 fn extractor_command(binary: &Path, spec: &ShimSpec, project_crates: &[String]) -> Command {
@@ -896,6 +1002,87 @@ mod tests {
         );
         let alone = search_path_after(PathBuf::from("/game/deps"), None).unwrap();
         assert_eq!(alone, OsString::from("/game/deps"));
+    }
+
+    #[test]
+    fn a_failed_extractor_reports_its_panic_without_the_startup_log() {
+        let stderr = "2026-11-24T20:46:11Z  INFO bevy_diagnostic: SystemInfo { os: \"Linux\" }\n\
+            2026-11-24T20:46:11Z  WARN bevy_asset::io::source: Skip creating file watcher\n\
+            \n\
+            thread 'main' (870407) panicked at bevy_render/src/renderer/mod.rs:308:36:\n\
+            Unable to find a GPU! Make sure you have installed required drivers!\n\
+            note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        let summary = extractor_failure_summary(stderr);
+        assert!(summary.starts_with("thread 'main' (870407) panicked at"));
+        assert!(summary.contains("Unable to find a GPU"));
+        assert!(!summary.contains("SystemInfo"));
+        assert!(!summary.contains("RUST_BACKTRACE"));
+        assert!(summary.contains("jackdaw_runtime::maybe_windowless"));
+    }
+
+    #[test]
+    fn a_failed_extractor_without_a_panic_reports_its_last_lines() {
+        let stderr = "one\ntwo\nthree\nfour\nfive\nsix\nerror: schema extraction failed\n";
+        let summary = extractor_failure_summary(stderr);
+        assert_eq!(
+            summary,
+            "three\nfour\nfive\nsix\nerror: schema extraction failed"
+        );
+        assert!(!summary.contains("maybe_windowless"));
+    }
+
+    #[test]
+    fn a_failed_extractor_that_printed_nothing_says_so() {
+        assert_eq!(extractor_failure_summary("\n"), "it printed nothing");
+    }
+
+    #[test]
+    fn a_long_panic_is_cut_with_a_mark_and_stops_at_the_backtrace() {
+        let long: String = (0..12).map(|n| format!("line {n}\n")).collect();
+        let summary =
+            extractor_failure_summary(&format!("thread 'main' panicked at x.rs:1:1:\n{long}"));
+        assert_eq!(summary.lines().count(), 9);
+        assert!(summary.ends_with("..."));
+
+        let traced = "thread 'main' panicked at x.rs:1:1:\nboom\nstack backtrace:\n   0: frame\n";
+        assert_eq!(
+            extractor_failure_summary(traced),
+            "thread 'main' panicked at x.rs:1:1:\nboom"
+        );
+    }
+
+    fn whole() -> Result<Extracted, String> {
+        Ok((ProjectSchema::default(), None))
+    }
+
+    fn partial(panic: &str) -> Result<Extracted, String> {
+        Ok((ProjectSchema::default(), Some(panic.to_string())))
+    }
+
+    #[test]
+    fn a_whole_answer_without_a_renderer_is_not_asked_again() {
+        let answer = better_extraction(whole(), || panic!("asked twice"));
+        assert!(matches!(answer, Ok((_, None))));
+    }
+
+    #[test]
+    fn a_game_that_needs_its_renderer_is_asked_again_with_it() {
+        let after_panic = better_extraction(partial("no render app"), whole);
+        assert!(matches!(after_panic, Ok((_, None))));
+        let after_failure = better_extraction(Err("died".to_string()), whole);
+        assert!(matches!(after_failure, Ok((_, None))));
+    }
+
+    #[test]
+    fn a_partial_answer_is_kept_with_its_panic_when_the_renderer_does_not_help() {
+        let answer = better_extraction(partial("no render app"), || Err("no gpu".to_string()));
+        assert_eq!(answer.unwrap().1.as_deref(), Some("no render app"));
+    }
+
+    #[test]
+    fn two_failures_report_the_first() {
+        let answer = better_extraction(Err("first".to_string()), || Err("second".to_string()));
+        assert_eq!(answer.unwrap_err(), "first");
     }
 
     #[test]
