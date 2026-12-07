@@ -11,12 +11,12 @@ use bevy::prelude::*;
 use bevy::reflect::ReflectFromReflect;
 use jackdaw_api::op::Operator as _;
 use jackdaw_api::prelude::AssetKinds;
+use jackdaw_feathers::panel_card::PanelCardHeader;
 use jackdaw_feathers::{
     button::{ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button},
     icons::{EditorFont, IconFont},
     tokens,
 };
-use jackdaw_widgets::collapsible::CollapsibleHeader;
 
 use crate::definition_assets::{AssetSaveOp, DefinitionAssetEdit};
 
@@ -264,7 +264,7 @@ fn spawn_save_action(world: &mut World, section: Entity, source: Entity, dirty: 
     let Some(header) = world.get::<Children>(section).and_then(|children| {
         children
             .iter()
-            .find(|&child| world.get::<CollapsibleHeader>(child).is_some())
+            .find(|&child| world.get::<PanelCardHeader>(child).is_some())
     }) else {
         return;
     };

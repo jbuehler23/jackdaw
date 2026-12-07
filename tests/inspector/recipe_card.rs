@@ -13,9 +13,9 @@ use jackdaw::project::{ProjectConfig, ProjectRoot};
 use jackdaw::remote::server::call_operator_handler;
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::button::ButtonClickEvent;
+use jackdaw_feathers::panel_card::panel_card_open;
 use jackdaw_feathers::text_edit::TextEditCommitEvent;
 use jackdaw_scene_types::RecipeInstance;
-use jackdaw_widgets::collapsible::CollapsibleSection;
 use serde_json::{Value, json};
 
 use crate::util;
@@ -129,10 +129,8 @@ fn an_input_drag_reruns_the_root_as_one_undo_step() {
     let steps = all::<RecipeSteps>(&mut app);
     assert_eq!(steps.len(), 1);
     assert_eq!(
-        app.world()
-            .get::<CollapsibleSection>(steps[0])
-            .map(|section| section.collapsed),
-        Some(true),
+        panel_card_open(app.world(), steps[0]),
+        Some(false),
         "the steps start folded"
     );
     assert_eq!(

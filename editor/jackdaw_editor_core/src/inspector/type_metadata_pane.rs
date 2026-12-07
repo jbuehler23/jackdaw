@@ -5,20 +5,20 @@ use bevy::picking::cursor::EntityCursor;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
-use bevy::ui_widgets::{Activate, ToggleChecked};
+use bevy::ui_widgets::Activate;
 use bevy::window::SystemCursorIcon;
 use jackdaw_feathers::icons::{Icon, icon_scene};
+use jackdaw_feathers::panel_card::{PanelCards, SectionDisclosure};
 use jackdaw_feathers::text_edit::{self, TextEditCommitEvent, TextEditProps};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_feathers::utils::find_ancestor;
-use jackdaw_widgets::collapsible::CollapsibleSection;
 
 use crate::preview_model::import_preview_model;
 use crate::project::ProjectRoot;
 use crate::type_metadata::{TypeChrome, TypeMetadata, set_category, set_description, set_preview};
 
-use super::component_display::{ComponentDisplayCard, DisclosureSection};
+use super::component_display::ComponentDisplayCard;
 
 #[derive(Component)]
 struct TypeMetadataToggle;
@@ -81,14 +81,15 @@ pub fn spawn_type_metadata_ui(
                 padding: UiRect::all(px(tokens::SPACING_MD)),
                 row_gap: px(tokens::SPACING_SM),
                 border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::bottom(px(tokens::COMPONENT_CARD_RADIUS)),
+                border_radius: BorderRadius::all(px(tokens::COMPONENT_CARD_RADIUS)),
                 margin: UiRect::bottom(px(tokens::SPACING_SM)),
             }
             BackgroundColor(tokens::COMPONENT_CARD_BG)
             BorderColor::all(tokens::COMPONENT_CARD_BORDER)
         })
-        .insert((TypeMetadataPane, ChildOf(card.type_settings)))
+        .insert(TypeMetadataPane)
         .id();
+    commands.entity(card.body).insert_children(0, &[pane]);
 
     spawn_preview_row(
         commands,
@@ -270,21 +271,18 @@ fn on_toggle_type_metadata(
     toggles: Query<&TypeMetadataToggle>,
     child_of: Query<&ChildOf>,
     children: Query<&Children>,
-    sections: Query<&CollapsibleSection>,
-    disclosures: Query<(), With<DisclosureSection>>,
+    sections: Query<&SectionDisclosure>,
+    cards: PanelCards,
     mut panes: Query<&mut Node, With<TypeMetadataPane>>,
 ) {
     if find_ancestor(activate.event_target(), &toggles, &child_of).is_none() {
         return;
     }
-    let Some((section_entity, section)) =
-        find_ancestor(activate.event_target(), &sections, &child_of)
-    else {
+    let Some((section, _)) = find_ancestor(activate.event_target(), &sections, &child_of) else {
         return;
     };
-    let collapsed = section.collapsed;
     let Some(pane_entity) = children
-        .iter_descendants(section_entity)
+        .iter_descendants(section)
         .find(|&e| panes.contains(e))
     else {
         return;
@@ -294,17 +292,11 @@ fn on_toggle_type_metadata(
     };
     let pane_open = node.display != Display::None;
 
-    if !collapsed && pane_open {
+    if cards.is_open(section) == Some(true) && pane_open {
         node.display = Display::None;
         return;
     }
-    if collapsed
-        && let Some(disclosure) = children
-            .iter_descendants(section_entity)
-            .find(|&e| disclosures.contains(e))
-    {
-        commands.trigger(ToggleChecked { entity: disclosure });
-    }
+    cards.set_open(&mut commands, section, true);
     node.display = Display::Flex;
 }
 

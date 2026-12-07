@@ -1,4 +1,3 @@
-pub mod collapsible;
 pub mod context_menu;
 pub mod file_browser;
 pub mod menu_bar;
@@ -25,6 +24,5 @@ impl PluginGroup for EditorWidgetsPlugins {
             .add(context_menu::ContextMenuPlugin)
             .add(file_browser::FileBrowserPlugin)
             .add(menu_bar::MenuBarPlugin)
-            .add(collapsible::CollapsiblePlugin)
     }
 }

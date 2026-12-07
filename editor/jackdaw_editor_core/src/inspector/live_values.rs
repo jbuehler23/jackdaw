@@ -10,8 +10,8 @@ use bevy::prelude::*;
 use jackdaw_feathers::tokens;
 use serde_json::Value;
 
+use jackdaw_feathers::panel_card::{PanelCardHeader, PanelCardToggled, panel_card_open};
 use jackdaw_pie_protocol::HighlightPlace;
-use jackdaw_widgets::collapsible::{CollapsibleHeader, CollapsibleSection};
 
 use super::InspectorFieldRow;
 use crate::game_query::{GameEntity, GameEntityRef, GameQueries};
@@ -112,14 +112,8 @@ pub(crate) fn refresh_live_value_chips(world: &mut World, mut last: Local<Option
     let document_moved = world
         .get_resource_ref::<jackdaw_bsn::SceneBsnAst>()
         .is_some_and(|document| document.is_changed());
-    let mut toggled =
-        world.query_filtered::<(), (With<super::ComponentDisplay>, Changed<CollapsibleSection>)>();
-    let toggled = toggled.iter(world).next().is_some();
     let changed = *last != Some(generation) || rows_added || selection_moved || document_moved;
     if !changed {
-        if toggled {
-            refresh_card_markers(world);
-        }
         return;
     }
     *last = Some(generation);
@@ -227,16 +221,15 @@ fn refresh_card_markers(world: &mut World) {
             }
         }
     }
-    let mut cards = world
-        .query_filtered::<(Entity, &CollapsibleSection, &Children), With<super::ComponentDisplay>>(
-        );
+    let mut cards = world.query_filtered::<(Entity, &Children), With<super::ComponentDisplay>>();
     let cards: Vec<(Entity, bool, Option<Entity>)> = cards
         .iter(world)
-        .map(|(card, section, children)| {
+        .map(|(card, children)| {
             let header = children
                 .iter()
-                .find(|child| world.get::<CollapsibleHeader>(*child).is_some());
-            (card, section.collapsed, header)
+                .find(|child| world.get::<PanelCardHeader>(*child).is_some());
+            let collapsed = panel_card_open(world, card) == Some(false);
+            (card, collapsed, header)
         })
         .collect();
     for (card, collapsed, header) in cards {
@@ -262,6 +255,18 @@ fn refresh_card_markers(world: &mut World) {
             }
             _ => {}
         }
+    }
+}
+
+/// Re-mark the component cards when one opens or closes while chips are up.
+pub(crate) fn mark_cards_on_toggle(
+    toggled: On<PanelCardToggled>,
+    cards: Query<(), With<super::ComponentDisplay>>,
+    chips: Query<(), Or<(With<LiveValueChip>, With<LiveCardMarker>)>>,
+    mut commands: Commands,
+) {
+    if cards.contains(toggled.entity) && !chips.is_empty() {
+        commands.queue(refresh_card_markers);
     }
 }
 

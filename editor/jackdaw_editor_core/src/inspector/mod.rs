@@ -144,7 +144,9 @@ impl Plugin for InspectorPlugin {
             .resource_mut::<ComponentCardRegistry>()
             .register::<Transform>(transform_card::fill_transform_card_body);
 
-        app.add_observer(transform_card::on_euler_change);
+        app.add_observer(transform_card::on_euler_change)
+            .add_observer(persist_inspector_collapse)
+            .add_observer(live_values::mark_cards_on_toggle);
         app.add_systems(
             Update,
             transform_card::sync_euler_inputs.run_if(in_state(crate::AppState::Editor)),
@@ -257,7 +259,6 @@ impl Plugin for InspectorPlugin {
                     category_strip::paint_category_tabs
                         .after(category_strip::resolve_active_on_rebuild),
                     add_header::rebuild_add_header.after(category_strip::resolve_active_on_rebuild),
-                    persist_inspector_collapse,
                 )
                     .after(component_display::sync_inspector_to_selection)
                     .run_if(in_state(crate::AppState::Editor)),
@@ -265,20 +266,15 @@ impl Plugin for InspectorPlugin {
     }
 }
 
-/// Write back each card's collapsed state when it changes so the next rebuild
-/// can restore it.
+/// Write back a card's collapsed state when the user opens or closes it so the
+/// next rebuild can restore it.
 fn persist_inspector_collapse(
+    toggled: On<jackdaw_feathers::panel_card::PanelCardToggled>,
+    names: Query<&ComponentName>,
     mut state: ResMut<InspectorCollapseState>,
-    changed: Query<
-        (
-            &ComponentName,
-            &jackdaw_widgets::collapsible::CollapsibleSection,
-        ),
-        Changed<jackdaw_widgets::collapsible::CollapsibleSection>,
-    >,
 ) {
-    for (name, section) in &changed {
-        state.0.insert(name.0.clone(), section.collapsed);
+    if let Ok(name) = names.get(toggled.entity) {
+        state.0.insert(name.0.clone(), !toggled.open);
     }
 }
 
@@ -410,7 +406,7 @@ pub(crate) struct ComponentName(pub(crate) String);
 #[derive(Component)]
 pub(crate) struct ComponentDisplayTypePath(pub(crate) String);
 
-/// Marker for a group section (the `CollapsibleSection` that wraps a group header + body).
+/// Marker for a section that groups component cards.
 #[derive(Component)]
 pub struct InspectorGroupSection;
 
