@@ -1,0 +1,106 @@
+name: Update Bevy
+
+# Moves the lockfiles to the newest commit of Bevy's main branch and opens a
+# pull request for it. A pull request from an earlier day is replaced on the
+# same bot-owned branch. Nothing is merged here.
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: update-bevy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  toolchain: 1.100.0
+  BRANCH: update-bevy-main
+  GH_TOKEN: ${{ secrets.BEVY_UPDATE_TOKEN || github.token }}
+
+jobs:
+  update:
+    name: Update the Bevy lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.BEVY_UPDATE_TOKEN || github.token }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.toolchain }}
+
+      - name: Move the lockfiles to Bevy main
+        id: lock
+        run: |
+          set -euo pipefail
+          old=$(grep -o 'bevyengine/bevy?branch=main#[0-9a-f]*' Cargo.lock | head -n1 | cut -d'#' -f2)
+          new=$(git ls-remote https://github.com/bevyengine/bevy refs/heads/main | cut -f1)
+          if [ -z "$old" ] || [ -z "$new" ]; then
+            echo "could not resolve the Bevy commits" >&2
+            exit 1
+          fi
+          if [ "$old" = "$new" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Moving Bevy re-resolves gpu-allocator's `windows` range onto a
+          # release that breaks wgpu-hal's dx12 backend. Updating
+          # gpu-allocator in place puts it back.
+          for workspace in . integrations/navmesh integrations/physics; do
+            (
+              cd "$workspace"
+              cargo update --package bevy --precise "$new"
+              cargo update --package gpu-allocator --precise "$(cargo pkgid gpu-allocator | cut -d@ -f2)"
+            )
+          done
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "old=${old:0:9}" >> "$GITHUB_OUTPUT"
+          echo "new=${new:0:9}" >> "$GITHUB_OUTPUT"
+          git diff --stat
+
+      - name: Push the branch and open or update the pull request
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          OLD: ${{ steps.lock.outputs.old }}
+          NEW: ${{ steps.lock.outputs.new }}
+        run: |
+          set -euo pipefail
+          title="Update to the latest Bevy main"
+          printf '%s\n' \
+            "# Objective" \
+            "" \
+            "Keep Jackdaw on the current Bevy main." \
+            "" \
+            "# Solution" \
+            "" \
+            "- move the Bevy lock from \`$OLD\` to \`$NEW\`" \
+            "- https://github.com/bevyengine/bevy/compare/$OLD...$NEW" \
+            "" \
+            "# Testing" \
+            "" \
+            "CI runs on this pull request." > body.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add Cargo.lock integrations/navmesh/Cargo.lock integrations/physics/Cargo.lock
+          git commit -m "$title"
+          git push --force origin "$BRANCH"
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file body.md
+          else
+            gh pr create --head "$BRANCH" --base main --title "$title" --body-file body.md
+          fi
