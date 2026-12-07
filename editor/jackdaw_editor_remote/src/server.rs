@@ -1076,7 +1076,7 @@ const STALE_FRAMES: u32 = 120;
 
 /// Queue a capture, then answer once the PNG is on disk.
 ///
-/// Registered with [`insert_polled_method`], so the HTTP layer holds the
+/// Registered as a polled method, so the HTTP layer holds the
 /// connection while the handler is polled each frame: the capture operator
 /// returns long before the GPU readback lands.
 ///

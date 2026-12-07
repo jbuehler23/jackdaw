@@ -77,9 +77,9 @@ pub struct AnimationEvent {
     pub name: String,
 }
 
-/// Send an [`AnimationEvent`] for every [`ClipEvent`] the playhead has just
-/// passed, then leave the playhead where it stands so the next tick reads the
-/// span after this one.
+/// Send an [`AnimationEvent`](struct@AnimationEvent) for every [`ClipEvent`]
+/// the playhead has just passed, then leave the playhead where it stands so the
+/// next tick reads the span after this one.
 pub fn fire_clip_events(
     mut clips: Query<(Entity, &mut ClipPlayhead, &Children)>,
     events: Query<&ClipEvent>,

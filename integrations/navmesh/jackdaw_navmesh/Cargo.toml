@@ -9,9 +9,8 @@ license = "MIT OR Apache-2.0"
 repository.workspace = true
 
 [dependencies]
-anyhow = "1"
 bitflags = "2"
-glam = "0.33"
+glam = "0.34"
 slotmap = "1"
 thiserror = "2"
 tracing = "0.1"

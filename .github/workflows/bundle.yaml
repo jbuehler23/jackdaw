@@ -237,8 +237,8 @@ jobs:
           rustup component add llvm-tools
           readobj="$(rustc --print sysroot)/lib/rustlib/${{ matrix.triple }}/bin/llvm-readobj"
           shopt -s nullglob
-          bevy_dlls=("target/${{ matrix.triple }}/release/deps/bevy_dylib"*.dll)
-          jackdaw_dlls=("target/${{ matrix.triple }}/release/deps/jackdaw_dylib"*.dll)
+          bevy_dlls=("target/${{ matrix.triple }}/release/bevy_dylib"*.dll)
+          jackdaw_dlls=("target/${{ matrix.triple }}/release/jackdaw_dylib"*.dll)
           if [ "${#bevy_dlls[@]}" -eq 0 ] || [ "${#jackdaw_dlls[@]}" -eq 0 ]; then
             echo "expected separate Bevy and Jackdaw runtime DLLs"
             exit 1

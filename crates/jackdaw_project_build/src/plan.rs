@@ -1337,7 +1337,7 @@ mod tests {
 fn build_private_roots(sdk: &SdkPaths) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     // `deps` is `<target>/<triple>/<profile>/deps`; its parent holds the
-    // sibling `build/<pkg>-<hash>/out` directories.
+    // build directories under `build/`.
     if let Some(profile_dir) = sdk.deps.parent() {
         roots.push(absolute(profile_dir));
     }

@@ -74,9 +74,9 @@ const SDK_BINARIES: &str = "binary(bsn_game_run) | binary(editor_journey) \
     | binary(component_shape_refresh) | binary(dylib_linkage_identity) \
     | binary(extern_redirect_ecosystem) | binary(mcp_smoke)";
 
-/// Where [`archive`] gathers the Rust dylibs the test binaries load. nextest
-/// archives the binaries and the standard library but not `deps/*.so`, whose
-/// names carry a hash, so they travel as one extra directory instead.
+/// Where [`archive`] gathers the Rust dylibs and cdylibs the test binaries
+/// load. nextest archives the binaries and the standard library but not the
+/// libraries cargo builds beside them, so they travel as one extra directory.
 const ARCHIVED_DYLIBS: &str = "target/debug/archived-dylibs";
 
 /// The editor crates build at opt-level 0 here: its build takes about half as
@@ -109,9 +109,16 @@ const ARCHIVE_BUILD: &[&str] = &[
 /// tests, into one nextest archive at `file`. The [`SDK_BINARIES`] are built
 /// but left out, since the integration tier never runs them.
 fn archive(file: &str) -> bool {
-    let mut build = vec!["test", "--no-run"];
+    let mut build = vec![
+        "test",
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+    ];
     build.extend(ARCHIVE_BUILD);
-    if !sh("cargo", &build) || !gather_dylibs() {
+    let Some(libraries) = built_shared_libraries(&build) else {
+        return false;
+    };
+    if !gather_dylibs(&libraries) {
         return false;
     }
     let filter = format!("not ({SDK_BINARIES})");
@@ -121,22 +128,66 @@ fn archive(file: &str) -> bool {
     sh("cargo", &args)
 }
 
-fn gather_dylibs() -> bool {
+/// Run `cargo <args>` with JSON messages on stdout and return the shared
+/// libraries it reports for `dylib` and `cdylib` targets. `None` when the
+/// build fails.
+fn built_shared_libraries(args: &[&str]) -> Option<Vec<std::path::PathBuf>> {
+    use std::io::BufRead;
+
+    eprintln!("+ cargo {}", args.join(" "));
+    let mut child = Command::new("cargo")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let mut libraries = Vec::new();
+    for line in std::io::BufReader::new(stdout).lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        let shared = message["target"]["kind"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|kind| kind == "dylib" || kind == "cdylib");
+        if !shared {
+            continue;
+        }
+        for file in message["filenames"].as_array().into_iter().flatten() {
+            if let Some(file) = file.as_str()
+                && file.ends_with(std::env::consts::DLL_SUFFIX)
+            {
+                libraries.push(std::path::PathBuf::from(file));
+            }
+        }
+    }
+    let succeeded = child.wait().is_ok_and(|status| status.success());
+    succeeded.then_some(libraries)
+}
+
+fn gather_dylibs(libraries: &[std::path::PathBuf]) -> bool {
     let dest = std::path::Path::new(ARCHIVED_DYLIBS);
     let _ = std::fs::remove_dir_all(dest);
     if let Err(error) = std::fs::create_dir_all(dest) {
         eprintln!("create {}: {error}", dest.display());
         return false;
     }
-    let Ok(entries) = std::fs::read_dir("target/debug/deps") else {
-        eprintln!("no target/debug/deps to gather dylibs from");
+    if libraries.is_empty() {
+        eprintln!("the build reported no shared libraries to gather");
         return false;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "so")
-            && let Err(error) = std::fs::copy(&path, dest.join(entry.file_name()))
-        {
+    }
+    for path in libraries {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if let Err(error) = std::fs::copy(path, dest.join(name)) {
             eprintln!("copy {}: {error}", path.display());
             return false;
         }
