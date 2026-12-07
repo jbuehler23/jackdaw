@@ -15,7 +15,6 @@ use jackdaw_feathers::{
     },
     icons::{Icon, IconFont},
     progress::{ProgressBarFill, progress_bar, set_progress_fill},
-    tab_strip::{TabStripItem, TabStripOrientation, spawn_tab_strip},
     text_edit::{TextEditProps, TextEditValue, text_edit},
     tokens,
 };
@@ -24,6 +23,9 @@ use crate::preview::{
     AnimationPreview, AnimationPreviewOp, AnimationPreviewPauseOp, AnimationPreviewStopOp,
 };
 use jackdaw_editor_core::animation_mode::AnimationLibrary;
+use jackdaw_editor_core::operator_tabs::{
+    OperatorTab, select_shown_operator_tab, spawn_operator_tabs,
+};
 use jackdaw_editor_core::selection::Selection;
 
 /// Width of the file column, wide enough for a nested asset path.
@@ -132,8 +134,8 @@ const NOTHING_PREVIEWING: &str = "nothing is previewing";
 
 /// Switches the Animation panel between its Library and Timeline tabs.
 ///
-/// The tab strip dispatches this operator on click, so a scripted run and a
-/// click take the same path.
+/// Choosing a tab in the panel's tab list dispatches this operator, so a
+/// scripted run and a click take the same path.
 #[operator(
     id = "animation.panel.tab",
     label = "Animation Panel Tab",
@@ -296,9 +298,7 @@ pub fn animation_panel_content() -> impl Bundle {
             (
                 AnimationPanelTabStrip,
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(tokens::SPACING_XS),
-                    padding: UiRect::all(px(tokens::SPACING_SM)),
+                    flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -317,34 +317,36 @@ pub fn animation_panel_content() -> impl Bundle {
     )
 }
 
-/// Redraw the tab strip when the tab it highlights changed.
-fn update_animation_panel_tabs(
-    mut commands: Commands,
-    tab: Res<AnimationPanelTab>,
-    strips: Query<(Entity, Option<&Children>), With<AnimationPanelTabStrip>>,
-    mut last: Local<Option<AnimationPanelTab>>,
-) {
-    let unchanged = *last == Some(*tab);
-    for (strip, children) in &strips {
-        if unchanged && children.is_some_and(|kids| !kids.is_empty()) {
-            continue;
-        }
-        despawn_children(&mut commands, children);
-        let row = spawn_tab_strip(
-            &mut commands,
+/// Fill a new tab strip with the panel's tab list.
+fn fill_animation_panel_tab_strip(add: On<Add<AnimationPanelTabStrip>>, mut commands: Commands) {
+    let strip = add.entity;
+    commands.queue(move |world: &mut World| {
+        let shown = *world.resource::<AnimationPanelTab>();
+        spawn_operator_tabs(
+            world,
             strip,
             AnimationPanelTabOp::ID,
             "tab",
-            TabStripOrientation::Horizontal,
-            [
-                TabStripItem::new("Library", *tab == AnimationPanelTab::Library, "library"),
-                TabStripItem::new("Timeline", *tab == AnimationPanelTab::Timeline, "timeline"),
-                TabStripItem::new("Graph", *tab == AnimationPanelTab::Graph, "graph"),
+            &[
+                OperatorTab {
+                    label: "Library",
+                    choice: AnimationPanelTab::Library,
+                    param: "library",
+                },
+                OperatorTab {
+                    label: "Timeline",
+                    choice: AnimationPanelTab::Timeline,
+                    param: "timeline",
+                },
+                OperatorTab {
+                    label: "Graph",
+                    choice: AnimationPanelTab::Graph,
+                    param: "graph",
+                },
             ],
+            shown,
         );
-        commands.entity(row).insert(AnimationPanelPart);
-    }
-    *last = Some(*tab);
+    });
 }
 
 /// Build the body of whichever tab is showing.
@@ -947,12 +949,14 @@ fn update_library_filter(
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AnimationPanelTab>()
         .init_resource::<AnimationPanelState>()
+        .add_observer(fill_animation_panel_tab_strip)
         .add_systems(
             Update,
             (
                 update_library_filter,
                 update_graph_name_field,
-                update_animation_panel_tabs,
+                select_shown_operator_tab::<AnimationPanelTab>
+                    .run_if(resource_changed::<AnimationPanelTab>),
                 update_animation_panel_body,
                 demand_project_walk,
                 update_library_files,

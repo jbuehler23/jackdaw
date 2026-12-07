@@ -115,6 +115,7 @@ pub mod native_dialog;
 pub(crate) mod node_ops;
 pub mod numeric_transform;
 pub mod operator_calls;
+pub mod operator_tabs;
 pub mod operator_tooltip;
 pub mod perf_probe;
 pub mod pie;

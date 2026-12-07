@@ -15,7 +15,7 @@ use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::operator::{RefreshOperatorButtons, warn_caller};
 use jackdaw_feathers::button::{ButtonOperatorCall, ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::icons::Icon;
-use jackdaw_feathers::scroll::{scroll_area, scrollbar};
+use jackdaw_feathers::scroll::scrollbar;
 use jackdaw_feathers::tokens;
 use jackdaw_panels::area::DockWindow;
 use jackdaw_scene_types::{Tilemap, TilemapLayerKind};
@@ -598,11 +598,16 @@ fn fill(world: &mut World, root: Entity) {
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            scroll_area(),
+            bevy::ui_widgets::ScrollArea,
             ChildOf(row),
         ))
         .id();
-    world.spawn((scrollbar(body), ChildOf(row)));
+    match world.spawn_scene(scrollbar(body)) {
+        Ok(mut bar) => {
+            bar.insert(ChildOf(row));
+        }
+        Err(error) => error!("the tile palette scrollbar did not spawn: {error}"),
+    }
     if now.terrain_layer {
         let terrains = section(world, body, PaletteSection::Terrains, "Terrains");
         for terrain in &tileset.terrains {

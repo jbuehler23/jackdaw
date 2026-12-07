@@ -17,7 +17,6 @@ use jackdaw_feathers::{
     icons::{EditorFontItalic, Icon, IconFont},
     number_input::ScrubNumberInputValue,
     panel_card::PanelCardCollapseState,
-    tab_strip::{self, TabStripItem, TabStripOrientation},
     text_edit::{TextEditCommitEvent, TextEditProps, text_edit},
     tokens,
     tooltip::Tooltip,
@@ -55,6 +54,9 @@ use jackdaw_editor_core::material_ui::{
     ActionHeaderProps, HeaderAction, MaterialSection, fill_surface_rows, fill_texture_rows,
     spawn_action_header, spawn_preview, spawn_section,
 };
+use jackdaw_editor_core::operator_tabs::{
+    OperatorTab, select_shown_operator_tab, spawn_operator_tabs,
+};
 use jackdaw_editor_core::selection::Selection;
 use jackdaw_terrain::texture_set::{
     DEFAULT_PERCEPTUAL_ROUGHNESS, DEFAULT_REFLECTANCE, MAX_SLOT_ROUGHNESS,
@@ -66,6 +68,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
+                select_shown_operator_tab::<TerrainPanelTab>
+                    .run_if(resource_changed::<TerrainPanelTab>),
                 update_terrain_panel_content,
                 sync_shape_fields,
                 sync_gen_fields,
@@ -77,6 +81,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .run_if(in_state(jackdaw_editor_core::AppState::Editor)),
         )
+        .add_observer(fill_terrain_panel_tab_strip)
         .add_observer(on_shape_scrub_change)
         .add_observer(on_import_scrub_change)
         .add_observer(on_import_mask_commit)
@@ -101,9 +106,8 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
 
 /// Switches the Terrain panel's active section.
 ///
-/// The tab strip (`jackdaw_feathers::tab_strip::spawn_tab_strip`) dispatches
-/// this operator on click, so a scripted run (`JACKDAW_RUN_OP`) and a click
-/// take the same path.
+/// Choosing a tab in the panel's tab list dispatches this operator, so a
+/// scripted run (`JACKDAW_RUN_OP`) and a click take the same path.
 #[operator(
     id = "terrain.panel.tab",
     label = "Terrain Panel Tab",
@@ -176,9 +180,7 @@ pub fn terrain_panel_content() -> impl Bundle {
             (
                 TerrainPanelTabStrip,
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(tokens::SPACING_XS),
-                    padding: UiRect::all(px(tokens::SPACING_SM)),
+                    flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -380,13 +382,50 @@ fn textures_signature(data_path: &str, refs: &TexturesTabRefs) -> TexturesSignat
     }
 }
 
+/// Fill a new tab strip with the panel's tab list.
+fn fill_terrain_panel_tab_strip(add: On<Add<TerrainPanelTabStrip>>, mut commands: Commands) {
+    let strip = add.entity;
+    commands.queue(move |world: &mut World| {
+        let shown = *world.resource::<TerrainPanelTab>();
+        spawn_operator_tabs(
+            world,
+            strip,
+            TerrainPanelTabOp::ID,
+            "tab",
+            &[
+                OperatorTab {
+                    label: "Textures",
+                    choice: TerrainPanelTab::Textures,
+                    param: "textures",
+                },
+                OperatorTab {
+                    label: "Scatter",
+                    choice: TerrainPanelTab::Scatter,
+                    param: "scatter",
+                },
+                OperatorTab {
+                    label: "Detail",
+                    choice: TerrainPanelTab::Detail,
+                    param: "detail",
+                },
+                OperatorTab {
+                    label: "Generation",
+                    choice: TerrainPanelTab::Generation,
+                    param: "generation",
+                },
+            ],
+            shown,
+        );
+    });
+}
+
 fn update_terrain_panel_content(
     mut commands: Commands,
     selection: Res<Selection>,
     terrains: Query<(), With<jackdaw_scene_types::Terrain>>,
     terrain_data: Query<&jackdaw_scene_types::Terrain>,
-    strip_query: Query<(Entity, Option<&Children>), With<TerrainPanelTabStrip>>,
     body_query: Query<(Entity, Option<&Children>), With<TerrainPanelBody>>,
+    new_bodies: Query<(), Added<TerrainPanelBody>>,
     mut local_state: Local<PanelState>,
     tab: Res<TerrainPanelTab>,
     gen_state: Res<TerrainGenerateState>,
@@ -432,35 +471,10 @@ fn update_terrain_panel_content(
             )
         }),
     };
-    if *local_state == state || body_query.is_empty() {
+    if (*local_state == state && new_bodies.is_empty()) || body_query.is_empty() {
         return;
     }
     *local_state = state;
-
-    for (strip, children) in &strip_query {
-        if let Some(children) = children {
-            for child in children.iter() {
-                commands.entity(child).despawn();
-            }
-        }
-        tab_strip::spawn_tab_strip(
-            &mut commands,
-            strip,
-            TerrainPanelTabOp::ID,
-            "tab",
-            TabStripOrientation::Horizontal,
-            [
-                TabStripItem::new("Textures", *tab == TerrainPanelTab::Textures, "textures"),
-                TabStripItem::new("Scatter", *tab == TerrainPanelTab::Scatter, "scatter"),
-                TabStripItem::new("Detail", *tab == TerrainPanelTab::Detail, "detail"),
-                TabStripItem::new(
-                    "Generation",
-                    *tab == TerrainPanelTab::Generation,
-                    "generation",
-                ),
-            ],
-        );
-    }
 
     for (body, children) in &body_query {
         if let Some(children) = children {

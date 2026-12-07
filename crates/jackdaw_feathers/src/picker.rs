@@ -39,7 +39,7 @@ use bevy::feathers::theme::ThemedText;
 use bevy::input_focus::{InputFocus, tab_navigation::TabGroup};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::observe;
+use bevy::ui_widgets::{ScrollArea, observe};
 use jackdaw_fuzzy::FuzzyMatcher;
 pub use jackdaw_fuzzy::{Category, Match, Matchable, MatchedStr};
 use lucide_icons::Icon;
@@ -211,11 +211,11 @@ impl<T: Pickable> PickerProps<T> {
                     overflow: Overflow::scroll_y(),
                     ..default()
                 },
-                crate::scroll::scroll_area(),
+                ScrollArea,
             ))
             .id();
 
-        let scrollbar = commands.spawn(scrollbar(list)).id();
+        let scrollbar = commands.spawn_scene(scrollbar(list)).id();
 
         let mut dismiss = if props.dismissible {
             Some((

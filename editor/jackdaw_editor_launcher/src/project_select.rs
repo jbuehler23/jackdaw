@@ -1623,10 +1623,12 @@ fn show_package_picker_card(
     };
     list.insert(ChildOf(list_shell));
     let list = list.id();
-    world.spawn((
-        jackdaw_feathers::scroll::scrollbar(list),
-        ChildOf(list_shell),
-    ));
+    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(list)) {
+        Ok(mut bar) => {
+            bar.insert(ChildOf(list_shell));
+        }
+        Err(error) => error!("the package list scrollbar did not spawn: {error}"),
+    }
 
     for name in candidates {
         let Ok(mut row) = world.spawn_scene(package_candidate_row(
@@ -2059,10 +2061,12 @@ pub fn open_new_project_modal(world: &mut World, kind: TemplateKind) {
             ChildOf(card_root),
         ))
         .id();
-    world.spawn((
-        jackdaw_feathers::scroll::scrollbar(card),
-        ChildOf(card_root),
-    ));
+    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(card)) {
+        Ok(mut bar) => {
+            bar.insert(ChildOf(card_root));
+        }
+        Err(error) => error!("the new project scrollbar did not spawn: {error}"),
+    }
 
     // Heading
     world.spawn((

@@ -334,7 +334,7 @@ fn build_game_output_window(world: &mut World, parent: Entity) {
     let list = world
         .spawn((
             GameOutputList::default(),
-            jackdaw_feathers::scroll::scroll_area(),
+            bevy::ui_widgets::ScrollArea,
             Node {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
@@ -349,7 +349,12 @@ fn build_game_output_window(world: &mut World, parent: Entity) {
             ChildOf(body),
         ))
         .id();
-    world.spawn((jackdaw_feathers::scroll::scrollbar(list), ChildOf(body)));
+    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(list)) {
+        Ok(mut bar) => {
+            bar.insert(ChildOf(body));
+        }
+        Err(error) => error!("the game output scrollbar did not spawn: {error}"),
+    }
     world.spawn((
         GameOutputNewBelow,
         small_text("New lines below", tokens::TEXT_PRIMARY),
