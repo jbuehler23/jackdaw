@@ -6,5 +6,6 @@ mod util;
 mod scatter_ops;
 mod terrain_detail;
 mod terrain_export;
+mod terrain_inspector;
 mod terrain_reload;
 mod terrain_stamp;

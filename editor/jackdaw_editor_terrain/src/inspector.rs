@@ -6,6 +6,8 @@
 //! `options_bar.rs` and `panel.rs`).
 
 use bevy::prelude::*;
+use jackdaw_feathers::icons::IconFont;
+use jackdaw_feathers::panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card};
 use jackdaw_feathers::tokens;
 
 use super::TerrainDataStore;
@@ -55,6 +57,7 @@ fn update_terrain_inspector(
     mut local_state: Local<InspectorState>,
     terrain_data: Query<&jackdaw_scene_types::Terrain>,
     terrain_store: Res<TerrainDataStore>,
+    icon_font: Res<IconFont>,
 ) {
     let terrain_entity = selection.primary().filter(|&e| terrains.contains(e));
     let quarantine_reason = terrain_entity
@@ -96,8 +99,14 @@ fn update_terrain_inspector(
         // it renders for a terrain that has never been sculpted or generated.
         // Read-only: resolution and size drive chunk layout, and no operator
         // resizes those.
-        let (_section, body) =
-            jackdaw_feathers::collapsible::collapsible_section(&mut commands, "Terrain", container);
+        let body = spawn_panel_card(
+            &mut commands,
+            container,
+            PanelCardProps::new("Terrain"),
+            &icon_font.0,
+            &PanelCardCollapseState::default(),
+        )
+        .body;
         if let Ok(terrain) = terrain_data.get(terrain_entity_id) {
             // Cell size is authored; extent is whatever the terrain has been
             // sculpted into, so it is reported rather than offered.

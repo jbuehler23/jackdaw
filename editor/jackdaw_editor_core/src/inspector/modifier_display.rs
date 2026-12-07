@@ -14,7 +14,7 @@ use bevy::reflect::TypePath;
 use jackdaw_feathers::{
     button::{ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button},
     icons::Icon,
-    inspector_card::{InspectorCardOpts, spawn_inspector_card},
+    panel_card::{InspectorCardOpts, spawn_inspector_card},
     tokens,
 };
 

@@ -1,7 +1,5 @@
 use bevy::prelude::*;
-use jackdaw_feathers::panel_card::{
-    DisclosureSection, PanelCardCollapseState, PanelCardProps, spawn_panel_card,
-};
+use jackdaw_feathers::panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card};
 
 use super::{
     ComponentDisplay, ComponentDisplayBody, ComponentDisplayTypePath, ComponentName, Inspector,
@@ -76,9 +74,6 @@ pub(crate) fn spawn_material_card_shell(
         ComponentName(title.to_string()),
         ComponentDisplayTypePath(type_path.to_string()),
     ));
-    commands
-        .entity(card.disclosure)
-        .insert(DisclosureSection(card.section));
     commands.entity(card.body).insert(ComponentDisplayBody);
     card.body
 }

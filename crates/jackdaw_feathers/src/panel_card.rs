@@ -9,13 +9,14 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bevy::feathers::containers::{pane, pane_body, pane_header};
-use bevy::feathers::controls::FeathersDisclosureToggle;
+use bevy::feathers::controls::{ButtonVariant, FeathersDisclosureToggle, FeathersToolButton};
 use bevy::prelude::*;
 use bevy::ui::Checked;
 use bevy::ui_widgets::{ToggleChecked, ValueChange};
 use jackdaw_widgets::collapsible::{CollapsibleBody, CollapsibleHeader, CollapsibleSection};
 use lucide_icons::Icon;
 
+use crate::icons::icon_scene;
 use crate::tokens;
 
 pub fn plugin(app: &mut App) {
@@ -64,7 +65,8 @@ pub struct PanelCard {
     pub header: Entity,
     /// Where the caller stacks its rows.
     pub body: Entity,
-    pub disclosure: Entity,
+    /// Absent on a card built with `collapsible(false)`.
+    pub disclosure: Option<Entity>,
 }
 
 #[derive(Clone)]
@@ -76,6 +78,8 @@ pub struct PanelCardProps {
     pub default_collapsed: bool,
     /// Key to remember the collapsed state under, across rebuilds.
     pub key: Option<Cow<'static, str>>,
+    /// Whether the header carries a disclosure toggle.
+    pub collapsible: bool,
 }
 
 impl PanelCardProps {
@@ -85,6 +89,7 @@ impl PanelCardProps {
             icon: None,
             default_collapsed: false,
             key: None,
+            collapsible: true,
         }
     }
 
@@ -97,6 +102,11 @@ impl PanelCardProps {
     /// since two surfaces may open the same section differently.
     pub fn default_collapsed(mut self, collapsed: bool) -> Self {
         self.default_collapsed = collapsed;
+        self
+    }
+
+    pub fn collapsible(mut self, collapsible: bool) -> Self {
+        self.collapsible = collapsible;
         self
     }
 
@@ -156,12 +166,27 @@ pub fn spawn_panel_card(
         commands.entity(section).insert(PanelCardKey(key));
     }
 
-    let mut disclosure = commands.spawn_scene(bsn! { @FeathersDisclosureToggle });
-    disclosure.insert((ChildOf(header), DisclosureSection(section)));
-    if !collapsed {
-        disclosure.insert(Checked);
-    }
-    let disclosure = disclosure.id();
+    let title_row = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(tokens::SPACING_SM),
+                flex_grow: 1.0,
+                ..Default::default()
+            },
+            ChildOf(header),
+        ))
+        .id();
+
+    let disclosure = props.collapsible.then(|| {
+        let mut disclosure = commands.spawn_scene(bsn! { @FeathersDisclosureToggle });
+        disclosure.insert((ChildOf(title_row), DisclosureSection(section)));
+        if !collapsed {
+            disclosure.insert(Checked);
+        }
+        disclosure.id()
+    });
 
     if let Some(icon) = props.icon {
         commands.spawn((
@@ -172,7 +197,7 @@ pub fn spawn_panel_card(
                 ..Default::default()
             },
             TextColor(tokens::TEXT_SECONDARY),
-            ChildOf(header),
+            ChildOf(title_row),
         ));
     }
     commands.spawn((
@@ -182,14 +207,16 @@ pub fn spawn_panel_card(
             ..Default::default()
         },
         TextColor(tokens::TEXT_DISPLAY_COLOR.into()),
-        ChildOf(header),
+        ChildOf(title_row),
     ));
 
-    commands
-        .entity(header)
-        .observe(move |_: On<PointerClick>, mut commands: Commands| {
-            commands.trigger(ToggleChecked { entity: disclosure });
-        });
+    if let Some(disclosure) = disclosure {
+        commands
+            .entity(header)
+            .observe(move |_: On<PointerClick>, mut commands: Commands| {
+                commands.trigger(ToggleChecked { entity: disclosure });
+            });
+    }
 
     let body = commands
         .spawn_scene(pane_body())
@@ -253,9 +280,253 @@ pub fn on_disclosure_change(
     }
 }
 
+/// Options for [`spawn_inspector_card`].
+#[derive(Clone, Default)]
+pub struct InspectorCardOpts {
+    pub icon: Option<Icon>,
+    /// Show a remove (X) button in the header, marked [`InspectorCardRemoveButton`].
+    pub removable: bool,
+    pub collapsible: bool,
+    pub collapsed: bool,
+}
+
+/// Entities a spawned inspector card exposes to the caller.
+pub struct InspectorCardEntities {
+    pub section: Entity,
+    pub header: Entity,
+    pub body: Entity,
+    /// Present when `opts.removable`; the caller wires the remove action.
+    pub remove_button: Option<Entity>,
+    /// Present when `opts.collapsible`; the control that owns the open state.
+    pub disclosure: Option<Entity>,
+}
+
+/// Marker on the remove (X) button so a consumer can observe its clicks.
+#[derive(Component)]
+pub struct InspectorCardRemoveButton;
+
+/// A [`spawn_panel_card`] with an optional remove button at the end of its
+/// header. The caller fills `body`.
+pub fn spawn_inspector_card(
+    commands: &mut Commands,
+    parent: Entity,
+    title: &str,
+    icon_font: &Handle<Font>,
+    opts: InspectorCardOpts,
+) -> InspectorCardEntities {
+    let mut props = PanelCardProps::new(title)
+        .default_collapsed(opts.collapsed)
+        .collapsible(opts.collapsible);
+    if let Some(icon) = opts.icon {
+        props = props.with_icon(icon);
+    }
+    let card = spawn_panel_card(
+        commands,
+        parent,
+        props,
+        icon_font,
+        &PanelCardCollapseState::default(),
+    );
+
+    let remove_button = opts.removable.then(|| {
+        commands
+            .spawn_scene(bsn! {
+                @FeathersToolButton {
+                    @caption: bsn! { @icon_scene(Icon::X.unicode(), tokens::TEXT_SIZE_SM_PX) },
+                    @variant: {ButtonVariant::Plain}
+                }
+            })
+            .insert((InspectorCardRemoveButton, ChildOf(card.header)))
+            .id()
+    });
+
+    InspectorCardEntities {
+        section: card.section,
+        header: card.header,
+        body: card.body,
+        remove_button,
+        disclosure: card.disclosure,
+    }
+}
+
+/// Spawn a labeled field row under `body`. Returns the slot entity for the
+/// caller's input widget.
+pub fn spawn_inspector_field_row(commands: &mut Commands, body: Entity, label: &str) -> Entity {
+    let row = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(tokens::SPACING_XS),
+                ..Default::default()
+            },
+            ChildOf(body),
+        ))
+        .id();
+
+    commands.spawn((
+        Text::new(label.to_string()),
+        TextFont {
+            font_size: tokens::TEXT_SIZE_SM,
+            ..Default::default()
+        },
+        TextColor(tokens::TEXT_SECONDARY),
+        Node {
+            min_width: Val::Px(64.0),
+            flex_shrink: 0.0,
+            ..Default::default()
+        },
+        ChildOf(row),
+    ));
+
+    commands
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                ..Default::default()
+            },
+            ChildOf(row),
+        ))
+        .id()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Resource, Default)]
+    struct CardStore(Option<InspectorCardEntities>);
+
+    fn card_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<Font>()
+        .add_observer(on_disclosure_change)
+        .init_resource::<CardStore>();
+        app
+    }
+
+    fn spawn_card(app: &mut App, opts: InspectorCardOpts) -> InspectorCardEntities {
+        let system_id = app.world_mut().register_system(
+            move |mut commands: Commands, mut store: ResMut<CardStore>| {
+                let parent = commands.spawn(Node::default()).id();
+                store.0 = Some(spawn_inspector_card(
+                    &mut commands,
+                    parent,
+                    "Test",
+                    &Handle::default(),
+                    opts.clone(),
+                ));
+            },
+        );
+        app.world_mut().run_system(system_id).unwrap();
+        app.world_mut().flush();
+        app.world_mut()
+            .resource_mut::<CardStore>()
+            .0
+            .take()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_removable_inspector_card_puts_a_tool_button_in_its_header() {
+        let mut app = card_app();
+        let card = spawn_card(
+            &mut app,
+            InspectorCardOpts {
+                removable: true,
+                collapsible: true,
+                icon: Some(Icon::Move3d),
+                collapsed: false,
+            },
+        );
+
+        assert!(
+            app.world()
+                .get::<CollapsibleSection>(card.section)
+                .is_some()
+        );
+        assert!(app.world().get::<CollapsibleBody>(card.body).is_some());
+        assert!(app.world().get::<CollapsibleHeader>(card.header).is_some());
+        let remove = card
+            .remove_button
+            .expect("a removable card has a remove button");
+        assert!(
+            app.world()
+                .get::<InspectorCardRemoveButton>(remove)
+                .is_some()
+        );
+        assert!(app.world().get::<FeathersToolButton>(remove).is_some());
+        assert_eq!(
+            app.world().get::<ChildOf>(remove).map(ChildOf::parent),
+            Some(card.header),
+            "the remove button sits in the header, outside the title row"
+        );
+    }
+
+    #[test]
+    fn a_fixed_inspector_card_has_no_disclosure_toggle() {
+        let mut app = card_app();
+        let card = spawn_card(&mut app, InspectorCardOpts::default());
+        assert!(card.disclosure.is_none());
+        let mut toggles = app
+            .world_mut()
+            .query_filtered::<(), With<FeathersDisclosureToggle>>();
+        assert_eq!(toggles.iter(app.world()).count(), 0);
+        assert_eq!(
+            app.world().get::<Node>(card.body).map(|node| node.display),
+            Some(Display::Flex)
+        );
+    }
+
+    /// The card's open state is its feathers disclosure toggle's `Checked`.
+    #[test]
+    fn the_card_opens_on_a_feathers_disclosure_toggle() {
+        let mut app = card_app();
+        let card = spawn_card(
+            &mut app,
+            InspectorCardOpts {
+                collapsible: true,
+                ..Default::default()
+            },
+        );
+        let disclosure = card.disclosure.expect("a collapsible card has a toggle");
+
+        assert!(
+            app.world()
+                .get::<FeathersDisclosureToggle>(disclosure)
+                .is_some()
+        );
+        assert!(
+            app.world().get::<Checked>(disclosure).is_some(),
+            "a card that opens expanded starts checked"
+        );
+
+        app.world_mut().trigger(ValueChange {
+            source: disclosure,
+            value: false,
+            is_final: true,
+        });
+        app.world_mut().flush();
+
+        assert!(app.world().get::<Checked>(disclosure).is_none());
+        assert!(
+            app.world()
+                .get::<CollapsibleSection>(card.section)
+                .is_some_and(|section| section.collapsed),
+            "collapsing marks the section collapsed"
+        );
+        assert_eq!(
+            app.world().get::<Node>(card.body).map(|node| node.display),
+            Some(Display::None),
+            "collapsing hides the body"
+        );
+    }
 
     /// A card the user has never touched opens the way its surface asked
     /// for; one they have closed stays closed through the next rebuild,
