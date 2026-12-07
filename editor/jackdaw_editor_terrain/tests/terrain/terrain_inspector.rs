@@ -1,12 +1,10 @@
-//! The Terrain section the inspector shows for a selected terrain.
+//! The fields the Terrain component card shows for a selected terrain.
 
 use bevy::feathers::controls::FeathersDisclosureToggle;
 use bevy::prelude::*;
-use bevy::ui::Checked;
 use jackdaw_api::prelude::*;
 use jackdaw_editor_core::selection::Selection;
 use jackdaw_editor_terrain::inspector::TerrainInspectorContainer;
-use jackdaw_feathers::panel_card::DisclosureSection;
 
 use crate::util;
 
@@ -23,7 +21,7 @@ fn descendants(app: &App, root: Entity) -> Vec<Entity> {
 }
 
 #[test]
-fn a_selected_terrain_shows_its_terrain_section_open() {
+fn a_selected_terrain_lists_its_fields_in_its_component_card() {
     let mut app = util::editor_test_app();
     app.world_mut()
         .resource_mut::<NextState<jackdaw_editor_core::AppState>>()
@@ -65,26 +63,19 @@ fn a_selected_terrain_shows_its_terrain_section_open() {
         .expect("the inspector shows the terrain's container");
     let inside = descendants(&app, container);
 
-    let toggle = inside
-        .iter()
-        .copied()
-        .find(|&entity| {
-            app.world()
-                .get::<FeathersDisclosureToggle>(entity)
-                .is_some()
-                && app.world().get::<DisclosureSection>(entity).is_some()
-        })
-        .expect("the Terrain section has a disclosure toggle");
     assert!(
-        app.world().get::<Checked>(toggle).is_some(),
-        "the Terrain section starts open"
+        !inside.iter().any(|&entity| app
+            .world()
+            .get::<FeathersDisclosureToggle>(entity)
+            .is_some()),
+        "the fields sit in the Terrain component card, with no card of their own"
     );
     let labels: Vec<String> = inside
         .iter()
         .filter_map(|&entity| app.world().get::<Text>(entity))
         .map(|text| text.0.clone())
         .collect();
-    for wanted in ["Terrain", "Cell Size", "Max Height"] {
+    for wanted in ["Cell Size", "Cells", "Ground", "Max Height"] {
         assert!(
             labels.iter().any(|label| label == wanted),
             "{wanted} is shown: {labels:?}"

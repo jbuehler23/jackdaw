@@ -1,5 +1,6 @@
 //! Panel cards fold and unfold from a real click on the chevron or the title,
-//! and a click on a header button leaves the card as it was.
+//! and a click on a header button, or with another button, leaves the card as
+//! it was.
 
 use crate::util;
 use crate::util::OperatorResultExt as _;
@@ -20,6 +21,10 @@ fn settle(app: &mut App) {
 }
 
 fn click_on(app: &mut App, entity: Entity) {
+    click_with(app, entity, "primary");
+}
+
+fn click_with(app: &mut App, entity: Entity, button: &str) {
     let transform = app
         .world()
         .get::<UiGlobalTransform>(entity)
@@ -33,7 +38,10 @@ fn click_on(app: &mut App, entity: Entity) {
         * app.world().resource::<UiScale>().0;
     jackdaw::boot_ops::run_op_clause(
         app.world_mut(),
-        &format!("input.pointer x={} y={} action=click", at.x, at.y),
+        &format!(
+            "input.pointer x={} y={} action=click button={button}",
+            at.x, at.y
+        ),
     )
     .expect("the clause dispatches")
     .assert_finished();
@@ -132,4 +140,21 @@ fn clicking_a_header_button_leaves_the_card_open() {
     let card = removable_card(&mut app);
     click_on(&mut app, card.remove_button.expect("the card is removable"));
     assert!(is_open(&app, &card));
+}
+
+#[test]
+fn a_secondary_click_on_the_header_or_its_buttons_leaves_the_card_as_it_is() {
+    let mut app = util::editor_test_app();
+    let card = removable_card(&mut app);
+    click_with(
+        &mut app,
+        card.remove_button.expect("the card is removable"),
+        "secondary",
+    );
+    assert!(is_open(&app, &card), "a right click on a header button");
+    let title = title(&mut app, &card);
+    click_with(&mut app, title, "secondary");
+    assert!(is_open(&app, &card), "a right click on the title");
+    click_with(&mut app, card.header, "secondary");
+    assert!(is_open(&app, &card), "a right click on the header");
 }

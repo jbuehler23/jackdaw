@@ -134,32 +134,22 @@ pub fn spawn_panel_card(
     };
 
     let section = commands
-        .spawn_scene(pane())
-        .insert((
-            CollapsibleSection { collapsed },
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                ..Default::default()
-            },
-            ChildOf(parent),
-        ))
+        .spawn_scene((pane(), bsn! { Node { width: percent(100) } }))
+        .insert((CollapsibleSection { collapsed }, ChildOf(parent)))
         .id();
 
     let header = commands
-        .spawn_scene(pane_header())
-        .insert((
-            CollapsibleHeader,
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Start,
-                column_gap: Val::Px(tokens::SPACING_SM),
-                width: Val::Percent(100.0),
-                ..Default::default()
+        .spawn_scene((
+            pane_header(),
+            bsn! {
+                Node {
+                    justify_content: JustifyContent::Start,
+                    column_gap: {Val::Px(tokens::SPACING_SM)},
+                    width: percent(100),
+                }
             },
-            ChildOf(section),
         ))
+        .insert((CollapsibleHeader, ChildOf(section)))
         .id();
 
     if let Some(key) = props.key {
@@ -213,24 +203,24 @@ pub fn spawn_panel_card(
     if let Some(disclosure) = disclosure {
         commands
             .entity(header)
-            .observe(move |_: On<PointerClick>, mut commands: Commands| {
-                commands.trigger(ToggleChecked { entity: disclosure });
+            .observe(move |click: On<PointerClick>, mut commands: Commands| {
+                if click.button == PointerButton::Primary {
+                    commands.trigger(ToggleChecked { entity: disclosure });
+                }
             });
     }
 
     let body = commands
-        .spawn_scene(pane_body())
-        .insert((
-            CollapsibleBody,
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                row_gap: Val::Px(tokens::SPACING_XS),
-                display: body_display,
-                ..Default::default()
+        .spawn_scene((
+            pane_body(),
+            bsn! {
+                Node {
+                    width: percent(100),
+                    display: {body_display},
+                }
             },
-            ChildOf(section),
         ))
+        .insert((CollapsibleBody, ChildOf(section)))
         .id();
 
     PanelCard {
@@ -467,6 +457,37 @@ mod tests {
             Some(card.header),
             "the remove button sits in the header, outside the title row"
         );
+    }
+
+    #[test]
+    fn a_panel_card_keeps_the_pane_frame_under_its_own_layout() {
+        let mut app = card_app();
+        let card = spawn_card(
+            &mut app,
+            InspectorCardOpts {
+                collapsible: true,
+                collapsed: true,
+                ..Default::default()
+            },
+        );
+        let node = |entity: Entity| app.world().get::<Node>(entity).cloned().unwrap();
+
+        let section = node(card.section);
+        assert_eq!(section.width, Val::Percent(100.0));
+        assert_eq!(section.flex_direction, FlexDirection::Column);
+
+        let header = node(card.header);
+        assert_eq!(header.width, Val::Percent(100.0));
+        assert_eq!(header.justify_content, JustifyContent::Start);
+        assert_ne!(header.padding, UiRect::ZERO, "the pane header's padding");
+        assert_ne!(header.border, UiRect::ZERO, "the pane header's border");
+        assert_ne!(header.min_height, Val::Auto, "the pane header's height");
+
+        let body = node(card.body);
+        assert_eq!(body.width, Val::Percent(100.0));
+        assert_eq!(body.display, Display::None, "the card starts collapsed");
+        assert_ne!(body.padding, UiRect::ZERO, "the pane body's padding");
+        assert_ne!(body.row_gap, Val::ZERO, "the pane body's row gap");
     }
 
     #[test]
