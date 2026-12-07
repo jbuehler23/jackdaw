@@ -278,7 +278,7 @@ mod tests {
                 ("JACKDAW_PIE", "/tmp/rendezvous"),
                 ("JACKDAW_PIE_WINDOWLESS", "1"),
                 ("BEVY_ASSET_ROOT", "/project"),
-                ("LD_LIBRARY_PATH", "/p/.jackdaw/target/game/debug/deps"),
+                ("LD_LIBRARY_PATH", "/p/.jackdaw/target/game/debug"),
                 ("RUST_LOG", "warn"),
             ],
         );

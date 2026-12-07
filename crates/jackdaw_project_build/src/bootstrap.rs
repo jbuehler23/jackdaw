@@ -85,18 +85,16 @@ pub fn write_stamp(cache: &Path, stamp: &Stamp) -> std::io::Result<()> {
 }
 
 /// Whether the cache holds an SDK usable by the running binary: a stamp for this
-/// version/toolchain/target and a present SDK dylib. The stricter recipe-hash
-/// check lives in `ensure_sdk`, which decides rebuilds.
+/// version/toolchain/target, a present SDK dylib and its staged libraries. The
+/// stricter recipe-hash check lives in `ensure_sdk`, which decides rebuilds.
 pub fn cache_resolves(cache: &Path, triple: &str) -> bool {
     let stamp_ok = read_stamp(cache).is_some_and(|s| {
         s.version == env!("CARGO_PKG_VERSION")
             && s.channel == SDK_TOOLCHAIN_CHANNEL
             && s.triple == triple
     });
-    stamp_ok
-        && crate::sdk_paths::SdkPaths::for_workspace_profile(&cache.join("build"), "release")
-            .dylib
-            .is_file()
+    let sdk = crate::sdk_paths::SdkPaths::for_workspace_profile(&cache.join("build"), "release");
+    stamp_ok && sdk.dylib_exists() && sdk.deps_present()
 }
 
 /// Whether an SDK-builder recipe is baked into this binary: the workspace's
@@ -481,8 +479,8 @@ pub fn gc_other_versions() {
 ///
 /// The cache is treated like a dev checkout: the recipe is built in place
 /// under `<cache>/build/` and `SdkPaths` points at that build's `target/`
-/// (via `for_workspace_profile`), so nothing is copied and the manifest's
-/// artifact paths stay valid.
+/// (via `for_workspace_profile`), where the manifest step links the
+/// build's libraries into the SDK's library directories.
 pub fn ensure_sdk(mut report: impl FnMut(SetupProgress)) -> Result<PathBuf, String> {
     if !recipe_is_embedded() {
         return Err("this jackdaw was built without an embedded SDK recipe \
@@ -570,9 +568,8 @@ fn build_recipe(
     // `done` is cumulative so the bar advances continuously across both
     // cargo invocations rather than resetting for the wrapper.
     let mut done = 0u32;
-    // SDK dylib is a cross-target artifact (`--target`); its
-    // deps land in `target/<triple>/release` and proc-macro host deps in
-    // `target/release`.
+    // SDK dylib is a cross-target artifact (`--target`), so it lands in
+    // `target/<triple>/release`; the manifest step gathers its libraries.
     run_cargo(
         build_dir,
         &[

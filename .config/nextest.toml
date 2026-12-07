@@ -3,11 +3,10 @@
 failure-output = "immediate-final"
 # Name any test still running after 30 s, so a slow one shows up in the log.
 slow-timeout = "30s"
-# The extension `sdk_layout` loads with dlopen, and the Rust dylibs the test
-# binaries link, which `cargo xtask archive` gathers.
+# The Rust dylibs the test binaries link and the extension `sdk_layout` loads
+# with dlopen, which `cargo xtask archive` gathers.
 archive.include = [
-    { path = "debug/deps/libtest_fixture_extension.so", relative-to = "target", on-missing = "error" },
-    { path = "debug/archived-dylibs", relative-to = "target", on-missing = "warn" },
+    { path = "debug/archived-dylibs", relative-to = "target", on-missing = "error" },
 ]
 
 # Every test in these modules builds a whole editor app. Unbounded, one

@@ -38,8 +38,7 @@ impl HalfedgeMesh {
 
         // 2. Every edge must be reachable via disk_walk from each of its verts.
         for (ek, e) in self.edges.iter() {
-            for side in 0..2 {
-                let v_key = e.v[side];
+            for &v_key in &e.v {
                 let mut found = false;
                 for walked in disk_walk(self, v_key) {
                     if walked == ek {

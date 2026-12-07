@@ -286,6 +286,13 @@ pub fn build_project_dylib(
             "the SDK has been rebuilt since its manifest was written; regenerating it".to_string(),
         ));
     }
+    if !stale && dev_workspace.is_some() && !sdk.deps_present() {
+        report(BuildEvent::Log(
+            "the SDK's libraries have not been gathered for extension builds; regenerating its manifest"
+                .to_string(),
+        ));
+        stale = true;
+    }
     if !stale && dev_workspace.is_some() {
         let missing = SdkManifest::load(&sdk.manifest)
             .map(|manifest| manifest.missing_artifacts(3))

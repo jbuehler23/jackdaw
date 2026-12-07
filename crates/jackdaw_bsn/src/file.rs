@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::binary::{self, BinaryError};
 use crate::header::read_asset_header;
-use crate::migrate::{migrates_from, read_stamp};
+use crate::migrate::{is_retired_component, migrates_from, read_stamp};
 use crate::{BsnLoadError, SceneBsnAst, UnparsableEmit, emit_scene, parse_bsn_text, parse_emitted};
 
 /// The extension a text document carries.
@@ -128,7 +128,8 @@ pub fn document_from_bytes(bytes: &[u8], path: &Path) -> Result<Document, Docume
             .preamble
             .as_deref()
             .and_then(read_stamp)
-            .is_some_and(|stamp| migrates_from(&stamp.bevy));
+            .is_some_and(|stamp| migrates_from(&stamp.bevy))
+            || decoded.ast.all_patch_type_paths().any(is_retired_component);
         // A migration rewrites text, so a stale document reads through its text.
         let ast = if stale {
             let text = document_as_text(&decoded.ast, decoded.preamble.as_deref());

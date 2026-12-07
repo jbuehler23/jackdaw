@@ -32,6 +32,12 @@ avian3d = { version = "0.8", git = "https://github.com/jbuehler23/avian", branch
 ] }
 jackdaw_avian_integration = { version = "0.21.0-dev", path = "jackdaw_avian_integration", default-features = false }
 
+# parry takes its vector types from glamx, which has no release for the glam
+# that Bevy main uses. A patch applies only at the root of the workspace being
+# built.
+[patch.crates-io]
+glamx = { git = "https://github.com/jbuehler23/glamx", branch = "bevy-main" }
+
 [workspace.lints.clippy]
 doc_markdown = "warn"
 

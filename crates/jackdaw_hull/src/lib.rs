@@ -22,7 +22,16 @@ pub use parry3d::transformation::ConvexHullError;
 /// The 3D convex hull of `points` as vertices and triangle indices, or why it
 /// could not be built (too few or degenerate points) instead of panicking.
 pub fn convex_hull(points: &[Vec3]) -> Result<(Vec<Vec3>, Vec<[u32; 3]>), ConvexHullError> {
-    parry3d::transformation::try_convex_hull(points)
+    let parry_points: Vec<parry3d::math::Vector3> = points
+        .iter()
+        .map(|point| parry3d::math::Vector3::from_array(point.to_array()))
+        .collect();
+    let (vertices, triangles) = parry3d::transformation::try_convex_hull(&parry_points)?;
+    let vertices = vertices
+        .into_iter()
+        .map(|vertex| Vec3::from_array(vertex.to_array()))
+        .collect();
+    Ok((vertices, triangles))
 }
 
 /// A coplanar polygon face recovered from a set of convex-hull triangles.

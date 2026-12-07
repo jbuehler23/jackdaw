@@ -508,7 +508,10 @@ fn auto_clears_the_number_and_disables_the_input() {
     );
     assert_eq!(
         authored(&app, entity, "width"),
-        Some(BsnValue::Type("bevy_ui::geometry::Val::Auto".to_string())),
+        Some(BsnValue::Type(format!(
+            "{}::Auto",
+            <Val as bevy::reflect::TypePath>::type_path()
+        ))),
         "the document records the unit variant",
     );
 }
@@ -1042,7 +1045,7 @@ fn an_align_combobox_commit_updates_align_items() {
     app.update();
     assert_eq!(
         app.world().get::<Node>(entity).map(|n| n.align_items),
-        Some(AlignItems::Default),
+        Some(AlignItems::Normal),
         "undo restores the pre-pick value",
     );
     assert_eq!(
@@ -1066,7 +1069,7 @@ fn the_justify_group_writes_its_own_fields() {
     assert_eq!(node.justify_content, JustifyContent::Center);
     assert_eq!(
         node.align_content,
-        AlignContent::Default,
+        AlignContent::Normal,
         "the align group is untouched",
     );
 }

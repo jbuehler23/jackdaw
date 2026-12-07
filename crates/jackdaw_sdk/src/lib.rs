@@ -4,9 +4,9 @@
 //!
 //! ```text
 //! -C prefer-dynamic
-//! --extern bevy=<jackdaw>/target/debug/libjackdaw_sdk.so
-//! --extern jackdaw_api=<jackdaw>/target/debug/libjackdaw_sdk.so
-//! -L dependency=<jackdaw>/target/debug/deps
+//! --extern bevy=<install>/sdk/<triple>/libjackdaw_sdk.so
+//! --extern jackdaw_api=<install>/sdk/<triple>/libjackdaw_sdk.so
+//! -L dependency=<install>/sdk/<triple>/deps
 //! ```
 //!
 //! The `--extern` aliases rename this proxy as `bevy` and

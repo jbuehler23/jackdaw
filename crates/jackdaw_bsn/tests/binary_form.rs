@@ -535,3 +535,20 @@ fn a_binary_scene_stamped_main_renames_moved_types() {
         assert!(!text.contains("jackdaw::"), "{text}");
     }
 }
+
+#[test]
+fn a_binary_scene_stamped_main_reads_bevy_main_moves_and_drops_retired_components() {
+    let (mut ast, root) = jackdaw_bsn::parse_bsn(
+        "bevy_ui::ui_node::Node { width: bevy_ui::geometry::Val::Px(30.0) }\n\
+         bevy_ui::focus::FocusPolicy::Block\n\
+         bevy_ui::ui_node::ZIndex(0)\n",
+    )
+    .expect("it parses");
+    ast.add_to_roots(root);
+    let bytes = binary::encode(&ast, Some("// jackdaw 0.21.0-dev | bevy main\n"));
+    let document = document_from_bytes(&bytes, Path::new("old.bsb")).expect("it reads");
+    let text = emit_scene(&document.ast);
+    assert!(text.contains("bevy_ui::val::Val::Px(30.0)"), "{text}");
+    assert!(!text.contains("FocusPolicy"), "{text}");
+    assert!(text.contains("ZIndex(0)"), "{text}");
+}

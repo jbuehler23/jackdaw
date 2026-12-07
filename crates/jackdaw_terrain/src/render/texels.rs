@@ -3,7 +3,7 @@
 //! A drawn texture keeps its pixels only on the GPU, so the arrays read their
 //! layers from the files instead, and hold them only while a terrain needs them.
 
-use bevy::asset::{AssetPath, AssetServerMode, RenderAssetUsages};
+use bevy::asset::{AssetPath, AssetServerMode, CowArc, RenderAssetUsages};
 use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
@@ -170,7 +170,7 @@ async fn read_layer(
         AssetServerMode::Unprocessed => source.reader(),
     };
     let mut reader = reader
-        .read(path.path())
+        .read(CowArc::Borrowed(path.path()))
         .await
         .map_err(|err| format!("{path}: {err}"))?;
     let mut bytes = Vec::new();

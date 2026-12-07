@@ -771,7 +771,7 @@ fn is_host_build_var(name: &str) -> bool {
 /// Prepare a command that runs a built game: Play, and the schema extractor.
 ///
 /// Keeps it from opening a console window of its own, detaches it from the
-/// editor's build environment, then puts the build's `deps/`
+/// editor's build environment, then puts the directory holding the binary
 /// on the dynamic library search path.
 pub fn prepare_game_command(command: &mut Command, binary: &Path) {
     jackdaw_env::without_console_window(command);
@@ -799,21 +799,21 @@ fn dynamic_library_path_var() -> &'static str {
     }
 }
 
-/// Put the build's `deps/` directory on the dynamic library search path for
+/// Put the directory holding `binary` on the dynamic library search path for
 /// `command`.
 ///
 /// `cargo run` does this before launching a binary, and a game built with
-/// `bevy/dynamic_linking` does not start without it: the bevy dll it needs sits
-/// in `deps/`, not beside the executable.
+/// `bevy/dynamic_linking` does not start without it: cargo places the bevy
+/// dylib beside the executable, and only Windows searches there by default.
 fn apply_dynamic_library_path(command: &mut Command, binary: &Path) {
-    let Some(deps) = binary.parent().map(|dir| dir.join("deps")) else {
+    let Some(dir) = binary.parent() else {
         return;
     };
-    if !deps.is_dir() {
+    if !dir.is_dir() {
         return;
     }
     let variable = dynamic_library_path_var();
-    if let Some(joined) = search_path_after(deps, inherited_search_path(variable)) {
+    if let Some(joined) = search_path_after(dir.to_path_buf(), inherited_search_path(variable)) {
         command.env(variable, joined);
     }
 }
@@ -995,13 +995,13 @@ mod tests {
     #[test]
     fn a_games_own_libraries_come_before_the_inherited_ones() {
         let inherited = std::env::join_paths([Path::new("/usr/lib")]).unwrap();
-        let joined = search_path_after(PathBuf::from("/game/deps"), Some(inherited)).unwrap();
+        let joined = search_path_after(PathBuf::from("/game/debug"), Some(inherited)).unwrap();
         assert_eq!(
             std::env::split_paths(&joined).collect::<Vec<_>>(),
-            [PathBuf::from("/game/deps"), PathBuf::from("/usr/lib")]
+            [PathBuf::from("/game/debug"), PathBuf::from("/usr/lib")]
         );
-        let alone = search_path_after(PathBuf::from("/game/deps"), None).unwrap();
-        assert_eq!(alone, OsString::from("/game/deps"));
+        let alone = search_path_after(PathBuf::from("/game/debug"), None).unwrap();
+        assert_eq!(alone, OsString::from("/game/debug"));
     }
 
     #[test]

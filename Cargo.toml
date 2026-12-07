@@ -116,7 +116,7 @@ jackdaw_localization = { version = "0.21.0-dev", path = "crates/jackdaw_localiza
 jackdaw_data_path = { version = "0.21.0-dev", path = "crates/jackdaw_data_path" }
 jackdaw_tilemap = { version = "0.21.0-dev", path = "crates/jackdaw_tilemap" }
 jackdaw_tileset = { version = "0.21.0-dev", path = "crates/jackdaw_tileset" }
-glam = { version = "0.33", features = ["serde"] }
+glam = { version = "0.34", features = ["serde"] }
 meshopt = "0.6"
 noise = "0.9"
 rand = "0.10"
@@ -136,7 +136,6 @@ jackdaw_dylib = { version = "0.21.0-dev", path = "crates/jackdaw_dylib" }
 jackdaw_loader = { version = "0.21.0-dev", path = "crates/jackdaw_loader" }
 jackdaw_package = { version = "0.21.0-dev", path = "crates/jackdaw_package" }
 jackdaw_scaffold = { version = "0.21.0-dev", path = "crates/jackdaw_scaffold" }
-jd = { version = "0.21.0-dev", path = "crates/jd" }
 jackdaw_releases = { version = "0.21.0-dev", path = "crates/jackdaw_releases" }
 jackdaw_sdk = { version = "0.21.0-dev", path = "crates/jackdaw_sdk" }
 jackdaw_rustc_wrapper = { version = "0.21.0-dev", path = "crates/jackdaw_rustc_wrapper" }

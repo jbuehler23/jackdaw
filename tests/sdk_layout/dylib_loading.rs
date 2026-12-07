@@ -20,28 +20,23 @@ use jackdaw_api_internal::lifecycle::ExtensionCatalog;
 use jackdaw_loader::{LoadError, LoadedDylibs, load_from_path};
 
 /// Resolve the path to the fixture cdylib cargo produced. The fixture is a
-/// dev-dependency of the root crate, so its cdylib lands in the same `deps/`
-/// directory as this test binary (including under an explicit `--target`);
-/// resolving relative to `current_exe` therefore picks this session's copy.
-/// `target/<profile>/` is a fallback for harnesses that copied it top-level.
+/// dev-dependency of the root crate, so cargo builds its cdylib in the same
+/// build directory as this test binary; the newest copy there is this
+/// session's. An archived run has no build directory, so the directories on
+/// the dynamic library search path, where `cargo xtask archive` gathers the
+/// cdylib, come after it.
 fn fixture_path() -> PathBuf {
     let filename = format!(
         "{}test_fixture_extension{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX,
     );
-    let exe_deps_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let mut candidates = Vec::new();
-    if let Some(deps) = &exe_deps_dir {
-        candidates.push(deps.join(&filename));
-        if let Some(profile_root) = deps.parent() {
-            candidates.push(profile_root.join(&filename));
-        }
+    let mut candidates = built_fixtures(&filename);
+    if let Some(search_path) = std::env::var_os(dynamic_library_path_var()) {
+        candidates.extend(std::env::split_paths(&search_path).map(|dir| dir.join(&filename)));
     }
     for candidate in &candidates {
-        if candidate.exists() {
+        if candidate.is_file() {
             return candidate.clone();
         }
     }
@@ -54,6 +49,43 @@ fn fixture_path() -> PathBuf {
             .collect::<Vec<_>>()
             .join(", "),
     );
+}
+
+/// The fixture's copies in the cargo build directory holding this test
+/// binary, newest first. The binary sits in `build/<package>/<hash>/out/`
+/// and each build of the fixture in `build/test_fixture_extension/<hash>/out/`.
+fn built_fixtures(filename: &str) -> Vec<PathBuf> {
+    let Some(build_dir) = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .map(Path::to_path_buf)
+    }) else {
+        return Vec::new();
+    };
+    let Ok(units) = std::fs::read_dir(build_dir.join("test_fixture_extension")) else {
+        return Vec::new();
+    };
+    let mut built: Vec<(std::time::SystemTime, PathBuf)> = units
+        .flatten()
+        .map(|unit| unit.path().join("out").join(filename))
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    built.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    built.into_iter().map(|(_, path)| path).collect()
+}
+
+/// The environment variable holding the dynamic library search path.
+fn dynamic_library_path_var() -> &'static str {
+    if cfg!(windows) {
+        "PATH"
+    } else if cfg!(target_os = "macos") {
+        "DYLD_FALLBACK_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    }
 }
 
 /// Headless `App` with an empty `DylibLoaderPlugin` wired in so

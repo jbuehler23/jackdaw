@@ -70,12 +70,13 @@ pub(crate) fn world_app_sized(area_width: f32) -> (App, Scene) {
 }
 
 /// A 2D panel with a stage area `area_width` by 600 logical pixels, framed
-/// at the test view.
+/// at the test view and stacked over the editor's own layout.
 pub(crate) fn add_panel(app: &mut App, area_width: f32) -> Entity {
     let panel = app
         .world_mut()
         .spawn((
             jackdaw_editor_core::EditorEntity,
+            ZIndex(1),
             Node {
                 width: px(area_width + RULER_SIZE),
                 height: px(600.0 + RULER_SIZE + jackdaw_feathers::tokens::TOOLBAR_HEIGHT),

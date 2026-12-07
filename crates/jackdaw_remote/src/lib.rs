@@ -143,51 +143,52 @@ impl Plugin for JackdawRemotePlugin {
             return;
         }
 
-        register_if_missing(world, "jackdaw/app_info", |w| {
-            let id = w.register_system(jackdaw_app_info_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/scene_snapshot", |w| {
-            let id = w.register_system(scene_snapshot_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/diagnostics", |w| {
-            let id = w.register_system(diagnostics::jackdaw_diagnostics_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/playback", |w| {
-            let id = w.register_system(playback::jackdaw_playback_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/apply_bsn", |w| {
-            let id = w.register_system(bsn_methods::jackdaw_apply_bsn_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/entity_bsn", |w| {
-            let id = w.register_system(bsn_methods::jackdaw_entity_bsn_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/archetypes", |w| {
-            let id = w.register_system(ecs_methods::jackdaw_archetypes_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
-        register_if_missing(world, "jackdaw/schedules", |w| {
-            let id = w.register_system(ecs_methods::jackdaw_schedules_handler);
-            bevy::remote::RemoteMethodSystemId::Instant(id)
-        });
+        register_if_missing(world, "jackdaw/app_info", jackdaw_app_info_handler);
+        register_if_missing(world, "jackdaw/scene_snapshot", scene_snapshot_handler);
+        register_if_missing(
+            world,
+            "jackdaw/diagnostics",
+            diagnostics::jackdaw_diagnostics_handler,
+        );
+        register_if_missing(
+            world,
+            "jackdaw/playback",
+            playback::jackdaw_playback_handler,
+        );
+        register_if_missing(
+            world,
+            "jackdaw/apply_bsn",
+            bsn_methods::jackdaw_apply_bsn_handler,
+        );
+        register_if_missing(
+            world,
+            "jackdaw/entity_bsn",
+            bsn_methods::jackdaw_entity_bsn_handler,
+        );
+        register_if_missing(
+            world,
+            "jackdaw/archetypes",
+            ecs_methods::jackdaw_archetypes_handler,
+        );
+        register_if_missing(
+            world,
+            "jackdaw/schedules",
+            ecs_methods::jackdaw_schedules_handler,
+        );
     }
 }
 
 /// Register a BRP method into `RemoteMethods` unless the name is taken.
-fn register_if_missing(
+fn register_if_missing<M>(
     world: &mut World,
     name: &str,
-    register: impl FnOnce(&mut World) -> bevy::remote::RemoteMethodSystemId,
+    handler: impl IntoSystem<In<Option<serde_json::Value>>, bevy::remote::BrpResult, M>,
 ) {
-    use bevy::remote::RemoteMethods;
+    use bevy::remote::{RemoteMethodHandler, RemoteMethods};
     if world.resource::<RemoteMethods>().get(name).is_some() {
         return;
     }
-    let id = register(world);
-    world.resource_mut::<RemoteMethods>().insert(name, id);
+    let method =
+        RemoteMethodHandler::Instant(Box::new(IntoSystem::into_system(handler))).register(world);
+    world.resource_mut::<RemoteMethods>().insert(name, method);
 }

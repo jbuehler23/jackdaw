@@ -3748,7 +3748,7 @@ mod set_bsn_field_tests {
         );
 
         assert!(matches!(
-            app.world().get::<TextFont>(entity).map(|font| font.font_size),
+            app.world().get::<TextFont>(entity).map(|font| font.font_size.clone()),
             Some(FontSize::Rem(size)) if size == 1.5
         ));
         assert!(matches!(
@@ -3763,7 +3763,7 @@ mod set_bsn_field_tests {
             "undo takes back the whole variant the edit authored"
         );
         assert!(matches!(
-            app.world().get::<TextFont>(entity).map(|font| font.font_size),
+            app.world().get::<TextFont>(entity).map(|font| font.font_size.clone()),
             Some(FontSize::Rem(size)) if size == 1.0
         ));
     }

@@ -34,7 +34,7 @@ Running the editor from a source checkout needs its libraries on the path, from
 the checkout root:
 
 ```bash
-LD_LIBRARY_PATH=target/debug:target/debug/deps:$(rustc --print target-libdir)
+LD_LIBRARY_PATH=target/debug:$(rustc --print target-libdir)
 ```
 
 `rustc --print sysroot` is not enough: `<sysroot>/lib` holds no `libstd`, which

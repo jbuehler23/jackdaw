@@ -19,8 +19,8 @@ fn scratch(name: &str) -> PathBuf {
 /// A checkout with an SDK built at `profile`.
 fn checkout_with_sdk(root: &Path, profile: &str) {
     let triple_dir = root.join("target").join(host_triple()).join(profile);
-    std::fs::create_dir_all(triple_dir.join("deps")).unwrap();
-    std::fs::create_dir_all(root.join("target").join(profile).join("deps")).unwrap();
+    std::fs::create_dir_all(triple_dir.join("sdk-deps")).unwrap();
+    std::fs::create_dir_all(root.join("target").join(profile).join("sdk-host-deps")).unwrap();
     std::fs::write(triple_dir.join(dylib_name()), b"sdk").unwrap();
     std::fs::write(triple_dir.join("jackdaw_sdk_manifest.txt"), b"").unwrap();
     std::fs::write(root.join("Cargo.lock"), b"").unwrap();

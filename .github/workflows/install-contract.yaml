@@ -32,7 +32,7 @@ on:
         default: '["ubuntu-latest"]'
 
 env:
-  toolchain: 1.99.0
+  toolchain: 1.100.0
 
 jobs:
   # The packaged crates stand in for crates.io, which has nothing for a

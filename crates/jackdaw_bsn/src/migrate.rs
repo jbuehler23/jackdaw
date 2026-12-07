@@ -23,7 +23,9 @@
 //! current stamp.
 //!
 //! Types that move between jackdaw's own crates are listed in
-//! [`MOVED_TYPES`] and renamed in every document, stamped or not.
+//! [`MOVED_TYPES`], and types Bevy's main branch moves in [`BEVY_MAIN_MOVES`].
+//! Both are renamed in every document, stamped or not, and every document
+//! drops the components listed in [`RETIRED_BEVY_COMPONENTS`].
 
 use std::borrow::Cow;
 
@@ -55,20 +57,77 @@ pub fn read_stamp(text: &str) -> Option<SceneStamp> {
 }
 
 /// Migrate `text` from the Bevy minor its stamp records, then rename the
-/// types that moved between jackdaw crates.
+/// types that moved between jackdaw crates or on Bevy's main branch.
 pub fn migrate_stamped(text: &str) -> Cow<'_, str> {
-    migrate_with(text, MOVED_TYPES)
+    migrate_with(text, &[MOVED_TYPES, BEVY_MAIN_MOVES])
 }
 
-fn migrate_with<'a>(text: &'a str, moved: &[(&str, &str)]) -> Cow<'a, str> {
+fn migrate_with<'a>(text: &'a str, moved: &[&[(&str, &str)]]) -> Cow<'a, str> {
     let out = match read_stamp(text) {
         Some(stamp) => migrate_type_paths(text, &stamp.bevy),
         None => Cow::Borrowed(text),
     };
-    match owned(rename_paths(&out, moved)) {
+    let out = match owned(rename_lists(&out, moved)) {
         Some(renamed) => Cow::Owned(renamed),
         None => out,
+    };
+    without_retired_components(out)
+}
+
+/// Unit-like Bevy components that no longer exist and did nothing a scene
+/// relies on. A document saved while they did names them on every node that
+/// required them, so each line naming only one of them, alone or as a unit
+/// variant, is dropped.
+pub const RETIRED_BEVY_COMPONENTS: &[&str] = &["bevy_ui::focus::FocusPolicy"];
+
+/// Whether `type_path` names a component in [`RETIRED_BEVY_COMPONENTS`] or one
+/// of its unit variants.
+pub fn is_retired_component(type_path: &str) -> bool {
+    RETIRED_BEVY_COMPONENTS.iter().any(|retired| {
+        type_path
+            .strip_prefix(retired)
+            .is_some_and(unit_variant_or_nothing)
+    })
+}
+
+fn unit_variant_or_nothing(rest: &str) -> bool {
+    rest.is_empty()
+        || rest
+            .strip_prefix("::")
+            .is_some_and(|variant| !variant.is_empty() && variant.chars().all(is_ident))
+}
+
+fn without_retired_components(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !RETIRED_BEVY_COMPONENTS
+        .iter()
+        .any(|retired| text.contains(retired))
+    {
+        return text;
     }
+    let mut out = String::with_capacity(text.len());
+    let mut dropped = false;
+    for line in text.split_inclusive('\n') {
+        if is_retired_component(line.trim()) {
+            dropped = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !dropped {
+        return text;
+    }
+    Cow::Owned(out)
+}
+
+/// Apply each list of renames in turn.
+fn rename_lists<'a>(text: &'a str, lists: &[&[(&str, &str)]]) -> Cow<'a, str> {
+    let mut out = Cow::Borrowed(text);
+    for renames in lists {
+        if let Some(renamed) = owned(rename_paths(&out, renames)) {
+            out = Cow::Owned(renamed);
+        }
+    }
+    out
 }
 
 /// Reflected types that moved from one jackdaw crate to another, oldest
@@ -126,9 +185,66 @@ pub const MOVED_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Rename every [`MOVED_TYPES`] path in `text`.
+/// Reflected Bevy types that moved or were renamed on Bevy's main branch,
+/// oldest first, as `(old, new)` paths. A scene saved by a build on Bevy main
+/// is stamped `main` whatever the commit, so the stamp cannot say which of
+/// these it predates. An old path is never registered again, so they apply to
+/// every document, like [`MOVED_TYPES`].
+pub const BEVY_MAIN_MOVES: &[(&str, &str)] = &[
+    (
+        "bevy_ui::experimental::ghost_hierarchy::GhostNode",
+        "bevy_ui::ui_node::GhostNode",
+    ),
+    (
+        "bevy_feathers::controls::number_input::NumberInputValue",
+        "bevy_ui_widgets::numeric::NumericValue",
+    ),
+    (
+        "bevy_feathers::controls::number_input::NumberInputRange",
+        "bevy_ui_widgets::numeric::NumericRange",
+    ),
+    (
+        "bevy_feathers::controls::number_input::NumberFormat",
+        "bevy_ui_widgets::numeric::NumericFormat",
+    ),
+    ("bevy_ui::geometry::Val", "bevy_ui::val::Val"),
+    (
+        "bevy_ui::ui_node::AlignItems::Default",
+        "bevy_ui::ui_node::AlignItems::Normal",
+    ),
+    (
+        "bevy_ui::ui_node::JustifyItems::Default",
+        "bevy_ui::ui_node::JustifyItems::Normal",
+    ),
+    (
+        "bevy_ui::ui_node::AlignContent::Default",
+        "bevy_ui::ui_node::AlignContent::Normal",
+    ),
+    (
+        "bevy_ui::ui_node::JustifyContent::Default",
+        "bevy_ui::ui_node::JustifyContent::Normal",
+    ),
+    (
+        "bevy_animation::graph::AnimationGraph",
+        "bevy_animation::graph::BlendGraph",
+    ),
+    (
+        "bevy_animation::graph::AnimationGraphHandle",
+        "bevy_animation::graph::BlendGraphHandle",
+    ),
+    (
+        "bevy_animation::graph::AnimationGraphNode",
+        "bevy_animation::graph::BlendGraphNode",
+    ),
+    (
+        "bevy_animation::graph::AnimationNodeType",
+        "bevy_animation::graph::BlendNodeType",
+    ),
+];
+
+/// Rename every [`MOVED_TYPES`] and [`BEVY_MAIN_MOVES`] path in `text`.
 pub fn moved_types(text: &str) -> Cow<'_, str> {
-    rename_paths(text, MOVED_TYPES)
+    rename_lists(text, &[MOVED_TYPES, BEVY_MAIN_MOVES])
 }
 
 /// The current path of a single type path that moved crate, or `None` when
@@ -346,62 +462,38 @@ fn without_component<'a>(text: Cow<'a, str>, opening: &str) -> Cow<'a, str> {
 /// type under it moved with, so an older scene's components resolve against
 /// the newer registry.
 ///
-/// Renames on Bevy's main branch go under `main`, which is newer than every
-/// release; that group becomes the next minor's when it ships.
-const RENAMES: &[(&str, &[(&str, &str)])] = &[
-    (
-        "0.20",
-        &[
-            (
-                "bevy_core_pipeline::tonemapping::Tonemapping",
-                "bevy_render::view::Tonemapping",
-            ),
-            (
-                "bevy_core_pipeline::tonemapping::DebandDither",
-                "bevy_render::view::DebandDither",
-            ),
-            ("bevy_feathers::cursor::", "bevy_picking::cursor::"),
-            ("bevy_math::primitives::", "bevy_shape::"),
-            ("bevy_math::bounding::", "bevy_shape::bounding::"),
-            ("bevy_math::ray::", "bevy_shape::ray::"),
-            ("bevy_math::curve::", "bevy_curve::"),
-            ("bevy_math::cubic_splines::", "bevy_curve::cubic_splines::"),
-            (
-                "bevy_sprite::sprite_mesh::SpriteAlphaMode",
-                "bevy_sprite::sprite::SpriteAlphaMode",
-            ),
-            (
-                "bevy_sprite_render::sprite_mesh::sprite_material::SpriteMaterial",
-                "bevy_sprite_render::sprite_mesh::sprite_extended_material::SpriteMaterial",
-            ),
-        ],
-    ),
-    (
-        "main",
-        &[
-            (
-                "bevy_ui::experimental::ghost_hierarchy::GhostNode",
-                "bevy_ui::ui_node::GhostNode",
-            ),
-            (
-                "bevy_feathers::controls::number_input::NumberInputValue",
-                "bevy_ui_widgets::numeric::NumericValue",
-            ),
-            (
-                "bevy_feathers::controls::number_input::NumberInputRange",
-                "bevy_ui_widgets::numeric::NumericRange",
-            ),
-            (
-                "bevy_feathers::controls::number_input::NumberFormat",
-                "bevy_ui_widgets::numeric::NumericFormat",
-            ),
-        ],
-    ),
-];
+/// Renames on Bevy's main branch go in [`BEVY_MAIN_MOVES`] instead.
+const RENAMES: &[(&str, &[(&str, &str)])] = &[(
+    "0.20",
+    &[
+        (
+            "bevy_core_pipeline::tonemapping::Tonemapping",
+            "bevy_render::view::Tonemapping",
+        ),
+        (
+            "bevy_core_pipeline::tonemapping::DebandDither",
+            "bevy_render::view::DebandDither",
+        ),
+        ("bevy_feathers::cursor::", "bevy_picking::cursor::"),
+        ("bevy_math::primitives::", "bevy_shape::"),
+        ("bevy_math::bounding::", "bevy_shape::bounding::"),
+        ("bevy_math::ray::", "bevy_shape::ray::"),
+        ("bevy_math::curve::", "bevy_curve::"),
+        ("bevy_math::cubic_splines::", "bevy_curve::cubic_splines::"),
+        (
+            "bevy_sprite::sprite_mesh::SpriteAlphaMode",
+            "bevy_sprite::sprite::SpriteAlphaMode",
+        ),
+        (
+            "bevy_sprite_render::sprite_mesh::sprite_material::SpriteMaterial",
+            "bevy_sprite_render::sprite_mesh::sprite_extended_material::SpriteMaterial",
+        ),
+    ],
+)];
 
 /// Bevy 0.20 made each `BorderRadius` corner a two-axis `CornerRadius`. A
-/// corner saved as one `Val` was circular, which is a `CornerRadius` whose
-/// vertical radius is `Auto`.
+/// corner saved as one `Val`, under either of its type paths, was circular,
+/// which is a `CornerRadius` whose vertical radius is `Auto`.
 fn circular_corner_radii(text: Cow<'_, str>) -> Cow<'_, str> {
     const CORNERS: [&str; 4] = [
         "top_left: ",
@@ -409,27 +501,34 @@ fn circular_corner_radii(text: Cow<'_, str>) -> Cow<'_, str> {
         "bottom_right: ",
         "bottom_left: ",
     ];
-    const VAL: &str = "bevy_ui::geometry::Val::";
-    if !CORNERS
+    const VALS: [&str; 2] = ["bevy_ui::geometry::Val::", "bevy_ui::val::Val::"];
+    let patterns: Vec<(String, usize)> = CORNERS
         .iter()
-        .any(|corner| text.contains(&format!("{corner}{VAL}")))
+        .flat_map(|corner| {
+            VALS.iter()
+                .map(move |val| (format!("{corner}{val}"), corner.len()))
+        })
+        .collect();
+    if !patterns
+        .iter()
+        .any(|(pattern, _)| text.contains(pattern.as_str()))
     {
         return text;
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_ref();
-    while let Some((at, corner)) = CORNERS
+    while let Some((at, corner_len)) = patterns
         .iter()
-        .filter_map(|corner| rest.find(&format!("{corner}{VAL}")).map(|at| (at, *corner)))
+        .filter_map(|(pattern, corner_len)| rest.find(pattern.as_str()).map(|at| (at, *corner_len)))
         .min_by_key(|(at, _)| *at)
     {
-        let value_start = at + corner.len();
+        let value_start = at + corner_len;
         out.push_str(&rest[..value_start]);
         let value = &rest[value_start..];
         let len = val_len(value);
         out.push_str("bevy_ui::geometry::CornerRadius { x: ");
         out.push_str(&value[..len]);
-        out.push_str(", y: bevy_ui::geometry::Val::Auto }");
+        out.push_str(", y: bevy_ui::val::Val::Auto }");
         rest = &value[len..];
     }
     out.push_str(rest);
@@ -496,13 +595,58 @@ mod tests {
     }
 
     #[test]
-    fn a_020_scene_takes_the_type_paths_of_bevy_main() {
-        let text = "bevy_ui::experimental::ghost_hierarchy::GhostNode\n\
-                    bevy_feathers::controls::number_input::NumberInputValue::F32(1.5)";
-        let out = migrate_type_paths(text, "0.20");
-        assert!(out.contains("bevy_ui::ui_node::GhostNode"));
-        assert!(out.contains("bevy_ui_widgets::numeric::NumericValue::F32(1.5)"));
-        assert_eq!(migrate_type_paths(text, "main"), text);
+    fn every_scene_takes_the_type_paths_of_bevy_main() {
+        let body = "bevy_ui::experimental::ghost_hierarchy::GhostNode\n\
+                    bevy_feathers::controls::number_input::NumberInputValue::F32(1.5)\n\
+                    bevy_ui::ui_node::Node { width: bevy_ui::geometry::Val::Px(30.0), \
+                    align_items: bevy_ui::ui_node::AlignItems::Default }\n\
+                    bevy_animation::graph::AnimationGraphHandle(\
+                    bevy_asset::handle::Handle<bevy_animation::graph::AnimationGraph>)";
+        let want = "bevy_ui::ui_node::GhostNode\n\
+                    bevy_ui_widgets::numeric::NumericValue::F32(1.5)\n\
+                    bevy_ui::ui_node::Node { width: bevy_ui::val::Val::Px(30.0), \
+                    align_items: bevy_ui::ui_node::AlignItems::Normal }\n\
+                    bevy_animation::graph::BlendGraphHandle(\
+                    bevy_asset::handle::Handle<bevy_animation::graph::BlendGraph>)";
+        assert_eq!(migrate_stamped(body), want);
+        for bevy in ["0.20", "main"] {
+            let stamped = format!("{STAMP_MARKER}0.21.0-dev{STAMP_SEPARATOR}{bevy}\n");
+            assert_eq!(
+                migrate_stamped(&format!("{stamped}{body}")),
+                format!("{stamped}{want}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_retired_component_line_is_dropped_and_other_mentions_stay() {
+        let text = "#A\n\
+                    bevy_ui::focus::FocusPolicy::Pass\n\
+                    bevy_ui::ui_node::ZIndex(0)\n\
+                    #B\n  bevy_ui::focus::FocusPolicy\n\
+                    Holder { s: \"bevy_ui::focus::FocusPolicy::Block\" }\n\
+                    bevy_ui::focus::FocusPolicyX\n";
+        assert_eq!(
+            migrate_stamped(text),
+            "#A\n\
+             bevy_ui::ui_node::ZIndex(0)\n\
+             #B\n\
+             Holder { s: \"bevy_ui::focus::FocusPolicy::Block\" }\n\
+             bevy_ui::focus::FocusPolicyX\n"
+        );
+        assert!(is_retired_component("bevy_ui::focus::FocusPolicy::Block"));
+        assert!(!is_retired_component("bevy_ui::focus::FocusPolicy::"));
+        assert!(matches!(
+            migrate_stamped("Holder { s: \"bevy_ui::focus::FocusPolicy\" }"),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn a_bevy_main_move_renames_only_whole_paths() {
+        let text = "bevy_ui::geometry::ValUnit bevy_ui::geometry::UiRect \
+                    bevy_ui::ui_node::AlignItems::Defaults";
+        assert!(matches!(moved_types(text), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -534,18 +678,31 @@ mod tests {
                     bottom_right: bevy_ui::geometry::Val::Percent(50.0),\n\
                     bottom_left: bevy_ui::geometry::Val::Px(0.0),\n\
                     }";
-        let out = migrate_type_paths(text, "0.19");
+        let stamped = format!("{STAMP_MARKER}0.19.0{STAMP_SEPARATOR}0.19\n{text}");
+        let out = migrate_stamped(&stamped);
         assert!(out.contains(
-            "top_left: bevy_ui::geometry::CornerRadius { x: bevy_ui::geometry::Val::Px(6.0), \
-             y: bevy_ui::geometry::Val::Auto },"
+            "top_left: bevy_ui::geometry::CornerRadius { x: bevy_ui::val::Val::Px(6.0), \
+             y: bevy_ui::val::Val::Auto },"
         ));
         assert!(out.contains(
-            "top_right: bevy_ui::geometry::CornerRadius { x: bevy_ui::geometry::Val::Auto, \
-             y: bevy_ui::geometry::Val::Auto },"
+            "top_right: bevy_ui::geometry::CornerRadius { x: bevy_ui::val::Val::Auto, \
+             y: bevy_ui::val::Val::Auto },"
         ));
         assert!(out.contains(
             "bottom_right: bevy_ui::geometry::CornerRadius { x: \
-             bevy_ui::geometry::Val::Percent(50.0), y: bevy_ui::geometry::Val::Auto },"
+             bevy_ui::val::Val::Percent(50.0), y: bevy_ui::val::Val::Auto },"
+        ));
+        assert!(!out.contains("bevy_ui::geometry::Val"), "got:\n{out}");
+    }
+
+    #[test]
+    fn a_019_corner_already_on_the_current_val_path_becomes_a_circular_corner() {
+        let text = "border_radius: bevy_ui::ui_node::BorderRadius {\n\
+                    top_left: bevy_ui::val::Val::Px(6.0),\n\
+                    }";
+        assert!(migrate_type_paths(text, "0.19").contains(
+            "top_left: bevy_ui::geometry::CornerRadius { x: bevy_ui::val::Val::Px(6.0), \
+             y: bevy_ui::val::Val::Auto },"
         ));
     }
 
@@ -616,10 +773,10 @@ mod tests {
         let body = "#Root\njackdaw::tilemap::Tile { size: 2 }\njackdaw::terrain::Brush::Raise\n";
         let want =
             "#Root\njackdaw_editor_tile::Tile { size: 2 }\njackdaw_editor_terrain::Brush::Raise\n";
-        assert_eq!(migrate_with(body, MOVES), want);
+        assert_eq!(migrate_with(body, &[MOVES]), want);
         let stamped = format!("// jackdaw 0.21.0-dev | bevy main\n{body}");
         assert_eq!(
-            migrate_with(&stamped, MOVES),
+            migrate_with(&stamped, &[MOVES]),
             format!("// jackdaw 0.21.0-dev | bevy main\n{want}")
         );
     }
@@ -701,7 +858,8 @@ mod tests {
     fn a_document_on_the_new_paths_is_left_alone() {
         let current: String = MOVED_TYPES
             .iter()
-            .map(|(_, new)| format!("{new}X\n"))
+            .chain(BEVY_MAIN_MOVES)
+            .map(|(_, new)| format!("{new}X\n{new}\n"))
             .collect();
         assert!(matches!(moved_types(&current), Cow::Borrowed(_)));
         assert!(matches!(

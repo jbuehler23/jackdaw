@@ -269,7 +269,7 @@ fn field_set_writes_into_an_enum_variant_at_its_default() {
     )
     .assert_finished();
     assert!(matches!(
-        app.world().get::<TextFont>(text).map(|font| font.font_size),
+        app.world().get::<TextFont>(text).map(|font| font.font_size.clone()),
         Some(bevy::text::FontSize::Rem(size)) if size == 1.5
     ));
     assert_eq!(history_len(&app), depth + 2);

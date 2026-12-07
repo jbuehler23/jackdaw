@@ -162,7 +162,7 @@ windows-sys = { version = "0.61", features = [
 # Powers the Linux `PR_SET_PDEATHSIG` hook that takes PIE game processes down
 # with the editor when it is killed (`src/pie.rs`).
 libc = "0.2"
-fontique = { version = "0.11", default-features = false, features = [
+fontique = { version = "0.13", default-features = false, features = [
     "fontconfig-dlopen",
 ] }
 

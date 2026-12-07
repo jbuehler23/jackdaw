@@ -4,10 +4,12 @@
 //! [`BEVY_GIT`] on its `main` branch, spelled the same way everywhere, and the
 //! lockfiles pin that branch to one commit. The only other git sources are the
 //! [`FORKS`] of crates with no release for Bevy main, each on its `bevy-main`
-//! branch. No other manifest entry in the repository, `integrations/`
-//! included, may take a dependency from git or patch one in, and no module may
-//! add one to a game. An integration whose upstream has no release for the
-//! current Bevy is kept and marked unavailable instead.
+//! branch. A fork of a crate that is only depended on through other crates
+//! comes in by `[patch.crates-io]`, and only in the workspaces it names. No
+//! other manifest entry in the repository, `integrations/` included, may take
+//! a dependency from git or patch one in, and no module may add one to a game.
+//! An integration whose upstream has no release for the current Bevy is kept
+//! and marked unavailable instead.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,37 +30,58 @@ pub struct Fork {
     pub branch: &'static str,
     /// The crates taken from it.
     pub crates: &'static [&'static str],
+    /// The workspace manifests that take the crates from it through
+    /// `[patch.crates-io]` in place of their registry release. Empty for a
+    /// fork that is depended on directly.
+    pub patched_in: &'static [&'static str],
 }
 
 /// The forks a dependency may come from by git besides [`BEVY_GIT`].
-pub const FORKS: [Fork; 4] = [
+pub const FORKS: [Fork; 5] = [
     Fork {
         git: "https://github.com/jbuehler23/avian",
         branch: "bevy-main",
         crates: &["avian2d", "avian3d", "avian_derive"],
+        patched_in: &[],
     },
     Fork {
         git: "https://github.com/jbuehler23/bevy_heavy",
         branch: "bevy-main",
         crates: &["bevy_heavy"],
+        patched_in: &[],
     },
     Fork {
         git: "https://github.com/jbuehler23/bevy_transform_interpolation",
         branch: "bevy-main",
         crates: &["bevy_transform_interpolation"],
+        patched_in: &[],
     },
     Fork {
         git: "https://github.com/jbuehler23/glam_matrix_extras",
         branch: "bevy-main",
         crates: &["glam_matrix_extras"],
+        patched_in: &[],
+    },
+    Fork {
+        git: "https://github.com/jbuehler23/glamx",
+        branch: "bevy-main",
+        crates: &["glamx"],
+        patched_in: &["integrations/physics/Cargo.toml"],
     },
 ];
 
-/// Whether the crate `name` from `git` on `branch` is one of the [`FORKS`].
-pub fn is_fork(name: &str, git: Option<&str>, branch: Option<&str>) -> bool {
-    FORKS.iter().any(|fork| {
+/// The one of the [`FORKS`] the crate `name` from `git` on `branch` comes
+/// from, if any.
+pub fn fork(name: &str, git: Option<&str>, branch: Option<&str>) -> Option<&'static Fork> {
+    FORKS.iter().find(|fork| {
         Some(fork.git) == git && Some(fork.branch) == branch && fork.crates.contains(&name)
     })
+}
+
+/// Whether the crate `name` from `git` on `branch` is one of the [`FORKS`]
+/// that is depended on directly.
+pub fn is_fork(name: &str, git: Option<&str>, branch: Option<&str>) -> bool {
+    fork(name, git, branch).is_some_and(|fork| fork.patched_in.is_empty())
 }
 
 /// Check every tracked `Cargo.toml`, every tracked `Cargo.lock` and the
@@ -81,7 +104,7 @@ pub fn cmd() -> bool {
             ok = false;
             continue;
         };
-        for problem in git_sources(&table) {
+        for problem in git_sources(&table, manifest) {
             eprintln!("{}: {problem}", manifest.display());
             ok = false;
         }
@@ -159,10 +182,11 @@ fn tracked(root: &Path, patterns: &[&str]) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-/// What is wrong with the git sources in `manifest`: each dependency taken
-/// from git other than a bevy crate on [`BEVY_GIT`] `main`, and every crate
-/// it patches.
-pub fn git_sources(manifest: &toml::Table) -> Vec<String> {
+/// What is wrong with the git sources in `manifest`, read from `path`
+/// relative to the repository root: each dependency taken from git other than
+/// a bevy crate on [`BEVY_GIT`] `main` or a fork, and every crate it patches
+/// other than a fork patched in at `path`.
+pub fn git_sources(manifest: &toml::Table, path: &Path) -> Vec<String> {
     const SECTIONS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
     let mut tables: Vec<&toml::Table> = SECTIONS
         .iter()
@@ -202,14 +226,24 @@ pub fn git_sources(manifest: &toml::Table) -> Vec<String> {
             })
         })
         .collect();
-    for source in manifest
+    for (registry, entries) in manifest
         .get("patch")
         .and_then(toml::Value::as_table)
         .into_iter()
-        .flat_map(toml::Table::values)
-        .filter_map(toml::Value::as_table)
+        .flatten()
     {
-        problems.extend(source.keys().map(|name| format!("{name} is patched")));
+        let Some(entries) = entries.as_table() else {
+            continue;
+        };
+        for (name, spec) in entries {
+            let allowed = registry == "crates-io"
+                && spec
+                    .as_table()
+                    .is_some_and(|spec| is_patched_fork(name, spec, path));
+            if !allowed {
+                problems.push(format!("{name} is patched"));
+            }
+        }
     }
     problems.sort();
     problems.dedup();
@@ -235,6 +269,20 @@ fn is_tracked_fork(name: &str, spec: &toml::Table) -> bool {
         && !["rev", "tag", "package"]
             .iter()
             .any(|key| spec.contains_key(*key))
+}
+
+/// Whether `spec` patches in the crate `name` from one of the [`FORKS`] on its
+/// branch, in a manifest at `path` that the fork names, with nothing else
+/// pinning or renaming it.
+fn is_patched_fork(name: &str, spec: &toml::Table, path: &Path) -> bool {
+    let key = |key: &str| spec.get(key).and_then(toml::Value::as_str);
+    fork(name, key("git"), key("branch")).is_some_and(|fork| {
+        fork.patched_in
+            .iter()
+            .any(|patched_in| Path::new(patched_in) == path)
+    }) && !["rev", "tag", "package"]
+        .iter()
+        .any(|key| spec.contains_key(*key))
 }
 
 /// The commit a lockfile pins the bevy crates to, `None` when it has no
@@ -265,7 +313,7 @@ pub fn bevy_commit(lockfile: &toml::Table) -> Result<Option<String>, String> {
                 .strip_prefix("git+")
                 .and_then(|source| source.split_once('#'))
                 .and_then(|(url, _)| url.split_once("?branch="))
-                .is_some_and(|(git, branch)| is_fork(name, Some(git), Some(branch)));
+                .is_some_and(|(git, branch)| fork(name, Some(git), Some(branch)).is_some());
             if from_fork {
                 continue;
             }
@@ -310,7 +358,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            git_sources(&manifest),
+            git_sources(&manifest, Path::new("Cargo.toml")),
             [
                 "forked comes from git",
                 "helper comes from git",
@@ -333,7 +381,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(git_sources(&manifest).is_empty());
+        assert!(git_sources(&manifest, Path::new("Cargo.toml")).is_empty());
     }
 
     #[test]
@@ -352,11 +400,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            git_sources(&manifest),
+            git_sources(&manifest, Path::new("Cargo.toml")),
             [
                 "avian_derive comes from git",
                 "bevy_heavy comes from git",
                 "parry3d comes from git",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_patched_in_fork_passes_only_where_it_is_patched_in() {
+        let manifest: toml::Table = toml::from_str(
+            r#"
+            [patch.crates-io]
+            glamx = { git = "https://github.com/jbuehler23/glamx", branch = "bevy-main" }
+            "#,
+        )
+        .unwrap();
+        assert!(git_sources(&manifest, Path::new("integrations/physics/Cargo.toml")).is_empty());
+        assert_eq!(
+            git_sources(&manifest, Path::new("Cargo.toml")),
+            ["glamx is patched"]
+        );
+
+        let pinned: toml::Table = toml::from_str(
+            r#"
+            [dependencies]
+            glamx = { git = "https://github.com/jbuehler23/glamx", branch = "bevy-main" }
+
+            [patch.crates-io]
+            glamx = { git = "https://github.com/jbuehler23/glamx", rev = "abc" }
+            bevy_heavy = { git = "https://github.com/jbuehler23/bevy_heavy", branch = "bevy-main" }
+
+            [patch."https://github.com/dimforge/glamx"]
+            glamx = { git = "https://github.com/jbuehler23/glamx", branch = "bevy-main" }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            git_sources(&pinned, Path::new("integrations/physics/Cargo.toml")),
+            [
+                "bevy_heavy is patched",
+                "glamx comes from git",
+                "glamx is patched",
             ]
         );
     }
@@ -372,7 +459,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let problems = git_sources(&manifest);
+        let problems = git_sources(&manifest, Path::new("Cargo.toml"));
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems[0].starts_with("bevy must track bevy"));
         assert_eq!(problems[1], "bevy_ecs comes from git");
@@ -425,6 +512,12 @@ mod tests {
             ),
         ]);
         assert_eq!(bevy_commit(&forks), Ok(Some("aaaa".to_string())));
+
+        let patched = lockfile(&[(
+            "glamx",
+            "git+https://github.com/jbuehler23/glamx?branch=bevy-main#ffff",
+        )]);
+        assert_eq!(bevy_commit(&patched), Ok(None));
 
         let wrong_branch = lockfile(&[(
             "avian3d",

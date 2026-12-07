@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 env:
-  toolchain: 1.99.0
+  toolchain: 1.100.0
 
 jobs:
   # Which bundle legs to run: all of them on tags and default dispatches,
