@@ -14,7 +14,9 @@
 use bevy::app::PluginGroupBuilder;
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::settings::WgpuSettings;
 use bevy::window::{CursorOptions, ExitCondition, PrimaryWindow, WindowPlugin};
 
 /// Initial capture size until the editor's first `StartFrameStream`.
@@ -51,13 +53,17 @@ pub(crate) fn windowless_active(app: &App) -> bool {
 /// Wrap the game's plugin group for play-in-editor. When the editor asked
 /// for a windowless launch this disables winit, drops the primary window,
 /// and adds a schedule-runner loop at about 60 updates per second. When it
-/// asked for the schema, which is answered before the app runs, it only
-/// disables winit, so the answer does not need a display. Otherwise the group
-/// is returned unchanged.
+/// asked for the schema, which is answered before the app runs, it disables
+/// winit and has the renderer create no device, so the answer needs neither a
+/// display nor a GPU; a schema run that asks to keep the renderer only loses
+/// winit. Otherwise the group is returned unchanged.
 pub fn maybe_windowless(plugins: impl PluginGroup) -> PluginGroupBuilder {
     let builder = plugins.build();
     if crate::schema_extraction_requested() {
-        return builder.disable::<bevy::winit::WinitPlugin>();
+        if std::env::var_os(jackdaw_schema::SCHEMA_KEEP_RENDERER_ENV).is_some() {
+            return builder.disable::<bevy::winit::WinitPlugin>();
+        }
+        return without_window_or_gpu(builder);
     }
     if !windowless_requested() {
         return builder;
@@ -74,6 +80,22 @@ pub fn maybe_windowless(plugins: impl PluginGroup) -> PluginGroupBuilder {
             std::time::Duration::from_secs_f64(1.0 / 60.0),
         ))
         .add(WindowlessActivePlugin)
+}
+
+/// `builder` with winit disabled and a renderer that creates no device.
+fn without_window_or_gpu(builder: PluginGroupBuilder) -> PluginGroupBuilder {
+    let builder = builder.disable::<bevy::winit::WinitPlugin>();
+    if !builder.contains::<RenderPlugin>() {
+        return builder;
+    }
+    builder.set(RenderPlugin {
+        render_creation: WgpuSettings {
+            backends: None,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    })
 }
 
 /// Marker for the data-only window standing in for a real one.
@@ -157,6 +179,26 @@ pub(crate) fn setup_windowless(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_answer_builds_the_default_plugins_without_a_renderer() {
+        let mut app = App::new();
+        app.add_plugins(without_window_or_gpu(DefaultPlugins.build()));
+        assert!(app.get_sub_app(bevy::render::RenderApp).is_none());
+        assert!(!app.is_plugin_added::<bevy::winit::WinitPlugin>());
+    }
+
+    #[test]
+    fn a_plugin_group_without_a_renderer_is_left_as_it_is() {
+        let mut app = App::new();
+        app.add_plugins(without_window_or_gpu(
+            MinimalPlugins
+                .build()
+                .add(bevy::winit::WinitPlugin::default()),
+        ));
+        assert!(!app.is_plugin_added::<RenderPlugin>());
+        assert!(!app.is_plugin_added::<bevy::winit::WinitPlugin>());
+    }
     use bevy::camera::{ImageRenderTarget, RenderTarget};
     use bevy::window::WindowRef;
 
