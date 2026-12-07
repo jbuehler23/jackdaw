@@ -10,9 +10,6 @@ repository.workspace = true
 [package.metadata.jackdaw]
 # The editor line this module is built for.
 editor = "main"
-# parry takes its vector types from glamx, which has no release for the glam
-# that Bevy main uses.
-unavailable = "avian's collision backend has no release for the glam version Bevy main uses"
 
 [dependencies]
 # The editor's Bevy feature set, so this crate and the editor agree on every

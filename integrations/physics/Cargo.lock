@@ -544,7 +544,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "avian2d"
 version = "0.8.0"
-source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#83cbf8267b75c31930a3353160ca97ae0343afa7"
+source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#65f3e7aaaf915f152e7b1c3cb9cba8c9080a33bc"
 dependencies = [
  "approx",
  "arrayvec",
@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "avian3d"
 version = "0.8.0"
-source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#83cbf8267b75c31930a3353160ca97ae0343afa7"
+source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#65f3e7aaaf915f152e7b1c3cb9cba8c9080a33bc"
 dependencies = [
  "approx",
  "avian_derive",
@@ -597,7 +597,7 @@ dependencies = [
 [[package]]
 name = "avian_derive"
 version = "0.2.3"
-source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#83cbf8267b75c31930a3353160ca97ae0343afa7"
+source = "git+https://github.com/jbuehler23/avian?branch=bevy-main#65f3e7aaaf915f152e7b1c3cb9cba8c9080a33bc"
 dependencies = [
  "proc-macro-error3",
  "proc-macro2",
@@ -1478,7 +1478,7 @@ dependencies = [
  "approx",
  "bevy_reflect",
  "derive_more",
- "glam 0.34.3",
+ "glam",
  "libm",
  "rand 0.10.2",
  "serde",
@@ -1505,7 +1505,7 @@ dependencies = [
  "bytemuck",
  "derive_more",
  "encase",
- "glam 0.34.3",
+ "glam",
  "half",
  "hexasphere",
  "serde",
@@ -1657,7 +1657,7 @@ dependencies = [
  "disqualified",
  "erased-serde",
  "foldhash 0.2.0",
- "glam 0.34.3",
+ "glam",
  "indexmap",
  "inventory",
  "petgraph",
@@ -1751,7 +1751,7 @@ dependencies = [
  "bytemuck",
  "derive_more",
  "encase",
- "glam 0.34.3",
+ "glam",
  "image",
  "indexmap",
  "itertools 0.15.0",
@@ -3655,7 +3655,7 @@ dependencies = [
  "vec_map",
  "wasm-bindgen",
  "web-sys",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3667,16 +3667,6 @@ dependencies = [
  "khronos_api",
  "log",
  "xml-rs",
-]
-
-[[package]]
-name = "glam"
-version = "0.33.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
-dependencies = [
- "approx",
- "libm",
 ]
 
 [[package]]
@@ -3696,20 +3686,19 @@ dependencies = [
 [[package]]
 name = "glam_matrix_extras"
 version = "0.5.0-dev"
-source = "git+https://github.com/jbuehler23/glam_matrix_extras?branch=bevy-main#1c446de69756ec0933094aa1f5e570825af65a7c"
+source = "git+https://github.com/jbuehler23/glam_matrix_extras?branch=bevy-main#ad3d62f25d270c8d45dfc7d175b0debe71e5a684"
 dependencies = [
  "bevy_reflect",
- "glam 0.33.12",
+ "glam",
 ]
 
 [[package]]
 name = "glamx"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d74079318e3a077bd3d15faa90fde24fa37bb9f157f92f853e6019a15fd413"
+source = "git+https://github.com/jbuehler23/glamx?branch=bevy-main#fbf5caaf1047da380d0ae5c72d2e0abc42e256c2"
 dependencies = [
  "approx",
- "glam 0.33.12",
+ "glam",
  "num-traits",
  "simba",
 ]
@@ -3788,7 +3777,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.20",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3908,7 +3897,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "982158ac107d91d1a45fe1d3be9a1b4414e6724cdb12a183cf06365cc972a0a1"
 dependencies = [
  "constgebra",
- "glam 0.34.3",
+ "glam",
  "tinyvec",
 ]
 
@@ -4448,7 +4437,7 @@ dependencies = [
 name = "jackdaw_csg"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
  "manifold-rust",
 ]
@@ -4706,7 +4695,7 @@ dependencies = [
  "bitflags 2.13.1",
  "cdt",
  "earcutr",
- "glam 0.34.3",
+ "glam",
  "serde",
  "slotmap",
 ]
@@ -4715,7 +4704,7 @@ dependencies = [
 name = "jackdaw_hull"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
  "parry3d",
 ]
@@ -4733,7 +4722,7 @@ name = "jackdaw_jsn"
 version = "0.21.0-dev"
 dependencies = [
  "bevy",
- "glam 0.34.3",
+ "glam",
  "jackdaw_bsn",
  "jackdaw_geometry",
  "jackdaw_scene_types",
@@ -4851,7 +4840,7 @@ dependencies = [
 name = "jackdaw_pick"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
 ]
 
@@ -4972,7 +4961,7 @@ version = "0.21.0-dev"
 dependencies = [
  "bevy",
  "dunce",
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
  "meshopt",
  "path-slash",
@@ -4995,7 +4984,7 @@ dependencies = [
 name = "jackdaw_select"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
 ]
 
@@ -5003,7 +4992,7 @@ dependencies = [
 name = "jackdaw_snap"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "serde",
 ]
 
@@ -5034,7 +5023,7 @@ dependencies = [
 name = "jackdaw_tilemap"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_data_path",
 ]
 
@@ -5050,7 +5039,7 @@ dependencies = [
 name = "jackdaw_uv"
 version = "0.21.0-dev"
 dependencies = [
- "glam 0.34.3",
+ "glam",
  "jackdaw_geometry",
 ]
 
@@ -6218,7 +6207,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e079e5dff9fc17017bfb526d5b71fe077e603de662e4b22f6deb4b6b36e5895"
 dependencies = [
  "bytemuck",
- "glam 0.34.3",
+ "glam",
  "half",
  "log",
  "rdst",
