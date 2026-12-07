@@ -5,7 +5,6 @@ use lucide_icons::Icon;
 use crate::button::{ButtonClickEvent, ButtonProps, ButtonVariant, EditorButton, button};
 use crate::combobox::{ComboBoxChangeEvent, ComboBoxOptionData, combobox_with_selected};
 use crate::icons::{EditorFont, IconFont};
-use crate::inspector_field::path_to_label;
 use crate::popover::{
     EditorPopover, PopoverHeaderProps, PopoverPlacement, PopoverProps, PopoverTracker,
     activate_trigger, deactivate_trigger, popover, popover_header,
@@ -21,6 +20,24 @@ pub fn plugin(app: &mut App) {
             PostUpdate,
             setup_variant_edit.in_set(crate::WidgetSetupSystems),
         );
+}
+
+fn path_to_label(path: &str) -> String {
+    let name = path.rsplit('.').next().unwrap_or(path);
+    let mut label = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if ch == '_' {
+            label.push(' ');
+        } else if ch.is_uppercase() && i > 0 {
+            label.push(' ');
+            label.extend(ch.to_lowercase());
+        } else if i == 0 {
+            label.extend(ch.to_uppercase());
+        } else {
+            label.push(ch);
+        }
+    }
+    label
 }
 
 #[derive(Component)]
