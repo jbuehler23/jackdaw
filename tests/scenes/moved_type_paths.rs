@@ -97,3 +97,36 @@ fn an_old_scene_with_a_prefab_fog_volume_and_reference_image_resaves_with_the_ne
         );
     }
 }
+
+const OLD_BEVY_MAIN_UI: &str = include_str!("../fixtures/moved_types/bevy_main_ui.bsn");
+
+#[test]
+fn a_ui_node_saved_under_an_earlier_bevy_main_loads_its_lengths_and_resaves_with_the_new_paths() {
+    let mut app = make_app();
+    jackdaw::prefab::watcher::respawn_from_sparse_text(app.world_mut(), OLD_BEVY_MAIN_UI);
+
+    let world = app.world_mut();
+    let node = named::<Node>(world, "Panel").expect("the panel keeps its node");
+    assert_eq!(node.position_type, PositionType::Absolute);
+    assert_eq!(node.left, Val::Px(12.0));
+    assert_eq!(node.width, Val::Px(240.0));
+    assert_eq!(node.height, Val::Percent(50.0));
+    assert_eq!(node.align_items, AlignItems::Normal);
+
+    let text =
+        jackdaw::scene_io::emit_bsn_scene_with_inline_assets(world, std::path::Path::new(""));
+    assert!(
+        text.contains(&format!("width: {}::Px(240.0)", Val::type_path())),
+        "the node saves its lengths under the current path:\n{text}"
+    );
+    for old in [
+        "bevy_ui::geometry::Val",
+        "AlignItems::Default",
+        "bevy_ui::focus::FocusPolicy",
+    ] {
+        assert!(
+            !text.contains(old),
+            "{old} is gone from the resaved scene:\n{text}"
+        );
+    }
+}

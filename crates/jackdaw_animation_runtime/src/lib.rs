@@ -42,8 +42,8 @@ pub use graph::{
     AnimationGraphAsset, AnimationGraphBound, AnimationGraphDef, AnimationGraphLoadError,
     AnimationGraphLoader, AnimationGraphPlayback, AnimationGraphRef, AnimationGraphSource,
     AnimationGraphState, AnimationGraphTransition, AnimationMotion, AnimationParameterDef,
-    AnimationParameterKind, AnimationParams, AnimationTransitionDef, parse_animation_graph,
-    register_animation_graph_types,
+    AnimationParameterKind, AnimationParams, AnimationTransitionDef, load_animation_graph,
+    parse_animation_graph, register_animation_graph_types,
 };
 
 /// The clips an entity can play and the states that choose between them.

@@ -348,9 +348,10 @@ fn a_canvas_drop_saves_where_it_landed() {
     drop_image_at(&mut app, panel, Vec2::new(1400.0, 700.0));
 
     let text = saved(&mut app);
+    let val = <Val as bevy::reflect::TypePath>::type_path();
     assert!(
-        text.contains("left: bevy_ui::geometry::Val::Px(1400.0)")
-            && text.contains("top: bevy_ui::geometry::Val::Px(700.0)"),
+        text.contains(&format!("left: {val}::Px(1400.0)"))
+            && text.contains(&format!("top: {val}::Px(700.0)")),
         "the saved document places the image where it was dropped:\n{text}",
     );
 }

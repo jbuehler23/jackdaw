@@ -508,7 +508,10 @@ fn auto_clears_the_number_and_disables_the_input() {
     );
     assert_eq!(
         authored(&app, entity, "width"),
-        Some(BsnValue::Type("bevy_ui::geometry::Val::Auto".to_string())),
+        Some(BsnValue::Type(format!(
+            "{}::Auto",
+            <Val as bevy::reflect::TypePath>::type_path()
+        ))),
         "the document records the unit variant",
     );
 }

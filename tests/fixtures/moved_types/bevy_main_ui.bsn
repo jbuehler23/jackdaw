@@ -1,0 +1,17 @@
+// jackdaw 0.21.0-dev | bevy main
+#Panel
+bevy_ui::ui_node::BackgroundColor(bevy_color::color::Color::LinearRgba(bevy_color::linear_rgba::LinearRgba { red: 0.2, green: 0.3, blue: 0.4, alpha: 1.0 }))
+bevy_ui::ui_node::BorderColor
+bevy_camera::visibility::Visibility::Inherited
+bevy_ui::focus::FocusPolicy::Pass
+bevy_text::text::EmSize(20.0)
+bevy_ui::ui_node::ZIndex(0)
+bevy_ui::ui_transform::UiTransform
+bevy_ui::ui_node::ScrollPosition(glam::Vec2 { x: 0.0, y: 0.0 })
+bevy_ui::ui_node::Node {
+    position_type: bevy_ui::ui_node::PositionType::Absolute,
+    left: bevy_ui::geometry::Val::Px(12.0),
+    width: bevy_ui::geometry::Val::Px(240.0),
+    height: bevy_ui::geometry::Val::Percent(50.0),
+    align_items: bevy_ui::ui_node::AlignItems::Default,
+}

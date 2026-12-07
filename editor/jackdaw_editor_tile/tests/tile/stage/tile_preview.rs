@@ -584,7 +584,8 @@ fn the_readout_follows_the_tileset_loading_and_changing() {
     );
 }
 
-/// A 2D panel framing the world origin at one pixel per unit.
+/// A 2D panel framing the world origin at one pixel per unit, stacked over
+/// the editor's own layout.
 fn panel(app: &mut App) -> Entity {
     use bevy::window::{PrimaryWindow, WindowResolution};
     let mut windows = (app.world_mut()).query_filtered::<&mut Window, With<PrimaryWindow>>();
@@ -595,6 +596,7 @@ fn panel(app: &mut App) -> Entity {
         .world_mut()
         .spawn((
             jackdaw_editor_core::EditorEntity,
+            ZIndex(1),
             Node {
                 width: px(1200.0),
                 height: px(800.0),

@@ -19,7 +19,7 @@ use bevy::{
         graph::{BlendGraph, BlendGraphHandle, BlendNodeIndex},
         transition::AnimationTransitions,
     },
-    asset::{AssetLoader, LoadContext, io::Reader},
+    asset::{AssetLoader, AssetPath, LoadContext, io::Reader},
     gltf::Gltf,
     prelude::*,
     reflect::{FromReflect, TypePath, TypeRegistry, TypeRegistryArc},
@@ -478,20 +478,68 @@ impl AssetLoader for AnimationGraphLoader {
         _settings: &Self::Settings,
         load_context: &mut LoadContext<'_>,
     ) -> Result<Self::Asset, Self::Error> {
-        let mut bytes = Vec::new();
-        reader
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|err| AnimationGraphLoadError::Io(err.to_string()))?;
-        let text = jackdaw_bsn::document_text_from_bytes(&bytes, load_context.path().path())
-            .map_err(|err| AnimationGraphLoadError::Parse(err.to_string()))?;
-        let def = parse_animation_graph(&text, &self.registry.read())?;
-        Ok(AnimationGraphAsset { def })
+        read_graph(reader, load_context.path().path(), &self.registry).await
     }
 
     fn extensions(&self) -> &[&str] {
-        &["animgraph.bsn", "animgraph.bsb"]
+        GRAPH_EXTENSIONS
     }
+}
+
+/// The extensions [`AnimationGraphLoader`] claims.
+const GRAPH_EXTENSIONS: &[&str] = &["animgraph.bsn", "animgraph.bsb"];
+
+async fn read_graph(
+    reader: &mut dyn Reader,
+    path: &std::path::Path,
+    registry: &TypeRegistryArc,
+) -> Result<AnimationGraphAsset, AnimationGraphLoadError> {
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|err| AnimationGraphLoadError::Io(err.to_string()))?;
+    let text = jackdaw_bsn::document_text_from_bytes(&bytes, path)
+        .map_err(|err| AnimationGraphLoadError::Parse(err.to_string()))?;
+    let def = parse_animation_graph(&text, &registry.read())?;
+    Ok(AnimationGraphAsset { def })
+}
+
+/// Load the graph file at `path`.
+///
+/// The asset server picks a loader by the file's extension alone, so only a
+/// file named `<name>.animgraph.bsn` or `.animgraph.bsb` reaches
+/// [`AnimationGraphLoader`]. A graph file under any other name says what it
+/// is in its header and is read here instead; it is not reloaded when the
+/// file changes.
+pub fn load_animation_graph(
+    asset_server: &AssetServer,
+    registry: &TypeRegistryArc,
+    path: &str,
+) -> Handle<AnimationGraphAsset> {
+    let asset_path = AssetPath::parse(path).into_owned();
+    let named_as_graph = asset_path.path().file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        GRAPH_EXTENSIONS
+            .iter()
+            .any(|extension| name.ends_with(&format!(".{extension}")))
+    });
+    if named_as_graph {
+        return asset_server.load(asset_path);
+    }
+    let server = asset_server.clone();
+    let registry = registry.clone();
+    asset_server.add_async(async move {
+        let source = server
+            .get_source(asset_path.source())
+            .map_err(|err| AnimationGraphLoadError::Io(err.to_string()))?;
+        let mut reader = source
+            .reader()
+            .read(asset_path.path_cow())
+            .await
+            .map_err(|err| AnimationGraphLoadError::Io(err.to_string()))?;
+        read_graph(&mut *reader, asset_path.path(), &registry).await
+    })
 }
 
 /// Read the [`AnimationGraphDef`] a BSN document carries as its root.
@@ -615,6 +663,7 @@ pub(crate) struct AnimationGraphUnread;
 pub(crate) fn bind_animation_graphs(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
+    registry: Res<AppTypeRegistry>,
     assets: Res<Assets<AnimationGraphAsset>>,
     gltfs: Res<Assets<Gltf>>,
     clips: Res<Assets<AnimationClip>>,
@@ -642,7 +691,11 @@ pub(crate) fn bind_animation_graphs(
         let Some(source) = source else {
             commands
                 .entity(entity)
-                .insert(AnimationGraphSource(asset_server.load(&graph_ref.path)));
+                .insert(AnimationGraphSource(load_animation_graph(
+                    &asset_server,
+                    &registry.0,
+                    &graph_ref.path,
+                )));
             continue;
         };
         let Some(def) = assets.get(&source.0).map(|asset| &asset.def) else {

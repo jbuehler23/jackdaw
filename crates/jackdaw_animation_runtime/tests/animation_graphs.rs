@@ -1060,8 +1060,11 @@ fn a_graph_file_in_another_folder_loads_under_a_plain_bsn_name() {
         .add_plugins(bevy::animation::AnimationPlugin)
         .add_plugins(AnimationRuntimePlugin);
 
-    let handle: Handle<AnimationGraphAsset> =
-        app.world().resource::<AssetServer>().load("rigs/hero.bsn");
+    let handle = jackdaw_animation_runtime::load_animation_graph(
+        app.world().resource::<AssetServer>(),
+        &app.world().resource::<AppTypeRegistry>().0,
+        "rigs/hero.bsn",
+    );
     let mut loaded = None;
     for _ in 0..200 {
         app.update();

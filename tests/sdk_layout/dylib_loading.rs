@@ -73,7 +73,7 @@ fn built_fixtures(filename: &str) -> Vec<PathBuf> {
             Some((modified, path))
         })
         .collect();
-    built.sort_by(|a, b| b.0.cmp(&a.0));
+    built.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     built.into_iter().map(|(_, path)| path).collect()
 }
 
