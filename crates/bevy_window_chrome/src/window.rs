@@ -89,16 +89,13 @@ pub fn primary_window_is_maximized(window_entity: Entity) -> bool {
         let Some(backend) = winit_windows.get_window(window_entity) else {
             return false;
         };
-        if backend.is_maximized() {
-            return true;
-        }
         #[cfg(target_os = "windows")]
         {
-            win32_window_is_maximized(backend)
+            backend.is_maximized() || win32_window_is_maximized(backend)
         }
         #[cfg(not(target_os = "windows"))]
         {
-            false
+            backend.is_maximized()
         }
     })
 }

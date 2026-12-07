@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  toolchain: 1.99.0
+  toolchain: 1.100.0
 
 jobs:
   # Release gates a tag on this same reusable workflow and runs the install

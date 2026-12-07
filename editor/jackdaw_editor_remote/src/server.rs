@@ -13,7 +13,10 @@ use bevy::diagnostic::FrameCount;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::remote::{BrpError, BrpResult, RemotePlugin, error_codes, http::RemoteHttpPlugin};
+use bevy::remote::{
+    BrpError, BrpResult, RemoteMethodHandler, RemoteMethodKind, RemoteMethods, RemotePlugin,
+    error_codes, http::RemoteHttpPlugin,
+};
 use bevy::tasks::{IoTaskPool, Task, futures_lite::future};
 use jackdaw_api_internal::lifecycle::{ActiveModalOperator, OperatorEntity};
 use jackdaw_api_internal::operator::{OperatorResult, OperatorWorldExt};
@@ -166,31 +169,32 @@ impl Plugin for JackdawEditorRemotePlugin {
             return;
         }
 
-        app.init_resource::<PendingWaits>()
-            .add_plugins(
-                RemotePlugin::default()
-                    .with_method_main("jackdaw/status", status_handler)
-                    .with_method_main("jackdaw/operators", operators_handler)
-                    .with_method_main("jackdaw/call_operator", call_operator_handler)
-                    .with_method_main("jackdaw/batch", batch_handler)
-                    .with_watching_method_main("jackdaw/paced_batch", paced_batch_handler)
-                    .with_method_main("jackdaw/cancel", cancel_handler)
-                    .with_method_main("jackdaw/scene_tree", scene_tree_handler)
-                    .with_method_main("jackdaw/scene_summary", scene_summary_handler)
-                    .with_method_main("jackdaw/check", check_handler)
-                    .with_method_main("jackdaw/brush_topology", brush_topology_handler)
-                    .with_method_main("jackdaw/entity", entity_handler)
-                    .with_method_main("jackdaw/apply_bsn", apply_bsn_handler)
-                    .with_method_main("jackdaw/scene_bsn", scene_bsn_handler)
-                    .with_watching_method_main("jackdaw/assets", assets_handler)
-                    .with_watching_method_main("jackdaw/screenshot", screenshot_handler)
-                    .with_watching_method_main("jackdaw/views", views_handler)
-                    .with_watching_method_main("jackdaw/wait", wait_handler)
-                    .with_watching_method_main("jackdaw/game_entities", game_entities_handler)
-                    .with_watching_method_main("jackdaw/game_entity", game_entity_handler)
-                    .with_watching_method_main("jackdaw/game_query", game_query_handler)
-                    .with_method_main("jackdaw/game_output", game_output_handler),
-            )
+        app.init_resource::<PendingWaits>().add_plugins(
+            RemotePlugin::default()
+                .with_method_main("jackdaw/status", status_handler)
+                .with_method_main("jackdaw/operators", operators_handler)
+                .with_method_main("jackdaw/call_operator", call_operator_handler)
+                .with_method_main("jackdaw/batch", batch_handler)
+                .with_method_main("jackdaw/cancel", cancel_handler)
+                .with_method_main("jackdaw/scene_tree", scene_tree_handler)
+                .with_method_main("jackdaw/scene_summary", scene_summary_handler)
+                .with_method_main("jackdaw/check", check_handler)
+                .with_method_main("jackdaw/brush_topology", brush_topology_handler)
+                .with_method_main("jackdaw/entity", entity_handler)
+                .with_method_main("jackdaw/apply_bsn", apply_bsn_handler)
+                .with_method_main("jackdaw/scene_bsn", scene_bsn_handler)
+                .with_method_main("jackdaw/game_output", game_output_handler),
+        );
+        let world = app.world_mut();
+        insert_polled_method(world, "jackdaw/paced_batch", paced_batch_handler);
+        insert_polled_method(world, "jackdaw/assets", assets_handler);
+        insert_polled_method(world, "jackdaw/screenshot", screenshot_handler);
+        insert_polled_method(world, "jackdaw/views", views_handler);
+        insert_polled_method(world, "jackdaw/wait", wait_handler);
+        insert_polled_method(world, "jackdaw/game_entities", game_entities_handler);
+        insert_polled_method(world, "jackdaw/game_entity", game_entity_handler);
+        insert_polled_method(world, "jackdaw/game_query", game_query_handler);
+        app
             // No CORS headers: allowing an origin would hand any page served on
             // loopback write access to the open scene.
             .add_plugins(
@@ -202,6 +206,20 @@ impl Plugin for JackdawEditorRemotePlugin {
             .add_systems(Update, super::paced::drive_paced_batch)
             .add_systems(Last, retract_endpoint);
     }
+}
+
+/// Register a watching method whose request gets one answer: the handler is
+/// polled each frame until it returns a value, and the HTTP layer holds the
+/// connection until then.
+fn insert_polled_method<M>(
+    world: &mut World,
+    name: &str,
+    handler: impl IntoSystem<In<Option<Value>>, BrpResult<Option<Value>>, M>,
+) {
+    let mut method =
+        RemoteMethodHandler::Watching(Box::new(IntoSystem::into_system(handler))).register(world);
+    method.kind = RemoteMethodKind::Once;
+    world.resource_mut::<RemoteMethods>().insert(name, method);
 }
 
 // --- The endpoint file ---
@@ -1058,9 +1076,9 @@ const STALE_FRAMES: u32 = 120;
 
 /// Queue a capture, then answer once the PNG is on disk.
 ///
-/// Registered as a watching method with no `+watch` in its name, so the HTTP
-/// layer holds the connection while the handler is polled each frame: the
-/// capture operator returns long before the GPU readback lands.
+/// Registered with [`insert_polled_method`], so the HTTP layer holds the
+/// connection while the handler is polled each frame: the capture operator
+/// returns long before the GPU readback lands.
 ///
 /// `look_at: {eye, target}` aims the viewport camera before the capture and
 /// puts it back once the capture lands, unless `keep_camera` is true.

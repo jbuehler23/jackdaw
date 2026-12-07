@@ -227,7 +227,8 @@ fn a_combobox_is_a_feathers_select_of_list_rows() {
                 app.world()
                     .get::<TextFont>(entity)
                     .expect("text has a font")
-                    .font_size,
+                    .font_size
+                    .clone(),
             );
         }
         if let Some(children) = app.world().get::<Children>(entity) {

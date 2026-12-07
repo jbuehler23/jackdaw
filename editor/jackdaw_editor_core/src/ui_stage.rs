@@ -400,12 +400,20 @@ pub enum AnchorUnit {
 }
 
 impl AnchorUnit {
-    /// The unit `value` is stated in, or `None` for `Val::Auto`, `Val::Em`
-    /// and `Val::Rem`, which are not lengths the gesture can put a number
-    /// back into.
+    /// The unit `value` is stated in, or `None` for `Val::Auto`, `Val::Em`,
+    /// `Val::Rem`, the content keywords and `Val::Calc`, which are not lengths
+    /// the gesture can put a number back into.
     pub fn of(value: Val) -> Option<Self> {
         match value {
-            Val::Auto | Val::Em(_) | Val::Rem(_) => None,
+            Val::Auto
+            | Val::Em(_)
+            | Val::Rem(_)
+            | Val::Calc { .. }
+            | Val::MinContent
+            | Val::MaxContent
+            | Val::FitContent
+            | Val::Stretch
+            | Val::Content => None,
             Val::Px(_) => Some(Self::Px),
             Val::Percent(_) => Some(Self::Percent),
             Val::Vw(_) => Some(Self::Vw),
@@ -1912,7 +1920,7 @@ fn collect_stage_hits(
             hits.push(StageHit {
                 entity,
                 rect: Rect::from_center_size(transform.translation, size),
-                stack: stack.map_or(0, |stack| **stack),
+                stack: stack.and_then(ComputedStackIndex::get).unwrap_or(0),
             });
         }
     }

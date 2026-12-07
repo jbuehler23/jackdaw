@@ -116,7 +116,7 @@ jackdaw_localization = { version = "0.21.0-dev", path = "crates/jackdaw_localiza
 jackdaw_data_path = { version = "0.21.0-dev", path = "crates/jackdaw_data_path" }
 jackdaw_tilemap = { version = "0.21.0-dev", path = "crates/jackdaw_tilemap" }
 jackdaw_tileset = { version = "0.21.0-dev", path = "crates/jackdaw_tileset" }
-glam = { version = "0.33", features = ["serde"] }
+glam = { version = "0.34", features = ["serde"] }
 meshopt = "0.6"
 noise = "0.9"
 rand = "0.10"

@@ -12,7 +12,7 @@ on:
         default: ""
 
 env:
-  toolchain: 1.99.0
+  toolchain: 1.100.0
   CARGO_INCREMENTAL: "0"
 
 jobs:
