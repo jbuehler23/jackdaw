@@ -173,6 +173,20 @@ fn reconcile_leaf(world: &mut World, entity: Entity, node_id: NodeId, leaf: &Doc
         .insert(ActiveDockWindow(leaf.active));
     world.entity_mut(entity).insert(NodeBinding(node_id));
 
+    // A leaf with no windows has no tab body, so it paints the pane itself.
+    let background = if leaf.windows.is_empty() {
+        tokens::PANEL_BG
+    } else {
+        Color::NONE
+    };
+    world.entity_mut(entity).insert(BackgroundColor(background));
+    if let Some(mut node) = world.entity_mut(entity).get_mut::<Node>() {
+        let radius = BorderRadius::all(tokens::CORNER_RADIUS_LG);
+        if node.border_radius != radius {
+            node.border_radius = radius;
+        }
+    }
+
     // Auto-collapse: when a non-persistent leaf has no windows, hide
     // the host entity and its adjacent handle so siblings can reclaim
     // the space. Persistent leaves (built-in dock regions like the
@@ -193,6 +207,9 @@ fn reconcile_split(world: &mut World, entity: Entity, node_id: NodeId, split: &D
         despawn_children(world, entity);
         world.entity_mut(entity).remove::<ActiveDockWindow>();
         world.entity_mut(entity).remove::<DockArea>();
+        world
+            .entity_mut(entity)
+            .insert(BackgroundColor(Color::NONE));
 
         if let Some(mut node) = world.entity_mut(entity).get_mut::<Node>() {
             node.flex_direction = match split.axis {
@@ -220,7 +237,6 @@ fn reconcile_split(world: &mut World, entity: Entity, node_id: NodeId, split: &D
                     ratio: split.fraction,
                 },
                 child_node(),
-                BackgroundColor(tokens::PANEL_BG),
                 ChildOf(entity),
             ))
             .id();
@@ -228,8 +244,8 @@ fn reconcile_split(world: &mut World, entity: Entity, node_id: NodeId, split: &D
             .spawn((
                 PanelHandle,
                 Node {
-                    min_width: Val::Px(3.0),
-                    min_height: Val::Px(3.0),
+                    min_width: Val::Px(tokens::PANEL_GAP),
+                    min_height: Val::Px(tokens::PANEL_GAP),
                     ..default()
                 },
                 BackgroundColor(Color::NONE),
@@ -243,7 +259,6 @@ fn reconcile_split(world: &mut World, entity: Entity, node_id: NodeId, split: &D
                     ratio: 1.0 - split.fraction,
                 },
                 child_node(),
-                BackgroundColor(tokens::PANEL_BG),
                 ChildOf(entity),
             ))
             .id();
@@ -335,25 +350,34 @@ fn spawn_leaf_ui(world: &mut World, entity: Entity, leaf: &DockLeaf) {
                     window_id: window_id.clone(),
                     tab_id: *tab_id,
                 },
-                Node {
-                    flex_grow: 1.0,
-                    width: Val::Percent(100.0),
-                    min_height: Val::Px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    overflow: Overflow::clip(),
-                    display: if is_active {
-                        Display::Flex
-                    } else {
-                        Display::None
-                    },
-                    ..default()
-                },
+                tab_body(if is_active {
+                    Display::Flex
+                } else {
+                    Display::None
+                }),
                 DockTabBuild(build.clone()),
                 ChildOf(entity),
             ))
             .id();
         (build)(&mut ChildSpawner::new(world, content_entity));
     }
+}
+
+/// The rounded pane body a tab's content is built into.
+pub(crate) fn tab_body(display: Display) -> impl Bundle {
+    (
+        Node {
+            flex_grow: 1.0,
+            width: Val::Percent(100.0),
+            min_height: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip(),
+            border_radius: BorderRadius::all(tokens::CORNER_RADIUS_LG),
+            display,
+            ..default()
+        },
+        BackgroundColor(tokens::PANEL_BG),
+    )
 }
 
 /// Build again the content of `entity`'s tabs whose window has been
@@ -493,7 +517,7 @@ fn set_host_visible(world: &mut World, entity: Entity, visible: bool) {
     }
 
     // Handle: ONLY toggle Display. Don't touch width/height. A
-    // `PanelHandle`'s natural size is a 3px stripe along the flex
+    // `PanelHandle`'s natural size is a gap-wide stripe along the flex
     // axis; forcing 100% would make it fill the parent.
     if let Some(handle) = adjacent_handle
         && let Some(mut node) = world.entity_mut(handle).get_mut::<Node>()

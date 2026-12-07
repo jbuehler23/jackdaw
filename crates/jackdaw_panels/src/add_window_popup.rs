@@ -244,15 +244,7 @@ fn add_window_to_area(world: &mut World, window_id: &str, area_entity: Entity) {
                 window_id: window_id.to_string(),
                 tab_id,
             },
-            Node {
-                flex_grow: 1.0,
-                width: Val::Percent(100.0),
-                min_height: Val::Px(0.0),
-                flex_direction: FlexDirection::Column,
-                overflow: Overflow::clip(),
-                display: Display::None,
-                ..default()
-            },
+            crate::reconcile::tab_body(Display::None),
             crate::reconcile::DockTabBuild(build.clone()),
             ChildOf(area_entity),
         ))

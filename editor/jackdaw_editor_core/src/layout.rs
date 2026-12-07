@@ -500,7 +500,7 @@ pub(crate) fn viewport_with_toolbar() -> impl Bundle {
             height: percent(100),
             flex_direction: FlexDirection::Column,
             overflow: Overflow::clip(),
-            border_radius: BorderRadius::all(px(tokens::BORDER_RADIUS_LG)),
+            border_radius: BorderRadius::all(tokens::CORNER_RADIUS_LG),
             ..Default::default()
         },
         BackgroundColor(tokens::PANEL_BG),
