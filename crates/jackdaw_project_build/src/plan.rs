@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use jackdaw_env::sdk_toolchain_command;
 
 use crate::sdk_paths::SdkPaths;
+use crate::sdk_stage::StagedFiles;
 
 #[derive(Debug)]
 pub enum PlanError {
@@ -99,7 +100,8 @@ impl SdkManifest {
     /// SDK to have been built with `--features dylib --target <triple>`;
     /// the triple-dir filter is what separates target-side artifacts
     /// from host-side units of the same crate. The result is written to
-    /// `sdk.manifest` so later opens skip the cargo runs.
+    /// `sdk.manifest`, and the libraries staged beside it, so later opens
+    /// skip the cargo runs.
     pub fn generate_dev(workspace_root: &Path, sdk: &SdkPaths) -> Result<Self, PlanError> {
         // Enumerate artifacts from the same profile the SDK was built at, so a
         // release SDK's manifest points at release rlibs (what extensions redirect
@@ -163,13 +165,26 @@ impl SdkManifest {
     /// (`--message-format=json`) of a build that already ran, without
     /// building again. `messages` must come from a build of the same
     /// package set and target that produced `sdk`.
+    ///
+    /// The build's target-side libraries are staged into `sdk.deps` and
+    /// its proc-macro dylibs into `sdk.host_deps`, and the manifest names
+    /// the staged files.
     pub fn from_build_messages(
         workspace_root: &Path,
         sdk: &SdkPaths,
         messages: &str,
     ) -> Result<Self, PlanError> {
         let closure = sdk_runtime_closure(workspace_root, &sdk.triple)?;
+        Self::from_closure_messages(sdk, &closure, messages)
+    }
 
+    /// [`from_build_messages`](Self::from_build_messages) for a runtime
+    /// closure already resolved, as `(name, version)` pairs.
+    fn from_closure_messages(
+        sdk: &SdkPaths,
+        closure: &BTreeSet<(String, String)>,
+        messages: &str,
+    ) -> Result<Self, PlanError> {
         // Cargo reports artifact paths with the platform's separator,
         // so matching only on `/` discarded every artifact on Windows
         // and produced an empty manifest. Nothing downstream can work
@@ -180,10 +195,12 @@ impl SdkManifest {
                 || path.contains(&format!("\\{}\\", sdk.triple))
         };
         let roots = build_private_roots(sdk);
-        let mut artifacts = BTreeMap::new();
+        let mut artifacts: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut features = BTreeMap::new();
         let mut link_paths: BTreeSet<String> = BTreeSet::new();
-        let mut host_deps: BTreeSet<String> = BTreeSet::new();
+        let mut macro_names: BTreeSet<String> = BTreeSet::new();
+        let mut target_files = StagedFiles::default();
+        let mut host_files = StagedFiles::default();
         for line in messages.lines() {
             let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
@@ -252,12 +269,13 @@ impl SdkManifest {
                     if let Some(file) = file.as_str()
                         && file.ends_with(std::env::consts::DLL_SUFFIX)
                     {
-                        host_deps.insert(file.to_string());
+                        let file = Path::new(file);
+                        host_files.add(file)?;
+                        if let Some(name) = file.file_name() {
+                            macro_names.insert(name.to_string_lossy().into_owned());
+                        }
                     }
                 }
-                continue;
-            }
-            if !closure.contains(&(name.clone(), version.to_string())) {
                 continue;
             }
             if kinds.contains(&"custom-build") {
@@ -266,6 +284,18 @@ impl SdkManifest {
             let Some(filenames) = msg["filenames"].as_array() else {
                 continue;
             };
+            // Every target-side library the build produced is staged, not
+            // only the closure's: an SDK rlib's metadata names its own
+            // dependencies by hash, and rustc finds those on the staged
+            // directory's search path.
+            for file in filenames.iter().filter_map(|f| f.as_str()) {
+                if in_triple_dir(file) && is_library_file(file) {
+                    target_files.add(Path::new(file))?;
+                }
+            }
+            if !closure.contains(&(name.clone(), version.to_string())) {
+                continue;
+            }
             // Prefer the rlib: the final dylib link needs code, and
             // rustc dedupes a same-SVH crate already linked into the
             // SDK dylib instead of embedding the rlib a second time.
@@ -319,6 +349,25 @@ impl SdkManifest {
                 uncovered.join(", ")
             );
         }
+
+        // The manifest names the staged files, so an extension's direct
+        // externs and its `-L dependency=` search resolve to one copy.
+        target_files.sync_into(&sdk.deps)?;
+        host_files.sync_into(&sdk.host_deps)?;
+        let deps_dir = std::path::absolute(&sdk.deps)?;
+        let host_deps_dir = std::path::absolute(&sdk.host_deps)?;
+        for artifact in artifacts.values_mut() {
+            let Some(name) = Path::new(artifact.as_str()).file_name() else {
+                return Err(PlanError::Parse(format!(
+                    "artifact with no file name: {artifact}"
+                )));
+            };
+            *artifact = deps_dir.join(name).to_string_lossy().into_owned();
+        }
+        let host_deps: BTreeSet<String> = macro_names
+            .iter()
+            .map(|name| host_deps_dir.join(name).to_string_lossy().into_owned())
+            .collect();
 
         write_link_paths(&link_paths_path(&sdk.manifest), &link_paths)?;
         write_lines(&host_deps_path(&sdk.manifest), &host_deps)?;
@@ -1336,9 +1385,9 @@ mod tests {
 /// consumer's link needs.
 fn build_private_roots(sdk: &SdkPaths) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    // `deps` is `<target>/<triple>/<profile>/deps`; its parent holds the
+    // The SDK dylib sits in `<target>/<triple>/<profile>`, which holds the
     // build directories under `build/`.
-    if let Some(profile_dir) = sdk.deps.parent() {
+    if let Some(profile_dir) = sdk.dylib.parent() {
         roots.push(absolute(profile_dir));
     }
     let cargo_home = std::env::var_os("CARGO_HOME")
@@ -1368,6 +1417,14 @@ fn private_to_this_build(path: &Path, roots: &[PathBuf]) -> bool {
     roots
         .iter()
         .any(|root| resolved.starts_with(root) || path.starts_with(root))
+}
+
+/// Whether a reported build output is a library a consumer's compile
+/// can load: an rlib, its metadata, or a shared library.
+fn is_library_file(path: &str) -> bool {
+    path.ends_with(".rlib")
+        || path.ends_with(".rmeta")
+        || path.ends_with(std::env::consts::DLL_SUFFIX)
 }
 
 /// Where the proc-macro dylib list sits, beside the manifest it was
@@ -1589,5 +1646,120 @@ mod triple_dir_tests {
             "D:\\a\\jackdaw\\target\\debug\\deps\\libbevy.rlib"
         ));
         assert!(!matches("/home/joe/jackdaw/target/debug/deps/libbevy.rlib"));
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use crate::sdk_paths::host_triple;
+
+    fn touch(path: &Path) -> String {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, path.to_string_lossy().as_bytes()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn artifact(package_id: &str, kind: &str, files: &[&str]) -> String {
+        serde_json::json!({
+            "reason": "compiler-artifact",
+            "package_id": package_id,
+            "target": { "kind": [kind] },
+            "features": [],
+            "filenames": files,
+        })
+        .to_string()
+    }
+
+    fn dylib(name: &str) -> String {
+        format!(
+            "{}{name}{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        )
+    }
+
+    /// The SDK's libraries, spread across one directory per unit, end up
+    /// in the SDK's two flat directories, and the manifest and macro list
+    /// name the staged copies. Host-side libraries, binaries and files an
+    /// earlier build left behind stay out.
+    #[test]
+    fn a_build_is_staged_into_the_sdks_library_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = SdkPaths::for_workspace_profile(root.path(), "debug");
+        let target_side = root.path().join("target").join(host_triple()).join("debug");
+        let host_side = root.path().join("target").join("debug");
+
+        let glam_old = touch(&target_side.join("build/glam/aaa/out/libglam-aaa.rlib"));
+        let glam_old_meta = touch(&target_side.join("build/glam/aaa/out/libglam-aaa.rmeta"));
+        let glam_new = touch(&target_side.join("build/glam/bbb/out/libglam-bbb.rlib"));
+        let editor_only =
+            touch(&target_side.join("build/editor_only/ccc/out/libeditor_only-ccc.rlib"));
+        let runtime = touch(&target_side.join(dylib("bevy_dylib")));
+        let binary = touch(&target_side.join("jackdaw"));
+        let host_lib = touch(&host_side.join("build/syn/ddd/out/libsyn-ddd.rlib"));
+        let proc_macro = touch(&host_side.join("build/pm/eee/out").join(dylib("pm-eee")));
+        touch(&sdk.deps.join("libstale-fff.rlib"));
+
+        let registry = "registry+https://github.com/rust-lang/crates.io-index";
+        let messages = [
+            artifact(
+                &format!("{registry}#glam@0.33.0"),
+                "lib",
+                &[&glam_old, &glam_old_meta],
+            ),
+            artifact(&format!("{registry}#glam@0.34.0"), "lib", &[&glam_new]),
+            artifact("path+file:///w/editor_only#0.1.0", "lib", &[&editor_only]),
+            artifact(
+                &format!("{registry}#bevy_dylib@0.19.0"),
+                "dylib",
+                &[&runtime],
+            ),
+            artifact("path+file:///w/jackdaw#0.1.0", "bin", &[&binary]),
+            artifact(&format!("{registry}#syn@2.0.0"), "lib", &[&host_lib]),
+            artifact("path+file:///w/pm#0.1.0", "proc-macro", &[&proc_macro]),
+        ]
+        .join("\n");
+        let closure: BTreeSet<(String, String)> = [("glam", "0.33.0"), ("glam", "0.34.0")]
+            .into_iter()
+            .map(|(name, version)| (name.to_string(), version.to_string()))
+            .collect();
+
+        let manifest = SdkManifest::from_closure_messages(&sdk, &closure, &messages).unwrap();
+
+        let staged: BTreeSet<String> = std::fs::read_dir(&sdk.deps)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let expected: BTreeSet<String> = [
+            "libglam-aaa.rlib".to_string(),
+            "libglam-aaa.rmeta".to_string(),
+            "libglam-bbb.rlib".to_string(),
+            "libeditor_only-ccc.rlib".to_string(),
+            dylib("bevy_dylib"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(staged, expected);
+        assert!(sdk.host_deps.join(dylib("pm-eee")).is_file());
+
+        let deps = std::path::absolute(&sdk.deps).unwrap();
+        assert_eq!(
+            manifest.artifact("glam", "0.33.0").map(PathBuf::from),
+            Some(deps.join("libglam-aaa.rlib"))
+        );
+        assert_eq!(
+            manifest.artifact("glam", "0.34.0").map(PathBuf::from),
+            Some(deps.join("libglam-bbb.rlib"))
+        );
+        assert!(manifest.missing_artifacts(10).is_empty());
+        let host_deps = std::path::absolute(&sdk.host_deps).unwrap();
+        assert_eq!(
+            read_host_deps(&sdk.manifest),
+            [host_deps
+                .join(dylib("pm-eee"))
+                .to_string_lossy()
+                .into_owned()]
+        );
     }
 }

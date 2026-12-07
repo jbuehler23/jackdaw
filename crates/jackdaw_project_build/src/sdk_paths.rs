@@ -13,15 +13,24 @@
 //!    wrapper binary next to the editor in `<dir>`. This is what a
 //!    downloaded bundle unpacks to, named by `JACKDAW_SDK_DIR` or
 //!    found next to the running executable.
-//! 2. A cargo workspace's `target/`: the SDK build lives in
+//! 2. A cargo workspace's `target/`: the SDK dylib sits in
 //!    `<root>/target/<triple>/<profile>/` (built with an explicit
-//!    `--target`; host-side proc-macro dylibs stay in
-//!    `target/<profile>/deps/`). Both a source checkout and the SDK
-//!    prepared on first use under `~/.jackdaw/` have this shape; in a
-//!    checkout the manifest is generated on demand by
-//!    `project_build::plan`.
+//!    `--target`) and the wrapper in `target/<profile>/`. Cargo builds
+//!    each crate into a directory of its own, so the manifest generation
+//!    in `project_build::plan` stages the build's libraries into
+//!    `target/<triple>/<profile>/sdk-deps/` and its proc-macro dylibs into
+//!    `target/<profile>/sdk-host-deps/`. Both a source checkout and the
+//!    SDK prepared on first use under `~/.jackdaw/` have this shape; in a
+//!    checkout the manifest is generated on demand.
 
 use std::path::PathBuf;
+
+/// The directory in a workspace's `target/<triple>/<profile>/` that holds
+/// the SDK build's target-side libraries.
+const STAGED_DEPS: &str = "sdk-deps";
+/// The directory in a workspace's `target/<profile>/` that holds the SDK
+/// build's proc-macro dylibs.
+const STAGED_HOST_DEPS: &str = "sdk-host-deps";
 
 /// Where the SDK a build is using came from.
 ///
@@ -66,11 +75,11 @@ pub struct SdkPaths {
     pub origin: SdkOrigin,
     /// Absolute path to `libjackdaw_sdk.{so,dylib,dll}`.
     pub dylib: PathBuf,
-    /// The sibling `deps/` directory holding the SDK's target-side
-    /// rlib/rmeta artifacts (`-L dependency=`, redirect plan targets).
+    /// The flat directory holding the SDK's target-side rlib, rmeta and
+    /// shared library artifacts (`-L dependency=`, redirect plan targets).
     pub deps: PathBuf,
-    /// The host-side deps directory holding proc-macro dylibs that SDK
-    /// rlibs reference as `MacrosOnly` dependencies.
+    /// The flat directory holding proc-macro dylibs that SDK rlibs
+    /// reference as `MacrosOnly` dependencies.
     pub host_deps: PathBuf,
     /// Absolute path to `jackdaw-rustc-wrapper(.exe)`.
     pub wrapper: PathBuf,
@@ -187,8 +196,8 @@ impl SdkPaths {
         Self {
             origin: SdkOrigin::DevCheckout,
             dylib: triple_dir.join(dylib_name()),
-            deps: triple_dir.join("deps"),
-            host_deps: host_dir.join("deps"),
+            deps: triple_dir.join(STAGED_DEPS),
+            host_deps: host_dir.join(STAGED_HOST_DEPS),
             wrapper: host_dir.join(wrapper_name()),
             manifest: triple_dir.join("jackdaw_sdk_manifest.txt"),
             triple,
@@ -202,7 +211,7 @@ impl SdkPaths {
     /// plain build) or `<workspace>/target/<triple>/<profile>/` (a
     /// `--target` build); both resolve to the same layout, with SDK
     /// artifacts in the triple dir and host-side tools and proc-macro
-    /// deps beside the executable.
+    /// dylibs in the profile dir beside the executable.
     ///
     /// The profile is read from the path rather than assumed. A release
     /// editor resolving a debug SDK is not a near miss: cargo bakes the
@@ -323,6 +332,12 @@ impl SdkPaths {
 
     pub fn dylib_exists(&self) -> bool {
         self.dylib.is_file()
+    }
+
+    /// Whether both library directories exist. A workspace SDK has them
+    /// once its manifest has been generated; a bundle ships them.
+    pub fn deps_present(&self) -> bool {
+        self.deps.is_dir() && self.host_deps.is_dir()
     }
 
     pub fn wrapper_exists(&self) -> bool {
@@ -509,8 +524,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache);
         let build = cache.join("build");
         let triple_dir = build.join("target").join(host_triple()).join("release");
-        std::fs::create_dir_all(triple_dir.join("deps")).unwrap();
-        std::fs::create_dir_all(build.join("target").join("release").join("deps")).unwrap();
+        std::fs::create_dir_all(triple_dir.join(STAGED_DEPS)).unwrap();
+        std::fs::create_dir_all(build.join("target").join("release").join(STAGED_HOST_DEPS))
+            .unwrap();
         std::fs::write(build.join("Cargo.toml"), b"[workspace]\n").unwrap();
         std::fs::write(triple_dir.join(dylib_name()), b"sdk").unwrap();
         std::fs::write(
@@ -525,6 +541,25 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&bundle);
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A workspace SDK reads its libraries from the directories the
+    /// manifest generation stages, one per side, and has none until then.
+    #[test]
+    fn a_workspace_sdk_reads_libraries_from_its_staged_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = SdkPaths::for_workspace_profile(root.path(), "release");
+        let target = root.path().join("target");
+        assert_eq!(
+            sdk.deps,
+            target.join(host_triple()).join("release").join(STAGED_DEPS)
+        );
+        assert_eq!(sdk.host_deps, target.join("release").join(STAGED_HOST_DEPS));
+        assert!(!sdk.deps_present());
+
+        std::fs::create_dir_all(&sdk.deps).unwrap();
+        std::fs::create_dir_all(&sdk.host_deps).unwrap();
+        assert!(sdk.deps_present());
     }
 
     /// Each origin reads as an install path a user would recognise, so

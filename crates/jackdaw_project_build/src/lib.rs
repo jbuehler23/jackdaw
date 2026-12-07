@@ -36,6 +36,7 @@ mod binary;
 mod build;
 #[cfg(test)]
 mod registry_recipe;
+mod sdk_stage;
 
 pub use binary::{
     BuildLoad, ProjectBinaryBuild, background_jobs, build_project_binary,

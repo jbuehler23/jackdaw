@@ -460,17 +460,14 @@ fn package(workspace: &Path, out: &Path, artifacts: Option<&Path>) -> Result<Str
         )?;
     }
 
-    // Every OTHER rlib generation in the deps dir too, beyond the
-    // manifest's one-per-crate picks. A target dir that held two
-    // resolutions leaves the picks internally inconsistent: some staged
-    // rlib pins a transitive at the generation the manifest did NOT
-    // pick, and the extension build dies on a bare "can't find crate" for
-    // a crate whose file was read and was healthy. Proven on macOS by
-    // A/B: the same extern fails against the picked set and passes when
-    // every generation travels. rustc resolves transitives by exact
-    // hash, so the extra files can never shadow anything; they only
-    // close holes. The manifest still names the picks, which is what
-    // the redirect plan points direct edges at.
+    // Every OTHER rlib the SDK build staged too, beyond the manifest's
+    // one-per-crate picks. Some staged rlib can pin a transitive at a
+    // generation the manifest did NOT pick, and the extension build then
+    // dies on a bare "can't find crate" for a crate whose file was read
+    // and was healthy. rustc resolves transitives by exact hash, so the
+    // extra files can never shadow anything; they only close holes. The
+    // manifest still names the picks, which is what the redirect plan
+    // points direct edges at.
     let mut extra_rlibs = 0usize;
     if let Ok(entries) = std::fs::read_dir(&sdk.deps) {
         for entry in entries.flatten() {
@@ -525,21 +522,11 @@ fn package(workspace: &Path, out: &Path, artifacts: Option<&Path>) -> Result<Str
     // time.)
     let cdylibs = copy_dylibs(&sdk.deps, &deps_out)?;
 
-    // Proc-macro dylibs the SDK rlibs reference at extension-compile time.
-    // From the recorded list when the manifest generation captured one:
-    // the host deps dir accumulates generations from other package
-    // selections (the wrapper build, earlier runs restored from cache),
-    // and staging the directory wholesale shipped proc macros the rlibs
-    // were not built against. Every candidate then failed `metadata
-    // mismatch` at extension-compile time, reported as `can't find crate`
-    // for whichever SDK crate held the chain.
-    // The union of the recorded list and the directory: the exact list
-    // pins the generation the rlibs were built against, but it is only
-    // as complete as the enumeration that wrote it (a cached manifest
-    // skips regeneration, and macOS shipped a list missing
-    // jackdaw_api_macros while Windows had it). The sweep restores
-    // completeness; rustc picks among candidates by hash, so a stale
-    // extra is rejected harmlessly while a missing exact file is a
+    // Proc-macro dylibs the SDK rlibs reference at extension-compile time:
+    // the recorded list, which pins the generation the rlibs were built
+    // against, together with the host deps directory the same manifest
+    // generation staged. rustc picks among candidates by hash, so a
+    // stale extra is rejected harmlessly while a missing exact file is a
     // build-stopping hole.
     let recorded_macros = jackdaw_project_build::plan::read_host_deps(&sdk.manifest);
     let mut staged_names = std::collections::BTreeSet::new();
@@ -591,7 +578,7 @@ fn ensure_manifest(workspace: &Path, sdk: &SdkPaths) -> Result<(), String> {
         (Ok(manifest), Ok(dylib)) => manifest < dylib,
         _ => false,
     };
-    if sdk.manifest.is_file() && !stale {
+    if sdk.manifest.is_file() && !stale && sdk.deps_present() {
         return Ok(());
     }
     // `--bins`, matching the build that produced the binaries being

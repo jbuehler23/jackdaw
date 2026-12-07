@@ -739,6 +739,9 @@ jobs:
     name: Bevy linter
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # No bevy_lint revision builds on a nightly that has the library
+    # features Bevy main uses, so a failure here does not fail the run.
+    continue-on-error: true
     # bevy_lint builds against rustc internals, so it runs on the nightly
     # its pinned revision requires rather than the workspace toolchain.
     env:
