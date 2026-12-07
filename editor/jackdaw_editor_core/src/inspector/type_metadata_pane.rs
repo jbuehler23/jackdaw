@@ -20,22 +20,25 @@ use crate::type_metadata::{TypeChrome, TypeMetadata, set_category, set_descripti
 
 use super::component_display::ComponentDisplayCard;
 
+/// The header button that shows a card's type settings.
 #[derive(Component)]
-struct TypeMetadataToggle;
+pub struct TypeMetadataToggle;
 
+/// The type settings shown between a card's header and body.
 #[derive(Component)]
-struct TypeMetadataPane;
+pub struct TypeMetadataPane;
 
-#[derive(Clone, Copy)]
-enum TypeMetadataKind {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeMetadataKind {
     Category,
     Description,
 }
 
+/// A type settings text field and what it writes.
 #[derive(Component)]
-struct TypeMetadataInput {
-    type_path: String,
-    kind: TypeMetadataKind,
+pub struct TypeMetadataInput {
+    pub type_path: String,
+    pub kind: TypeMetadataKind,
 }
 
 #[derive(Component)]
@@ -81,15 +84,14 @@ pub fn spawn_type_metadata_ui(
                 padding: UiRect::all(px(tokens::SPACING_MD)),
                 row_gap: px(tokens::SPACING_SM),
                 border: UiRect::all(px(1.0)),
-                border_radius: BorderRadius::all(px(tokens::COMPONENT_CARD_RADIUS)),
+                border_radius: BorderRadius::bottom(px(tokens::COMPONENT_CARD_RADIUS)),
                 margin: UiRect::bottom(px(tokens::SPACING_SM)),
             }
             BackgroundColor(tokens::COMPONENT_CARD_BG)
             BorderColor::all(tokens::COMPONENT_CARD_BORDER)
         })
-        .insert(TypeMetadataPane)
+        .insert((TypeMetadataPane, ChildOf(card.type_settings)))
         .id();
-    commands.entity(card.body).insert_children(0, &[pane]);
 
     spawn_preview_row(
         commands,

@@ -6,10 +6,13 @@ use crate::util;
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui_widgets::Activate;
+use jackdaw::inspector::ComponentDisplay;
 use jackdaw::inspector::bindings_card::{
     AddBindingMenu, BindControl, BindKind, BindingControl, BindingRowLabel, BindingsCardBody,
     PathSlot,
 };
+use jackdaw::inspector::type_metadata_pane::{TypeMetadataPane, TypeMetadataToggle};
 use jackdaw::project_types::ProjectTypes;
 use jackdaw::selection::Selection;
 use jackdaw_bind::{BindPath, Binding, Bindings};
@@ -622,6 +625,51 @@ fn adding_a_binding_grows_the_document_in_one_undoable_entry() {
         authored_bindings(&app, entity).len(),
         1,
         "and off the document too",
+    );
+}
+
+#[test]
+fn the_type_settings_still_open_after_the_card_refills_its_body() {
+    let (mut app, _) = app_with_bindings(Bindings(vec![field_binding(
+        "demo_game::Health.current",
+        "bevy_ui::ui_node::Node.width",
+    )]));
+    let menu = app
+        .world_mut()
+        .query_filtered::<Entity, With<AddBindingMenu>>()
+        .iter(app.world())
+        .next()
+        .expect("the card footer offers Add Binding");
+    pick(&mut app, menu, 0, "Field", None);
+    assert_eq!(row_labels(&mut app).len(), 2, "the body was refilled");
+
+    let mut card = card_body(&mut app);
+    while app.world().get::<ComponentDisplay>(card).is_none() {
+        card = app
+            .world()
+            .get::<ChildOf>(card)
+            .map(ChildOf::parent)
+            .expect("the bindings body sits in a card");
+    }
+    let under_card = descendants(app.world_mut(), card);
+    let toggle = under_card
+        .iter()
+        .copied()
+        .find(|&entity| app.world().get::<TypeMetadataToggle>(entity).is_some())
+        .expect("the card header has a type settings button");
+    let pane = under_card
+        .iter()
+        .copied()
+        .find(|&entity| app.world().get::<TypeMetadataPane>(entity).is_some())
+        .expect("the refill leaves the type settings in place");
+
+    app.world_mut().trigger(Activate { entity: toggle });
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().get::<Node>(pane).map(|node| node.display),
+        Some(Display::Flex),
+        "the button shows the type settings",
     );
 }
 

@@ -83,6 +83,10 @@ pub struct PanelCardHeader;
 #[derive(Component)]
 pub struct PanelCardBody;
 
+/// Marks the slot between a card's header and body, hidden with the body.
+#[derive(Component)]
+pub struct PanelCardDetails;
+
 /// Triggered on a card's section after the user opens or closes it.
 #[derive(EntityEvent)]
 pub struct PanelCardToggled {
@@ -134,6 +138,9 @@ pub struct PanelCard {
     pub title: Entity,
     /// Where the caller stacks its rows.
     pub body: Entity,
+    /// A full-width slot between header and body, outside the body's
+    /// padding. Present on a card built `with_details()`.
+    pub details: Option<Entity>,
     /// Absent on a card built with `collapsible(false)`.
     pub disclosure: Option<Entity>,
 }
@@ -153,6 +160,8 @@ pub struct PanelCardProps {
     pub key: Option<Cow<'static, str>>,
     /// Whether the header carries a disclosure toggle.
     pub collapsible: bool,
+    /// Whether the card has a details slot between header and body.
+    pub details: bool,
 }
 
 impl PanelCardProps {
@@ -163,6 +172,7 @@ impl PanelCardProps {
             default_collapsed: false,
             key: None,
             collapsible: true,
+            details: false,
         }
     }
 
@@ -180,6 +190,11 @@ impl PanelCardProps {
 
     pub fn collapsible(mut self, collapsible: bool) -> Self {
         self.collapsible = collapsible;
+        self
+    }
+
+    pub fn with_details(mut self) -> Self {
+        self.details = true;
         self
     }
 
@@ -310,6 +325,22 @@ pub fn spawn_detached_panel_card(
             });
     }
 
+    let details = props.details.then(|| {
+        commands
+            .spawn((
+                PanelCardDetails,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    width: Val::Percent(100.0),
+                    flex_shrink: 0.0,
+                    display: body_display,
+                    ..Default::default()
+                },
+                ChildOf(section),
+            ))
+            .id()
+    });
+
     let body = commands
         .spawn_scene((
             pane_body(),
@@ -329,6 +360,7 @@ pub fn spawn_detached_panel_card(
         title_row,
         title,
         body,
+        details,
         disclosure,
     }
 }
@@ -340,7 +372,7 @@ pub fn on_disclosure_change(
     change: On<ValueChange<bool>>,
     toggles: Query<&DisclosureSection>,
     sections: Query<(&Children, Option<&PanelCardKey>)>,
-    mut bodies: Query<&mut Node, With<PanelCardBody>>,
+    mut bodies: Query<&mut Node, Or<(With<PanelCardBody>, With<PanelCardDetails>)>>,
     collapse: Option<ResMut<PanelCardCollapseState>>,
     mut commands: Commands,
 ) {
@@ -591,6 +623,62 @@ mod tests {
         assert_eq!(body.display, Display::None, "the card starts collapsed");
         assert_ne!(body.padding, UiRect::ZERO, "the pane body's padding");
         assert_ne!(body.row_gap, Val::ZERO, "the pane body's row gap");
+    }
+
+    #[test]
+    fn the_details_slot_sits_between_header_and_body_and_folds_with_the_card() {
+        let mut app = card_app();
+        let system_id = app.world_mut().register_system(|mut commands: Commands| {
+            let parent = commands.spawn(Node::default()).id();
+            spawn_panel_card(
+                &mut commands,
+                parent,
+                PanelCardProps::new("Test").with_details(),
+                &Handle::default(),
+                &PanelCardCollapseState::default(),
+            )
+        });
+        let card = app.world_mut().run_system(system_id).unwrap();
+        app.world_mut().flush();
+        let details = card
+            .details
+            .expect("a card built with details has the slot");
+        let display = |app: &App, entity: Entity| app.world().get::<Node>(entity).unwrap().display;
+
+        let children: Vec<Entity> = app
+            .world()
+            .get::<Children>(card.section)
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(children, vec![card.header, details, card.body]);
+        assert_eq!(display(&app, details), Display::Flex);
+
+        let disclosure = card.disclosure.expect("the card folds");
+        app.world_mut().trigger(ValueChange {
+            source: disclosure,
+            value: false,
+            is_final: true,
+        });
+        app.world_mut().flush();
+        assert_eq!(
+            display(&app, details),
+            Display::None,
+            "folding hides the slot"
+        );
+        assert_eq!(display(&app, card.body), Display::None);
+
+        app.world_mut().trigger(ValueChange {
+            source: disclosure,
+            value: true,
+            is_final: true,
+        });
+        app.world_mut().flush();
+        assert_eq!(
+            display(&app, details),
+            Display::Flex,
+            "opening shows it again"
+        );
     }
 
     #[test]

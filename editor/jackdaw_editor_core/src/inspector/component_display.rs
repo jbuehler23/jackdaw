@@ -1503,13 +1503,15 @@ pub struct ComponentDisplaySpec<'a> {
 }
 
 /// Entities spawned by [`spawn_component_display`]. `section` is the card
-/// root; `body` is where field widgets go.
+/// root; `body` is where field widgets go; `type_settings` sits between
+/// header and body so type-settings chrome can span the card width.
 pub struct ComponentDisplayCard {
     pub section: Entity,
     pub body: Entity,
     pub header: Entity,
     /// The row holding the disclosure, icon and name, for chips beside the name.
     pub title_row: Entity,
+    pub type_settings: Entity,
 }
 
 pub fn spawn_component_display(
@@ -1535,7 +1537,8 @@ pub fn spawn_component_display(
         commands,
         PanelCardProps::new(name)
             .with_icon(Icon::Move3d)
-            .default_collapsed(collapse_state.collapsed(name)),
+            .default_collapsed(collapse_state.collapsed(name))
+            .with_details(),
         icon_font,
         &PanelCardCollapseState::default(),
     );
@@ -1720,6 +1723,7 @@ pub fn spawn_component_display(
         body: card.body,
         header,
         title_row: card.title_row,
+        type_settings: card.details.unwrap_or(card.body),
     }
 }
 
