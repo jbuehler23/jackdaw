@@ -27,6 +27,7 @@ pub mod reflect_fields;
 pub mod runtime_card;
 pub(crate) mod schema_fields;
 pub mod sprite_card;
+mod transform_card;
 pub mod type_metadata_pane;
 pub mod unavailable;
 pub mod val_field;
@@ -138,6 +139,17 @@ impl Plugin for InspectorPlugin {
         app.init_resource::<bindings_card::BindingsCardEcho>();
         app.init_resource::<PendingInspectorRebuild>();
         app.init_resource::<ComponentCardRegistry>();
+
+        app.world_mut()
+            .resource_mut::<ComponentCardRegistry>()
+            .register::<Transform>(transform_card::fill_transform_card_body);
+
+        app.add_observer(transform_card::on_euler_change);
+        app.add_systems(
+            Update,
+            transform_card::sync_euler_inputs.run_if(in_state(crate::AppState::Editor)),
+        );
+
         app.configure_sets(
             Update,
             InspectorFieldDecorationSystems
