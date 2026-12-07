@@ -4,11 +4,8 @@
 //! answerable only by reading the clip entities a scene had accumulated. The
 //! Timeline tab is the keyframe editor, unchanged.
 
-use bevy::feathers::controls::{FeathersTab, FeathersTabList};
-use bevy::feathers::display::caption;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use bevy::ui_widgets::{SelectedTab, TabList};
 use jackdaw_animation_runtime::{AnimationSet, AnimationStateDef};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
@@ -26,6 +23,9 @@ use crate::preview::{
     AnimationPreview, AnimationPreviewOp, AnimationPreviewPauseOp, AnimationPreviewStopOp,
 };
 use jackdaw_editor_core::animation_mode::AnimationLibrary;
+use jackdaw_editor_core::operator_tabs::{
+    OperatorTab, select_shown_operator_tab, spawn_operator_tabs,
+};
 use jackdaw_editor_core::selection::Selection;
 
 /// Width of the file column, wide enough for a nested asset path.
@@ -57,10 +57,6 @@ pub struct AnimationPanelState {
 /// Marker for the panel's tab-strip container.
 #[derive(Component)]
 struct AnimationPanelTabStrip;
-
-/// The panel tab a tab in the strip shows.
-#[derive(Component)]
-struct AnimationPanelTabChoice(AnimationPanelTab);
 
 /// Marker for the panel's tab-content container.
 #[derive(Component)]
@@ -321,59 +317,36 @@ pub fn animation_panel_content() -> impl Bundle {
     )
 }
 
-/// Fill an empty tab strip, and select the tab that [`AnimationPanelTab`] names.
-fn update_animation_panel_tabs(
-    mut commands: Commands,
-    tab: Res<AnimationPanelTab>,
-    strips: Query<(Entity, Option<&Children>), With<AnimationPanelTabStrip>>,
-    lists: Query<(&Children, &SelectedTab), With<TabList>>,
-    choices: Query<&AnimationPanelTabChoice>,
-) {
-    for (strip, children) in &strips {
-        let list = children.and_then(|kids| kids.iter().find(|kid| lists.contains(*kid)));
-        let Some(list) = list else {
-            spawn_animation_panel_tabs(&mut commands, strip, *tab);
-            continue;
-        };
-        if !tab.is_changed() {
-            continue;
-        }
-        let Ok((tabs, selected)) = lists.get(list) else {
-            continue;
-        };
-        let showing = tabs
-            .iter()
-            .find(|entity| choices.get(*entity).is_ok_and(|choice| choice.0 == *tab));
-        if selected.0 != showing {
-            commands.entity(list).insert(SelectedTab(showing));
-        }
-    }
-}
-
-/// Spawn the panel's tab list under `strip`. Choosing a tab runs
-/// [`AnimationPanelTabOp`] with that tab's name.
-fn spawn_animation_panel_tabs(commands: &mut Commands, strip: Entity, showing: AnimationPanelTab) {
-    let list = commands
-        .spawn_scene(bsn! { @FeathersTabList })
-        .insert((AnimationPanelPart, ChildOf(strip)))
-        .id();
-    for (label, choice, param) in [
-        ("Library", AnimationPanelTab::Library, "library"),
-        ("Timeline", AnimationPanelTab::Timeline, "timeline"),
-        ("Graph", AnimationPanelTab::Graph, "graph"),
-    ] {
-        let tab = commands
-            .spawn_scene(bsn! { @FeathersTab { @caption: bsn! { @caption(label) } } })
-            .insert((
-                AnimationPanelTabChoice(choice),
-                ButtonOperatorCall::new(AnimationPanelTabOp::ID).with_param("tab", param),
-                ChildOf(list),
-            ))
-            .id();
-        if choice == showing {
-            commands.entity(list).insert(SelectedTab(Some(tab)));
-        }
-    }
+/// Fill a new tab strip with the panel's tab list.
+fn fill_animation_panel_tab_strip(add: On<Add<AnimationPanelTabStrip>>, mut commands: Commands) {
+    let strip = add.entity;
+    commands.queue(move |world: &mut World| {
+        let shown = *world.resource::<AnimationPanelTab>();
+        spawn_operator_tabs(
+            world,
+            strip,
+            AnimationPanelTabOp::ID,
+            "tab",
+            &[
+                OperatorTab {
+                    label: "Library",
+                    choice: AnimationPanelTab::Library,
+                    param: "library",
+                },
+                OperatorTab {
+                    label: "Timeline",
+                    choice: AnimationPanelTab::Timeline,
+                    param: "timeline",
+                },
+                OperatorTab {
+                    label: "Graph",
+                    choice: AnimationPanelTab::Graph,
+                    param: "graph",
+                },
+            ],
+            shown,
+        );
+    });
 }
 
 /// Build the body of whichever tab is showing.
@@ -976,12 +949,14 @@ fn update_library_filter(
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<AnimationPanelTab>()
         .init_resource::<AnimationPanelState>()
+        .add_observer(fill_animation_panel_tab_strip)
         .add_systems(
             Update,
             (
                 update_library_filter,
                 update_graph_name_field,
-                update_animation_panel_tabs,
+                select_shown_operator_tab::<AnimationPanelTab>
+                    .run_if(resource_changed::<AnimationPanelTab>),
                 update_animation_panel_body,
                 demand_project_walk,
                 update_library_files,

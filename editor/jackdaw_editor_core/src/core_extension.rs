@@ -1,9 +1,13 @@
 use std::borrow::Cow;
 
 use bevy::feathers::controls::FeathersButton;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::FocusedInput;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
-use bevy::ui_widgets::{Activate, TabList, ValueChange};
+use bevy::ui_widgets::{Activate, SelectedTab, Tab, TabList, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::lifecycle::ExtensionAppExt as _;
 use jackdaw_api_internal::lifecycle::OperatorAction;
@@ -26,6 +30,8 @@ pub(super) fn plugin(app: &mut App) {
     app.register_extension::<JackdawCoreExtension>()
         .add_observer(dispatch_activate_operator)
         .add_observer(dispatch_tab_operator)
+        .add_observer(dispatch_selected_tab_click)
+        .add_observer(dispatch_selected_tab_key)
         .add_observer(update_operator_button_availability)
         .add_observer(seed_operator_button_on_add)
         .add_systems(Update, refresh_buttons_on_selection_change);
@@ -38,7 +44,9 @@ pub(super) fn plugin(app: &mut App) {
 ///
 /// [`dispatch_activate_operator`] calls it for buttons, which raise
 /// `Activate`, and [`dispatch_tab_operator`] for tabs, which raise a
-/// `ValueChange` on their list.
+/// `ValueChange` on their list. A tab chosen while already selected raises
+/// nothing, so [`dispatch_selected_tab_click`] and
+/// [`dispatch_selected_tab_key`] cover it.
 fn queue_operator_dispatch(commands: &mut Commands, call: &ButtonOperatorCall) {
     let id = call.id.clone().into_owned();
     let params: Vec<(String, PropertyValue)> = call
@@ -95,6 +103,56 @@ fn dispatch_tab_operator(
         return;
     }
     if let Some(call) = change.value.and_then(|tab| tab_op.get(tab).ok()) {
+        queue_operator_dispatch(&mut commands, call);
+    }
+}
+
+/// The operator call of `tab` when it is the enabled, already selected tab of
+/// an enabled [`TabList`]. Choosing that tab again raises no `ValueChange`.
+fn selected_tab_call<'a>(
+    tab: Entity,
+    tabs: &'a Query<(&ButtonOperatorCall, &ChildOf, Has<InteractionDisabled>), With<Tab>>,
+    lists: &Query<(&SelectedTab, Has<InteractionDisabled>), With<TabList>>,
+) -> Option<&'a ButtonOperatorCall> {
+    let (call, child_of, tab_disabled) = tabs.get(tab).ok()?;
+    let (selected, list_disabled) = lists.get(child_of.parent()).ok()?;
+    (!tab_disabled && !list_disabled && selected.0 == Some(tab)).then_some(call)
+}
+
+/// Dispatches when the selected tab is clicked again, so its operator can
+/// still act, for example reopening a window the tab shows.
+fn dispatch_selected_tab_click(
+    click: On<PointerClick>,
+    tabs: Query<(&ButtonOperatorCall, &ChildOf, Has<InteractionDisabled>), With<Tab>>,
+    lists: Query<(&SelectedTab, Has<InteractionDisabled>), With<TabList>>,
+    mut commands: Commands,
+) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
+    if let Some(call) = selected_tab_call(click.entity, &tabs, &lists) {
+        queue_operator_dispatch(&mut commands, call);
+    }
+}
+
+/// Dispatches when Enter or Space is pressed on the focused, selected tab.
+fn dispatch_selected_tab_key(
+    input: On<FocusedInput<KeyboardInput>>,
+    tabs: Query<(&ButtonOperatorCall, &ChildOf, Has<InteractionDisabled>), With<Tab>>,
+    lists: Query<(&SelectedTab, Has<InteractionDisabled>), With<TabList>>,
+    mut commands: Commands,
+) {
+    let key = &input.input;
+    if key.state != ButtonState::Pressed || key.repeat {
+        return;
+    }
+    if !matches!(
+        key.key_code,
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+    ) {
+        return;
+    }
+    if let Some(call) = selected_tab_call(input.focused_entity, &tabs, &lists) {
         queue_operator_dispatch(&mut commands, call);
     }
 }

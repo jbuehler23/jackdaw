@@ -4,12 +4,11 @@
 //! Separate from the Components inspector so PCG and authoring parameters live
 //! with the feature they configure rather than the object they act on.
 
-use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider, FeathersTab, FeathersTabList};
-use bevy::feathers::display::caption;
+use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::{SelectedTab, SliderPrecision, SliderValue, TabList, ValueChange};
+use bevy::ui_widgets::{SliderPrecision, SliderValue, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{self, ButtonOperatorCall, ButtonProps, ButtonVariant},
@@ -55,6 +54,9 @@ use jackdaw_editor_core::material_ui::{
     ActionHeaderProps, HeaderAction, MaterialSection, fill_surface_rows, fill_texture_rows,
     spawn_action_header, spawn_preview, spawn_section,
 };
+use jackdaw_editor_core::operator_tabs::{
+    OperatorTab, select_shown_operator_tab, spawn_operator_tabs,
+};
 use jackdaw_editor_core::selection::Selection;
 use jackdaw_terrain::texture_set::{
     DEFAULT_PERCEPTUAL_ROUGHNESS, DEFAULT_REFLECTANCE, MAX_SLOT_ROUGHNESS,
@@ -66,7 +68,8 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                update_terrain_panel_tabs,
+                select_shown_operator_tab::<TerrainPanelTab>
+                    .run_if(resource_changed::<TerrainPanelTab>),
                 update_terrain_panel_content,
                 sync_shape_fields,
                 sync_gen_fields,
@@ -78,6 +81,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .run_if(in_state(jackdaw_editor_core::AppState::Editor)),
         )
+        .add_observer(fill_terrain_panel_tab_strip)
         .add_observer(on_shape_scrub_change)
         .add_observer(on_import_scrub_change)
         .add_observer(on_import_mask_commit)
@@ -155,10 +159,6 @@ enum TerrainPanelTab {
 /// Marker for the panel's tab-strip container.
 #[derive(Component)]
 struct TerrainPanelTabStrip;
-
-/// The panel section a tab in the strip shows.
-#[derive(Component)]
-struct TerrainPanelTabChoice(TerrainPanelTab);
 
 /// Marker for the panel's tab-content container.
 #[derive(Component)]
@@ -382,60 +382,41 @@ fn textures_signature(data_path: &str, refs: &TexturesTabRefs) -> TexturesSignat
     }
 }
 
-/// Fill an empty tab strip, and select the tab that [`TerrainPanelTab`] names.
-fn update_terrain_panel_tabs(
-    mut commands: Commands,
-    tab: Res<TerrainPanelTab>,
-    strips: Query<(Entity, Option<&Children>), With<TerrainPanelTabStrip>>,
-    lists: Query<(&Children, &SelectedTab), With<TabList>>,
-    choices: Query<&TerrainPanelTabChoice>,
-) {
-    for (strip, children) in &strips {
-        let list = children.and_then(|kids| kids.iter().find(|kid| lists.contains(*kid)));
-        let Some(list) = list else {
-            spawn_terrain_panel_tabs(&mut commands, strip, *tab);
-            continue;
-        };
-        if !tab.is_changed() {
-            continue;
-        }
-        let Ok((tabs, selected)) = lists.get(list) else {
-            continue;
-        };
-        let showing = tabs
-            .iter()
-            .find(|entity| choices.get(*entity).is_ok_and(|choice| choice.0 == *tab));
-        if selected.0 != showing {
-            commands.entity(list).insert(SelectedTab(showing));
-        }
-    }
-}
-
-/// Spawn the panel's tab list under `strip`. Choosing a tab runs
-/// [`TerrainPanelTabOp`] with that section's name.
-fn spawn_terrain_panel_tabs(commands: &mut Commands, strip: Entity, showing: TerrainPanelTab) {
-    let list = commands
-        .spawn_scene(bsn! { @FeathersTabList })
-        .insert(ChildOf(strip))
-        .id();
-    for (label, choice, param) in [
-        ("Textures", TerrainPanelTab::Textures, "textures"),
-        ("Scatter", TerrainPanelTab::Scatter, "scatter"),
-        ("Detail", TerrainPanelTab::Detail, "detail"),
-        ("Generation", TerrainPanelTab::Generation, "generation"),
-    ] {
-        let tab = commands
-            .spawn_scene(bsn! { @FeathersTab { @caption: bsn! { @caption(label) } } })
-            .insert((
-                TerrainPanelTabChoice(choice),
-                ButtonOperatorCall::new(TerrainPanelTabOp::ID).with_param("tab", param),
-                ChildOf(list),
-            ))
-            .id();
-        if choice == showing {
-            commands.entity(list).insert(SelectedTab(Some(tab)));
-        }
-    }
+/// Fill a new tab strip with the panel's tab list.
+fn fill_terrain_panel_tab_strip(add: On<Add<TerrainPanelTabStrip>>, mut commands: Commands) {
+    let strip = add.entity;
+    commands.queue(move |world: &mut World| {
+        let shown = *world.resource::<TerrainPanelTab>();
+        spawn_operator_tabs(
+            world,
+            strip,
+            TerrainPanelTabOp::ID,
+            "tab",
+            &[
+                OperatorTab {
+                    label: "Textures",
+                    choice: TerrainPanelTab::Textures,
+                    param: "textures",
+                },
+                OperatorTab {
+                    label: "Scatter",
+                    choice: TerrainPanelTab::Scatter,
+                    param: "scatter",
+                },
+                OperatorTab {
+                    label: "Detail",
+                    choice: TerrainPanelTab::Detail,
+                    param: "detail",
+                },
+                OperatorTab {
+                    label: "Generation",
+                    choice: TerrainPanelTab::Generation,
+                    param: "generation",
+                },
+            ],
+            shown,
+        );
+    });
 }
 
 fn update_terrain_panel_content(
@@ -444,6 +425,7 @@ fn update_terrain_panel_content(
     terrains: Query<(), With<jackdaw_scene_types::Terrain>>,
     terrain_data: Query<&jackdaw_scene_types::Terrain>,
     body_query: Query<(Entity, Option<&Children>), With<TerrainPanelBody>>,
+    new_bodies: Query<(), Added<TerrainPanelBody>>,
     mut local_state: Local<PanelState>,
     tab: Res<TerrainPanelTab>,
     gen_state: Res<TerrainGenerateState>,
@@ -489,7 +471,7 @@ fn update_terrain_panel_content(
             )
         }),
     };
-    if *local_state == state || body_query.is_empty() {
+    if (*local_state == state && new_bodies.is_empty()) || body_query.is_empty() {
         return;
     }
     *local_state = state;
