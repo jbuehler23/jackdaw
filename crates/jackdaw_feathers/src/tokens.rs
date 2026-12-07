@@ -6,7 +6,7 @@ use bevy::text::FontSize;
 // Corner radii
 // ---------------------------------------------------------------------------
 
-pub const CORNER_RADIUS: Val = Val::Px(2.0);
+pub const CORNER_RADIUS: Val = Val::Px(4.0);
 pub const CORNER_RADIUS_LG: Val = Val::Px(4.0);
 
 // ---------------------------------------------------------------------------
@@ -105,7 +105,7 @@ pub const HEADER_CONTROL_BORDER: Color = Color::srgb(0.255, 0.255, 0.259);
 /// Label color inside the Scene View dropdown (Figma #DADADA)
 pub const HEADER_CONTROL_LABEL: Color = Color::srgb(0.855, 0.855, 0.855);
 /// Height shared by header pills: scene tabs, workspace dropdown, play/pause.
-pub const HEADER_CONTROL_HEIGHT: f32 = 22.0;
+pub const HEADER_CONTROL_HEIGHT: f32 = 24.0;
 
 // ---------------------------------------------------------------------------
 // Viewport-specific backgrounds
@@ -320,11 +320,11 @@ pub const FILE_ICON_COLOR: Color = Color::Srgba(tailwind::ZINC_400);
 // Typography
 // ---------------------------------------------------------------------------
 
-pub const TEXT_SIZE_XS_PX: f32 = 9.0;
-pub const TEXT_SIZE_SM_PX: f32 = 11.0;
+pub const TEXT_SIZE_XS_PX: f32 = 11.0;
+pub const TEXT_SIZE_SM_PX: f32 = 12.0;
 pub const TEXT_SIZE_PX: f32 = 13.0;
-pub const TEXT_SIZE_LG_PX: f32 = 15.0;
-pub const TEXT_SIZE_XL_PX: f32 = 18.0;
+pub const TEXT_SIZE_LG_PX: f32 = 14.0;
+pub const TEXT_SIZE_XL_PX: f32 = 16.0;
 
 pub const TEXT_SIZE_XS: FontSize = FontSize::Px(TEXT_SIZE_XS_PX);
 pub const TEXT_SIZE_SM: FontSize = FontSize::Px(TEXT_SIZE_SM_PX);
@@ -350,8 +350,8 @@ pub const PREVIEW_IMAGE_SIZE: f32 = 128.0;
 
 /// Small icon size, standard Lucide icons (15px frame)
 pub const ICON_SM_PX: f32 = 15.0;
-/// Medium icon size, sidebar icons (17px)
-pub const ICON_MD_PX: f32 = 17.0;
+/// Medium icon size, sidebar icons (18px)
+pub const ICON_MD_PX: f32 = 18.0;
 /// Large icon size (24px)
 pub const ICON_LG_PX: f32 = 24.0;
 
@@ -373,7 +373,7 @@ pub const SPACING_LG: f32 = 12.0;
 // ---------------------------------------------------------------------------
 
 pub const ROW_HEIGHT: f32 = 24.0;
-pub const HEADER_HEIGHT: f32 = 28.0;
+pub const HEADER_HEIGHT: f32 = 30.0;
 
 /// Label column of a label-left/control-right field row. One width for
 /// every such row in the editor, so labels line up down a panel and
@@ -387,7 +387,7 @@ pub const FIELD_LABEL_MIN_WIDTH: f32 = 40.0;
 pub const FIELD_CONTROL_MIN_WIDTH: f32 = 56.0;
 /// Minimum height of one field row. Uniform so rows of different control
 /// types still read as one column.
-pub const FIELD_ROW_HEIGHT: f32 = 22.0;
+pub const FIELD_ROW_HEIGHT: f32 = 24.0;
 /// Room a slider keeps, over and above [`FIELD_CONTROL_MIN_WIDTH`]. A slider
 /// draws its digits centred inside its own track, so a narrower track lets them
 /// overhang both ends. Wide enough for a signed four-figure value plus padding.

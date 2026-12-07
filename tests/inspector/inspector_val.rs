@@ -568,16 +568,15 @@ fn a_ui_rect_edits_its_four_sides_independently() {
     assert_eq!(app.world().resource::<CommandHistory>().undo_stack.len(), 1,);
 }
 
-/// Entities in `root`'s subtree that are field rows. The shared row shape is the
-/// only thing here carrying the field row's minimum height.
+/// Entities in `root`'s subtree that are field rows.
 fn field_rows(app: &mut App, root: Entity) -> usize {
     let mut all = descendants(app.world_mut(), root);
     all.push(root);
     all.into_iter()
         .filter(|entity| {
             app.world()
-                .get::<Node>(*entity)
-                .is_some_and(|node| node.min_height == Val::Px(tokens::FIELD_ROW_HEIGHT))
+                .get::<jackdaw_feathers::field_row::FieldRowNode>(*entity)
+                .is_some()
         })
         .count()
 }
