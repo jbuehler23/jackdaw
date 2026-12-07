@@ -2876,10 +2876,9 @@ pub struct Viewport2dModeSegment {
     pub mode: Viewport2dMode,
 }
 
-/// The two-segment Edit|Interact control. Not [`jackdaw_feathers::tab_strip`],
-/// which spaces its tabs apart and dispatches a named operator: these segments
-/// write per-panel state on a specific [`Viewport2dPanelHost`] entity, which no
-/// operator parameter carries.
+/// The two-segment Edit|Interact control. The segments write per-panel state
+/// on a specific [`Viewport2dPanelHost`] entity, which no operator parameter
+/// carries.
 fn viewport_2d_mode_bar(host: Entity) -> impl Bundle {
     (
         segmented::segmented_bar(),

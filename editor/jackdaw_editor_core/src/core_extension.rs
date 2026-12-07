@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use bevy::feathers::controls::FeathersButton;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
-use bevy::ui_widgets::Activate;
+use bevy::ui_widgets::{Activate, TabList, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::lifecycle::ExtensionAppExt as _;
 use jackdaw_api_internal::lifecycle::OperatorAction;
@@ -25,6 +25,7 @@ pub const CORE_EXTENSION_ID: &str = "jackdaw.core";
 pub(super) fn plugin(app: &mut App) {
     app.register_extension::<JackdawCoreExtension>()
         .add_observer(dispatch_activate_operator)
+        .add_observer(dispatch_tab_operator)
         .add_observer(update_operator_button_availability)
         .add_observer(seed_operator_button_on_add)
         .add_systems(Update, refresh_buttons_on_selection_change);
@@ -35,9 +36,9 @@ pub(super) fn plugin(app: &mut App) {
 /// whatever tool currently owns the modal slot, then dispatches the
 /// referenced operator with the button's statically-declared parameters.
 ///
-/// [`dispatch_activate_operator`] is the one caller: every editor button
-/// is a `FeathersButton`, so `Activate` is the only click signal an
-/// operator button dispatches from.
+/// [`dispatch_activate_operator`] calls it for buttons, which raise
+/// `Activate`, and [`dispatch_tab_operator`] for tabs, which raise a
+/// `ValueChange` on their list.
 fn queue_operator_dispatch(commands: &mut Commands, call: &ButtonOperatorCall) {
     let id = call.id.clone().into_owned();
     let params: Vec<(String, PropertyValue)> = call
@@ -76,6 +77,24 @@ fn dispatch_activate_operator(
     mut commands: Commands,
 ) {
     if let Ok(call) = button_op.get(activate.entity) {
+        queue_operator_dispatch(&mut commands, call);
+    }
+}
+
+/// Dispatches when a [`TabList`] asks to select a tab carrying a
+/// [`ButtonOperatorCall`]. The list's `SelectedTab` is left to whatever state
+/// that operator changes, so a click and a scripted run of the operator land
+/// the same way.
+fn dispatch_tab_operator(
+    change: On<ValueChange<Option<Entity>>>,
+    tab_lists: Query<(), With<TabList>>,
+    tab_op: Query<&ButtonOperatorCall>,
+    mut commands: Commands,
+) {
+    if !tab_lists.contains(change.source) {
+        return;
+    }
+    if let Some(call) = change.value.and_then(|tab| tab_op.get(tab).ok()) {
         queue_operator_dispatch(&mut commands, call);
     }
 }

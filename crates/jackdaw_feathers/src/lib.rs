@@ -27,7 +27,6 @@ pub mod slider_row;
 pub mod split_panel;
 pub mod status_bar;
 pub mod swatch_row;
-pub mod tab_strip;
 pub mod text_edit;
 pub mod toast;
 pub mod tokens;
@@ -66,7 +65,6 @@ impl Plugin for EditorFeathersPlugin {
             panel_section::plugin,
             inspector_field::plugin,
             variant_edit::plugin,
-            scroll::plugin,
             list_view::plugin,
             toast::plugin,
             number_input::ScrubNumberInputPlugin,

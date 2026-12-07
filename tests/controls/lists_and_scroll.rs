@@ -1,13 +1,13 @@
 //! Lists and scrolling containers.
 //!
 //! A list is `ListBox`, a row is `FeathersListRow`, and a scrolling pair
-//! is `ScrollArea` beside `Scrollbar`: the wheel and the thumb are the
-//! widgets', not the editor's.
+//! is `ScrollArea` beside `FeathersScrollbar`: the wheel and the thumb are
+//! the widgets', not the editor's.
 
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
-use bevy::feathers::controls::FeathersListRow;
+use bevy::feathers::controls::{FeathersListRow, FeathersScrollbar};
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerScroll},
@@ -18,7 +18,7 @@ use bevy::ui_widgets::{ListBox, ListItem, ScrollArea, Scrollbar, ScrollbarThumb}
 use bevy::window::{PrimaryWindow, WindowRef};
 
 use jackdaw_feathers::list_view::{list_row, list_view};
-use jackdaw_feathers::scroll::{scroll_area, scrollbar};
+use jackdaw_feathers::scroll::scrollbar;
 
 fn window_target(app: &mut App) -> NormalizedRenderTarget {
     let window = app
@@ -97,7 +97,7 @@ fn a_list_row_keeps_the_layout_it_was_spawned_with() {
     );
 }
 
-/// The bar beside a scrolling container is the scrollbar widget, aimed
+/// The bar beside a scrolling container is the feathers scrollbar, aimed
 /// at that container, with the widget's own draggable thumb inside it.
 #[test]
 fn a_scrollbar_is_the_widget_aimed_at_its_container() {
@@ -110,12 +110,20 @@ fn a_scrollbar_is_the_widget_aimed_at_its_container() {
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            scroll_area(),
+            ScrollArea,
         ))
         .id();
-    let bar = app.world_mut().spawn(scrollbar(container)).id();
+    let bar = app
+        .world_mut()
+        .spawn_scene(scrollbar(container))
+        .expect("the scrollbar scene spawns")
+        .id();
     app.update();
 
+    assert!(
+        app.world().get::<FeathersScrollbar>(bar).is_some(),
+        "the bar is the feathers scrollbar",
+    );
     let widget = app
         .world()
         .get::<Scrollbar>(bar)
@@ -158,7 +166,7 @@ fn scrolling_a_scroll_area_moves_its_scroll_position() {
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            scroll_area(),
+            ScrollArea,
             children![Node {
                 width: px(100.0),
                 height: px(1000.0),
@@ -195,5 +203,70 @@ fn scrolling_a_scroll_area_moves_its_scroll_position() {
         position.y > 0.0,
         "the wheel moved the scroll area, got {}",
         position.y,
+    );
+}
+
+/// A bar is shown while its container has more to show than fits, and
+/// hidden while everything fits.
+#[test]
+fn a_scrollbar_shows_only_while_its_container_overflows() {
+    let mut app = util::editor_test_app();
+
+    let row = app
+        .world_mut()
+        .spawn(Node {
+            width: px(200.0),
+            height: px(100.0),
+            ..default()
+        })
+        .id();
+    let content = app
+        .world_mut()
+        .spawn(Node {
+            width: px(100.0),
+            height: px(50.0),
+            ..default()
+        })
+        .id();
+    let container = app
+        .world_mut()
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            ScrollArea,
+            ChildOf(row),
+        ))
+        .add_child(content)
+        .id();
+    let bar = app
+        .world_mut()
+        .spawn_scene(scrollbar(container))
+        .expect("the scrollbar scene spawns")
+        .insert(ChildOf(row))
+        .id();
+    app.update();
+    app.update();
+
+    assert_eq!(
+        app.world().get::<Visibility>(bar),
+        Some(&Visibility::Hidden),
+        "everything fits, so the bar is hidden",
+    );
+
+    app.world_mut()
+        .entity_mut(content)
+        .get_mut::<Node>()
+        .expect("the content has a node")
+        .height = px(1000.0);
+    app.update();
+    app.update();
+
+    assert_eq!(
+        app.world().get::<Visibility>(bar),
+        Some(&Visibility::Inherited),
+        "the content overflows, so the bar is shown",
     );
 }

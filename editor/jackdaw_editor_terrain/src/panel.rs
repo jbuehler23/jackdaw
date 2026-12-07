@@ -4,11 +4,12 @@
 //! Separate from the Components inspector so PCG and authoring parameters live
 //! with the feature they configure rather than the object they act on.
 
-use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider};
+use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider, FeathersTab, FeathersTabList};
+use bevy::feathers::display::caption;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::{SliderPrecision, SliderValue, ValueChange};
+use bevy::ui_widgets::{SelectedTab, SliderPrecision, SliderValue, TabList, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{self, ButtonOperatorCall, ButtonProps, ButtonVariant},
@@ -17,7 +18,6 @@ use jackdaw_feathers::{
     icons::{EditorFontItalic, Icon, IconFont},
     number_input::ScrubNumberInputValue,
     panel_card::PanelCardCollapseState,
-    tab_strip::{self, TabStripItem, TabStripOrientation},
     text_edit::{TextEditCommitEvent, TextEditProps, text_edit},
     tokens,
     tooltip::Tooltip,
@@ -66,6 +66,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
+                update_terrain_panel_tabs,
                 update_terrain_panel_content,
                 sync_shape_fields,
                 sync_gen_fields,
@@ -101,9 +102,8 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
 
 /// Switches the Terrain panel's active section.
 ///
-/// The tab strip (`jackdaw_feathers::tab_strip::spawn_tab_strip`) dispatches
-/// this operator on click, so a scripted run (`JACKDAW_RUN_OP`) and a click
-/// take the same path.
+/// Choosing a tab in the panel's tab list dispatches this operator, so a
+/// scripted run (`JACKDAW_RUN_OP`) and a click take the same path.
 #[operator(
     id = "terrain.panel.tab",
     label = "Terrain Panel Tab",
@@ -156,6 +156,10 @@ enum TerrainPanelTab {
 #[derive(Component)]
 struct TerrainPanelTabStrip;
 
+/// The panel section a tab in the strip shows.
+#[derive(Component)]
+struct TerrainPanelTabChoice(TerrainPanelTab);
+
 /// Marker for the panel's tab-content container.
 #[derive(Component)]
 struct TerrainPanelBody;
@@ -176,9 +180,7 @@ pub fn terrain_panel_content() -> impl Bundle {
             (
                 TerrainPanelTabStrip,
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(tokens::SPACING_XS),
-                    padding: UiRect::all(px(tokens::SPACING_SM)),
+                    flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -380,12 +382,67 @@ fn textures_signature(data_path: &str, refs: &TexturesTabRefs) -> TexturesSignat
     }
 }
 
+/// Fill an empty tab strip, and select the tab that [`TerrainPanelTab`] names.
+fn update_terrain_panel_tabs(
+    mut commands: Commands,
+    tab: Res<TerrainPanelTab>,
+    strips: Query<(Entity, Option<&Children>), With<TerrainPanelTabStrip>>,
+    lists: Query<(&Children, &SelectedTab), With<TabList>>,
+    choices: Query<&TerrainPanelTabChoice>,
+) {
+    for (strip, children) in &strips {
+        let list = children.and_then(|kids| kids.iter().find(|kid| lists.contains(*kid)));
+        let Some(list) = list else {
+            spawn_terrain_panel_tabs(&mut commands, strip, *tab);
+            continue;
+        };
+        if !tab.is_changed() {
+            continue;
+        }
+        let Ok((tabs, selected)) = lists.get(list) else {
+            continue;
+        };
+        let showing = tabs
+            .iter()
+            .find(|entity| choices.get(*entity).is_ok_and(|choice| choice.0 == *tab));
+        if selected.0 != showing {
+            commands.entity(list).insert(SelectedTab(showing));
+        }
+    }
+}
+
+/// Spawn the panel's tab list under `strip`. Choosing a tab runs
+/// [`TerrainPanelTabOp`] with that section's name.
+fn spawn_terrain_panel_tabs(commands: &mut Commands, strip: Entity, showing: TerrainPanelTab) {
+    let list = commands
+        .spawn_scene(bsn! { @FeathersTabList })
+        .insert(ChildOf(strip))
+        .id();
+    for (label, choice, param) in [
+        ("Textures", TerrainPanelTab::Textures, "textures"),
+        ("Scatter", TerrainPanelTab::Scatter, "scatter"),
+        ("Detail", TerrainPanelTab::Detail, "detail"),
+        ("Generation", TerrainPanelTab::Generation, "generation"),
+    ] {
+        let tab = commands
+            .spawn_scene(bsn! { @FeathersTab { @caption: bsn! { @caption(label) } } })
+            .insert((
+                TerrainPanelTabChoice(choice),
+                ButtonOperatorCall::new(TerrainPanelTabOp::ID).with_param("tab", param),
+                ChildOf(list),
+            ))
+            .id();
+        if choice == showing {
+            commands.entity(list).insert(SelectedTab(Some(tab)));
+        }
+    }
+}
+
 fn update_terrain_panel_content(
     mut commands: Commands,
     selection: Res<Selection>,
     terrains: Query<(), With<jackdaw_scene_types::Terrain>>,
     terrain_data: Query<&jackdaw_scene_types::Terrain>,
-    strip_query: Query<(Entity, Option<&Children>), With<TerrainPanelTabStrip>>,
     body_query: Query<(Entity, Option<&Children>), With<TerrainPanelBody>>,
     mut local_state: Local<PanelState>,
     tab: Res<TerrainPanelTab>,
@@ -436,31 +493,6 @@ fn update_terrain_panel_content(
         return;
     }
     *local_state = state;
-
-    for (strip, children) in &strip_query {
-        if let Some(children) = children {
-            for child in children.iter() {
-                commands.entity(child).despawn();
-            }
-        }
-        tab_strip::spawn_tab_strip(
-            &mut commands,
-            strip,
-            TerrainPanelTabOp::ID,
-            "tab",
-            TabStripOrientation::Horizontal,
-            [
-                TabStripItem::new("Textures", *tab == TerrainPanelTab::Textures, "textures"),
-                TabStripItem::new("Scatter", *tab == TerrainPanelTab::Scatter, "scatter"),
-                TabStripItem::new("Detail", *tab == TerrainPanelTab::Detail, "detail"),
-                TabStripItem::new(
-                    "Generation",
-                    *tab == TerrainPanelTab::Generation,
-                    "generation",
-                ),
-            ],
-        );
-    }
 
     for (body, children) in &body_query {
         if let Some(children) = children {

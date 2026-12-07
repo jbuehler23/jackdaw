@@ -4,8 +4,11 @@
 //! answerable only by reading the clip entities a scene had accumulated. The
 //! Timeline tab is the keyframe editor, unchanged.
 
+use bevy::feathers::controls::{FeathersTab, FeathersTabList};
+use bevy::feathers::display::caption;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use bevy::ui_widgets::{SelectedTab, TabList};
 use jackdaw_animation_runtime::{AnimationSet, AnimationStateDef};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
@@ -15,7 +18,6 @@ use jackdaw_feathers::{
     },
     icons::{Icon, IconFont},
     progress::{ProgressBarFill, progress_bar, set_progress_fill},
-    tab_strip::{TabStripItem, TabStripOrientation, spawn_tab_strip},
     text_edit::{TextEditProps, TextEditValue, text_edit},
     tokens,
 };
@@ -55,6 +57,10 @@ pub struct AnimationPanelState {
 /// Marker for the panel's tab-strip container.
 #[derive(Component)]
 struct AnimationPanelTabStrip;
+
+/// The panel tab a tab in the strip shows.
+#[derive(Component)]
+struct AnimationPanelTabChoice(AnimationPanelTab);
 
 /// Marker for the panel's tab-content container.
 #[derive(Component)]
@@ -132,8 +138,8 @@ const NOTHING_PREVIEWING: &str = "nothing is previewing";
 
 /// Switches the Animation panel between its Library and Timeline tabs.
 ///
-/// The tab strip dispatches this operator on click, so a scripted run and a
-/// click take the same path.
+/// Choosing a tab in the panel's tab list dispatches this operator, so a
+/// scripted run and a click take the same path.
 #[operator(
     id = "animation.panel.tab",
     label = "Animation Panel Tab",
@@ -296,9 +302,7 @@ pub fn animation_panel_content() -> impl Bundle {
             (
                 AnimationPanelTabStrip,
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: px(tokens::SPACING_XS),
-                    padding: UiRect::all(px(tokens::SPACING_SM)),
+                    flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -317,34 +321,59 @@ pub fn animation_panel_content() -> impl Bundle {
     )
 }
 
-/// Redraw the tab strip when the tab it highlights changed.
+/// Fill an empty tab strip, and select the tab that [`AnimationPanelTab`] names.
 fn update_animation_panel_tabs(
     mut commands: Commands,
     tab: Res<AnimationPanelTab>,
     strips: Query<(Entity, Option<&Children>), With<AnimationPanelTabStrip>>,
-    mut last: Local<Option<AnimationPanelTab>>,
+    lists: Query<(&Children, &SelectedTab), With<TabList>>,
+    choices: Query<&AnimationPanelTabChoice>,
 ) {
-    let unchanged = *last == Some(*tab);
     for (strip, children) in &strips {
-        if unchanged && children.is_some_and(|kids| !kids.is_empty()) {
+        let list = children.and_then(|kids| kids.iter().find(|kid| lists.contains(*kid)));
+        let Some(list) = list else {
+            spawn_animation_panel_tabs(&mut commands, strip, *tab);
+            continue;
+        };
+        if !tab.is_changed() {
             continue;
         }
-        despawn_children(&mut commands, children);
-        let row = spawn_tab_strip(
-            &mut commands,
-            strip,
-            AnimationPanelTabOp::ID,
-            "tab",
-            TabStripOrientation::Horizontal,
-            [
-                TabStripItem::new("Library", *tab == AnimationPanelTab::Library, "library"),
-                TabStripItem::new("Timeline", *tab == AnimationPanelTab::Timeline, "timeline"),
-                TabStripItem::new("Graph", *tab == AnimationPanelTab::Graph, "graph"),
-            ],
-        );
-        commands.entity(row).insert(AnimationPanelPart);
+        let Ok((tabs, selected)) = lists.get(list) else {
+            continue;
+        };
+        let showing = tabs
+            .iter()
+            .find(|entity| choices.get(*entity).is_ok_and(|choice| choice.0 == *tab));
+        if selected.0 != showing {
+            commands.entity(list).insert(SelectedTab(showing));
+        }
     }
-    *last = Some(*tab);
+}
+
+/// Spawn the panel's tab list under `strip`. Choosing a tab runs
+/// [`AnimationPanelTabOp`] with that tab's name.
+fn spawn_animation_panel_tabs(commands: &mut Commands, strip: Entity, showing: AnimationPanelTab) {
+    let list = commands
+        .spawn_scene(bsn! { @FeathersTabList })
+        .insert((AnimationPanelPart, ChildOf(strip)))
+        .id();
+    for (label, choice, param) in [
+        ("Library", AnimationPanelTab::Library, "library"),
+        ("Timeline", AnimationPanelTab::Timeline, "timeline"),
+        ("Graph", AnimationPanelTab::Graph, "graph"),
+    ] {
+        let tab = commands
+            .spawn_scene(bsn! { @FeathersTab { @caption: bsn! { @caption(label) } } })
+            .insert((
+                AnimationPanelTabChoice(choice),
+                ButtonOperatorCall::new(AnimationPanelTabOp::ID).with_param("tab", param),
+                ChildOf(list),
+            ))
+            .id();
+        if choice == showing {
+            commands.entity(list).insert(SelectedTab(Some(tab)));
+        }
+    }
 }
 
 /// Build the body of whichever tab is showing.

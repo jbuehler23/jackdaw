@@ -515,3 +515,107 @@ fn the_library_tab_refills_after_the_layout_is_rebuilt() {
     open_library_tab(&mut app);
     settle_until_listed(&mut app, "the file column listed the file again");
 }
+
+/// The caption text of a tab, found anywhere beneath it.
+fn tab_caption(app: &App, tab: Entity) -> Option<String> {
+    if let Some(text) = app.world().get::<Text>(tab) {
+        return Some(text.0.clone());
+    }
+    app.world()
+        .get::<Children>(tab)?
+        .iter()
+        .find_map(|child| tab_caption(app, child))
+}
+
+/// The Animation panel's tab list and its tabs by caption.
+fn animation_panel_tabs(app: &mut App) -> Option<(Entity, Vec<(String, Entity)>)> {
+    let lists: Vec<(Entity, Vec<Entity>)> = app
+        .world_mut()
+        .query_filtered::<(Entity, &Children), With<bevy::ui_widgets::TabList>>()
+        .iter(app.world())
+        .map(|(list, tabs)| (list, tabs.to_vec()))
+        .collect();
+    lists.into_iter().find_map(|(list, tabs)| {
+        let captions: Vec<(String, Entity)> = tabs
+            .into_iter()
+            .filter_map(|tab| tab_caption(app, tab).map(|caption| (caption, tab)))
+            .collect();
+        captions
+            .iter()
+            .any(|(caption, _)| caption == "Timeline")
+            .then_some((list, captions))
+    })
+}
+
+fn selected_caption(app: &mut App) -> Option<String> {
+    let (_, tabs) = animation_panel_tabs(app)?;
+    tabs.into_iter()
+        .find(|(_, tab)| app.world().get::<bevy::ui::Selected>(*tab).is_some())
+        .map(|(caption, _)| caption)
+}
+
+#[test]
+fn choosing_an_animation_panel_tab_shows_and_selects_it() {
+    let mut app = editor_on_the_test_project();
+    app.update();
+    call(
+        &mut app,
+        "window.open",
+        &[("window_id", "jackdaw.timeline".into())],
+    );
+    call(
+        &mut app,
+        "animation.panel.tab",
+        &[("tab", "library".into())],
+    );
+    for _ in 0..600 {
+        if selected_caption(&mut app).as_deref() == Some("Library") {
+            break;
+        }
+        app.update();
+    }
+    assert_eq!(
+        selected_caption(&mut app).as_deref(),
+        Some("Library"),
+        "the tab list selects the tab showing",
+    );
+
+    let (list, tabs) = animation_panel_tabs(&mut app).expect("the panel has a tab list");
+    let timeline = tabs
+        .iter()
+        .find(|(caption, _)| caption == "Timeline")
+        .map(|(_, tab)| *tab)
+        .expect("the panel has a Timeline tab");
+    app.world_mut().trigger(bevy::ui_widgets::ValueChange {
+        source: list,
+        value: Some(timeline),
+        is_final: true,
+    });
+    app.update();
+    app.update();
+
+    assert_eq!(
+        *app.world()
+            .resource::<jackdaw::animation::AnimationPanelTab>(),
+        jackdaw::animation::AnimationPanelTab::Timeline,
+        "choosing the tab ran the panel's tab operator",
+    );
+    assert_eq!(
+        selected_caption(&mut app).as_deref(),
+        Some("Timeline"),
+        "and the list selects the chosen tab",
+    );
+
+    call(
+        &mut app,
+        "animation.panel.tab",
+        &[("tab", "library".into())],
+    );
+    app.update();
+    app.update();
+    assert_eq!(
+        selected_caption(&mut app).as_deref(),
+        Some("Library"),
+        "a scripted switch moves the selection too",
+    );
+}
