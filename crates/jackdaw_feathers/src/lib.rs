@@ -1,4 +1,3 @@
-pub mod alert;
 pub mod button;
 pub mod checkbox;
 pub mod collapsible;
@@ -10,13 +9,11 @@ pub mod field_row;
 pub mod file_browser;
 pub mod icons;
 pub mod inspector_card;
-pub mod inspector_field;
 pub mod list_view;
 pub mod menu_bar;
 pub mod number_input;
 pub mod options_bar;
 pub mod panel_card;
-pub mod panel_section;
 pub mod picker;
 pub mod popover;
 pub mod progress;
@@ -35,7 +32,6 @@ pub mod tooltip;
 pub mod tree_view;
 pub mod utils;
 pub mod variant_edit;
-pub mod vector_edit;
 
 use bevy::ecs::schedule::{IntoScheduleConfigs, SystemSet};
 
@@ -63,8 +59,6 @@ impl Plugin for EditorFeathersPlugin {
             combobox::plugin,
             dialog::plugin,
             text_edit::plugin,
-            panel_section::plugin,
-            inspector_field::plugin,
             variant_edit::plugin,
             scroll::plugin,
             list_view::plugin,
@@ -73,7 +67,6 @@ impl Plugin for EditorFeathersPlugin {
         ));
         app.add_plugins((
             tooltip::TooltipPlugin,
-            alert::plugin,
             color_picker::plugin,
             menu_bar::plugin,
             context_menu::plugin,
