@@ -4,8 +4,8 @@ use bevy::{
     prelude::*,
     window::SystemCursorIcon,
 };
+use jackdaw_feathers::tokens;
 
-const HANDLE_SIZE: f32 = 3.0;
 const HANDLE_HOVER_COLOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
 
 #[derive(Component)]
@@ -38,8 +38,8 @@ pub fn panel_handle() -> impl Bundle {
     (
         PanelHandle,
         Node {
-            min_width: px(HANDLE_SIZE),
-            min_height: px(HANDLE_SIZE),
+            min_width: px(tokens::PANEL_GAP),
+            min_height: px(tokens::PANEL_GAP),
             ..default()
         },
         BackgroundColor::from(Color::NONE),

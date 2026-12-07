@@ -31,17 +31,8 @@ pub fn spawn_icon_sidebar_world(
                 width: Val::Px(30.0),
                 padding: UiRect::new(Val::Px(1.0), Val::ZERO, Val::Px(4.0), Val::Px(9.0)),
                 flex_shrink: 0.0,
-                border: UiRect {
-                    left: Val::Px(1.0),
-                    top: Val::Px(1.0),
-                    bottom: Val::Px(1.0),
-                    right: Val::ZERO,
-                },
-                border_radius: BorderRadius::left(Val::Px(5.0)),
                 ..default()
             },
-            BackgroundColor(tokens::WINDOW_BG),
-            BorderColor::all(tokens::PANEL_BORDER),
             ChildOf(area_entity),
         ))
         .id();

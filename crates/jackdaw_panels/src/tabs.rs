@@ -50,17 +50,8 @@ pub fn spawn_tab_bar_world(
                     Val::ZERO,
                 ),
                 flex_shrink: 0.0,
-                border: UiRect {
-                    left: Val::Px(1.0),
-                    right: Val::Px(1.0),
-                    top: Val::Px(1.0),
-                    bottom: Val::ZERO,
-                },
-                border_radius: BorderRadius::top(Val::Px(6.0)),
                 ..default()
             },
-            BackgroundColor(tokens::PANEL_HEADER_BG),
-            BorderColor::all(tokens::PANEL_BORDER),
             ChildOf(area_entity),
         ))
         .id();

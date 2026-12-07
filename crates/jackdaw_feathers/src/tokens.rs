@@ -408,8 +408,8 @@ pub const INPUT_HEIGHT: f32 = 28.0;
 
 /// Panel tab bar height (Figma: 30px)
 pub const PANEL_TAB_HEIGHT: f32 = 30.0;
-/// Gap between panels in the layout (Figma: 4px)
-pub const PANEL_GAP: f32 = 4.0;
+/// Gap between dock panes, and between the panes and the window edge.
+pub const PANEL_GAP: f32 = 6.0;
 /// Component card corner radius (Figma: 5px)
 pub const COMPONENT_CARD_RADIUS: f32 = 5.0;
 /// Breadcrumb bar height
