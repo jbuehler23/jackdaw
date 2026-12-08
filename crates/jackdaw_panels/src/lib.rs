@@ -20,7 +20,7 @@ pub use area::{
     ActiveDockWindow, DockArea, DockAreaStyle, DockTab, DockTabBar, DockTabContent, DockWindow,
     IconFontHandle,
 };
-pub use chrome::{AddWindowButton, DockTabClose, MIN_GROUP_SIZE};
+pub use chrome::{AddWindowButton, DockTabClose, MIN_GROUP_SIZE, minimum_extent};
 pub use dock::{Dock, DockSnapshot, DockView, LiveDock, PanelTab};
 pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
 pub use dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
@@ -67,16 +67,23 @@ impl Plugin for EditorDockPlugin {
                         .run_if(resource_changed::<LiveDock>)
                         .before(DockSystems::Structure),
                     (
-                        panels::build_dock_panels,
+                        panels::build_dock_panels.run_if(panels::dock_or_registry_changed),
                         chrome::add_tab_close_buttons,
                         chrome::add_group_add_buttons,
                     )
                         .in_set(DockSystems::Panels),
-                    chrome::keep_group_minimum.in_set(DockSystems::Titles),
+                    (
+                        chrome::keep_group_minimum,
+                        chrome::show_close_on_hover,
+                        chrome::reserve_add_button_space,
+                    )
+                        .in_set(DockSystems::Titles),
                 ),
             )
             .add_observer(panels::on_add_editor_dock)
             .add_observer(chrome::keep_close_press_off_the_tab)
+            .add_observer(chrome::keep_close_click_off_the_tab)
+            .add_observer(chrome::keep_close_drag_off_the_tab)
             .add_observer(workspace_tabs::on_workspace_tab_chosen)
             .add_observer(workspace_tabs::on_add_workspace_activated)
             .add_observer(workspace_tabs::on_workspace_changed_swap_tree)

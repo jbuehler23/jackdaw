@@ -2183,6 +2183,7 @@ pub fn init_layout(world: &mut World) {
         .and_then(|p| p.config.layout.clone());
 
     let mut loaded_tree = false;
+    let mut unread_workspace = None;
     if let Some(json) = layout_json {
         // Try the per-workspace format first.
         if let Ok(mut persist) =
@@ -2192,17 +2193,24 @@ pub fn init_layout(world: &mut World) {
             for workspace in &mut persist.workspaces {
                 canonicalise_persisted_windows(&mut workspace.tree);
             }
-            let active_tree = {
+            let active = {
                 let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
                 persist.apply_to_registry(&mut registry);
-                registry.active_workspace().map(|w| w.tree.clone())
+                registry
+                    .active_workspace()
+                    .map(|w| (w.id.clone(), w.tree.clone()))
             };
-            if let Some(tree) = active_tree {
+            if let Some((id, tree)) = active.filter(|(_, tree)| tree.root.is_some()) {
                 loaded_tree = show_saved_tree(world, &tree);
+                if !loaded_tree {
+                    loaded_tree = show_built_in_tree(world, &id);
+                    unread_workspace = Some(id);
+                }
             }
         }
         // Fall back to the older bare-DockTree format.
         if !loaded_tree
+            && unread_workspace.is_none()
             && let Ok(mut tree) = serde_json::from_value::<jackdaw_panels::tree::DockTree>(json)
         {
             canonicalise_persisted_windows(&mut tree);
@@ -2216,9 +2224,24 @@ pub fn init_layout(world: &mut World) {
         apply_default_layout(world);
     }
 
+    // A saved layout that cannot be read stays in the project until the
+    // user changes the layout shown in its place.
+    if let Some(id) = unread_workspace {
+        jackdaw_panels::dock::keep_unread_layout(world, &id);
+    }
+
     // Make sure the active workspace's `.tree` matches the dock, so
     // subsequent workspace switches save/restore correctly.
     sync_active_workspace_from_live_tree(world);
+}
+
+/// Show the layout workspace `id` was registered with. False when it has
+/// none or it cannot be shown.
+fn show_built_in_tree(world: &mut World, id: &str) -> bool {
+    let built_in = (world.resource::<jackdaw_panels::WorkspaceRegistry>())
+        .built_in_tree(id)
+        .cloned();
+    built_in.is_some_and(|tree| show_saved_tree(world, &tree))
 }
 
 /// Show a saved tree in the dock. False when it cannot be read.
@@ -2226,7 +2249,7 @@ fn show_saved_tree(world: &mut World, tree: &jackdaw_panels::tree::DockTree) -> 
     match jackdaw_panels::dock::set_saved_tree(world, tree) {
         Ok(()) => true,
         Err(error) => {
-            warn!("the saved dock layout cannot be shown: {error}");
+            warn!("the saved dock layout cannot be read: {error}");
             false
         }
     }
@@ -2275,6 +2298,7 @@ pub fn open_window_in_default_area_if_absent(world: &mut World, window_id: &str)
 /// registered windows. Same path `init_layout` takes for a fresh editor
 /// launch.
 fn reset_layout(world: &mut World) {
+    jackdaw_panels::dock::forget_unread_layout(world);
     apply_default_layout(world);
     sync_active_workspace_from_live_tree(world);
     game_panel::forget_tab_behind_game(world);
@@ -2292,7 +2316,9 @@ fn sync_active_workspace_from_live_tree(world: &mut World) {
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
         .clone();
-    if let Some(id) = active_id {
+    if let Some(id) = active_id
+        && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
+    {
         let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
         if let Some(ws) = registry.get_mut(&id) {
             ws.tree = live;

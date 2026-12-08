@@ -55,7 +55,8 @@ pub enum LayoutRepair {
     DroppedTab { area: String, window_id: String },
     /// A group lost its area name because an earlier group has it.
     UnnamedDuplicateArea(String),
-    /// A split fraction outside the range a split keeps was clamped into it.
+    /// A split fraction that is not strictly between 0 and 1 was set to a
+    /// usable one.
     ClampedFraction { from: f32, to: f32 },
     /// A split share too small to hold in an `f32` was raised to the smallest one.
     RaisedShare(f32),
@@ -202,7 +203,7 @@ impl DockLayout {
     /// The layout of a dock tree the editor runs on, flattened, and what was
     /// repaired to read it. Tabs with a window id that cannot be a panel key
     /// are dropped, a repeated area name is kept by its first group only,
-    /// fractions are clamped to the range a split keeps, and a group whose
+    /// fractions not strictly between 0 and 1 are made usable, and a group whose
     /// front tab is gone fronts its first tab. The result always builds a Bevy
     /// dock. Tab titles are left out: a document tab's title is its payload's
     /// file name, and any other tab's is its window's name.
@@ -454,13 +455,15 @@ impl TreeReader<'_> {
     }
 
     fn repaired_fraction(&mut self, fraction: f32) -> f32 {
-        if (MIN_FRACTION..=MAX_FRACTION).contains(&fraction) {
+        if fraction > 0.0 && fraction < 1.0 {
             return fraction;
         }
         let repaired = if fraction.is_nan() {
             0.5
+        } else if fraction <= 0.0 {
+            MIN_FRACTION
         } else {
-            fraction.clamp(MIN_FRACTION, MAX_FRACTION)
+            MAX_FRACTION
         };
         self.repairs.push(LayoutRepair::ClampedFraction {
             from: fraction,
@@ -716,6 +719,43 @@ mod tests {
         };
         let shares: Vec<f32> = split.children.iter().map(|(share, _)| *share).collect();
         assert_eq!(shares, [0.5, 0.125, 0.375]);
+    }
+
+    #[test]
+    fn thin_groups_keep_their_sizes_through_save_and_load() {
+        let layout = DockLayout::row([
+            (0.03, group("left", &["a"])),
+            (0.95, group("center", &["b"])),
+            (0.02, group("right", &["c"])),
+        ]);
+        let (tree, areas) = layout.build_bevy().expect("a valid layout");
+        let shares = |layout: &DockLayout| -> Vec<f32> {
+            let DockLayout::Split(split) = layout else {
+                panic!("a split");
+            };
+            let total: f32 = split.children.iter().map(|(share, _)| share).sum();
+            split
+                .children
+                .iter()
+                .map(|(share, _)| share / total)
+                .collect()
+        };
+
+        let saved = (DockLayout::from_bevy(&tree, &areas).expect("a readable dock"))
+            .build()
+            .expect("a saved tree");
+        let (loaded, repairs) = DockLayout::repaired_from_tree(&saved).expect("a readable tree");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        let (tree, areas) = loaded.build_bevy().expect("a valid layout");
+        let saved_again = (DockLayout::from_bevy(&tree, &areas).expect("a readable dock"))
+            .build()
+            .expect("a saved tree");
+        let (again, repairs) = DockLayout::repaired_from_tree(&saved_again).expect("readable");
+        assert!(repairs.is_empty(), "{repairs:?}");
+
+        for (before, after) in shares(&layout).into_iter().zip(shares(&again)) {
+            assert!((before - after).abs() < 1e-5, "{before} became {after}");
+        }
     }
 
     #[test]

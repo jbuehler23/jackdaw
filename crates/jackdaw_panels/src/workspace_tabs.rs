@@ -591,11 +591,16 @@ pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut command
 
 /// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
 /// show keeps its content. A workspace with no layout of its own takes
-/// the one on screen.
+/// the one on screen. A workspace whose saved layout cannot be read shows
+/// its built-in layout, else the one on screen, and keeps the saved one
+/// until the dock changes.
 fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
     let live = crate::dock::saved_tree(world)?;
+    let keep_old = old.is_some_and(|old| crate::dock::keeps_unread_layout(world, old));
     let mut registry = world.resource_mut::<WorkspaceRegistry>();
-    if let Some(ws) = old.and_then(|old| registry.get_mut(old)) {
+    if let Some(ws) = old.and_then(|old| registry.get_mut(old))
+        && !keep_old
+    {
         ws.tree = live.clone();
     }
     let Some(ws) = registry.get_mut(new) else {
@@ -605,7 +610,25 @@ fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
         ws.tree = live;
     }
     let target = ws.tree.clone();
-    crate::dock::set_saved_tree(world, &target)?;
+    if let Err(error) = crate::dock::set_saved_tree(world, &target) {
+        let built_in = (world.resource::<WorkspaceRegistry>())
+            .built_in_tree(new)
+            .cloned();
+        match built_in {
+            Some(tree) => {
+                warn!(
+                    "the saved layout of workspace {new} cannot be read ({error}); showing its built-in layout"
+                );
+                crate::dock::set_saved_tree(world, &tree)?;
+            }
+            None => {
+                warn!(
+                    "the saved layout of workspace {new} cannot be read ({error}); keeping the layout on screen"
+                );
+            }
+        }
+        crate::dock::keep_unread_layout(world, new);
+    }
     world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
     Ok(())
 }

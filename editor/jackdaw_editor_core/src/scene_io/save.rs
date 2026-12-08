@@ -613,7 +613,9 @@ pub fn save_layout_to_project(world: &mut World) {
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
         .clone();
-    if let Some(id) = active_id {
+    if let Some(id) = active_id
+        && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
+    {
         let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
         if let Some(ws) = registry.get_mut(&id) {
             ws.tree = live_tree;

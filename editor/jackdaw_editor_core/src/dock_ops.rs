@@ -2,7 +2,7 @@
 
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{ControlOrientation, DockNodeBinding, DockNodeId, DockTabBinding};
+use bevy::ui_widgets::{Activate, ControlOrientation, DockNodeBinding, DockNodeId, DockTabBinding};
 use jackdaw_api::prelude::*;
 use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab};
 
@@ -109,7 +109,7 @@ pub(crate) fn window_resize_panel(
         return OperatorResult::Cancelled;
     }
     let share = (wanted as f32 / total).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
-    jackdaw_panels::dock::set_group_share(world, group, share);
+    jackdaw_panels::dock::set_group_share(world, group, share, MIN_SHARE);
     OperatorResult::Finished
 }
 
@@ -146,15 +146,11 @@ fn split_extent(world: &mut World, split: DockNodeId, orientation: ControlOrient
 }
 
 fn on_close_button_click(
-    trigger: On<PointerClick>,
+    activate: On<Activate>,
     close_buttons: Query<&DockTabClose>,
     mut commands: Commands,
 ) {
-    if trigger.event().button != PointerButton::Primary {
-        return;
-    }
-    let Some(tab_id) =
-        (close_buttons.get(trigger.event_target()).ok()).and_then(|close| close.0.to_int())
+    let Some(tab_id) = (close_buttons.get(activate.entity).ok()).and_then(|close| close.0.to_int())
     else {
         return;
     };

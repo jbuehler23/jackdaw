@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use jackdaw_feathers::tokens;
 
-use bevy::ui_widgets::DockNodeBinding;
+use bevy::ui_widgets::{Activate, DockNodeBinding};
 
 use crate::{WindowRegistry, chrome::AddWindowButton};
 
@@ -33,13 +33,13 @@ impl Plugin for AddWindowPopupPlugin {
 }
 
 fn on_add_button_click(
-    trigger: On<PointerClick>,
+    activate: On<Activate>,
     buttons: Query<(&AddWindowButton, &UiGlobalTransform, &ComputedNode)>,
     existing_popups: Query<Entity, With<AddWindowPopup>>,
     registry: Res<WindowRegistry>,
     mut commands: Commands,
 ) {
-    let entity = trigger.event_target();
+    let entity = activate.entity;
     let Ok((button, global_transform, computed)) = buttons.get(entity) else {
         return;
     };

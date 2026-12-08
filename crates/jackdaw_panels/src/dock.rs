@@ -21,6 +21,13 @@ pub struct LiveDock {
     pub(crate) areas: DockAreas,
 }
 
+impl LiveDock {
+    /// The dock's tree.
+    pub fn tree(&self) -> &DockTree {
+        &self.tree
+    }
+}
+
 /// A tab in the editor dock. Stable while the tab exists and unique within
 /// the dock, including across workspace switches that keep the tab.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -43,6 +50,12 @@ impl PanelTab {
 impl From<DockTabId> for PanelTab {
     fn from(id: DockTabId) -> Self {
         Self(id)
+    }
+}
+
+impl From<PanelTab> for DockTabId {
+    fn from(tab: PanelTab) -> Self {
+        tab.0
     }
 }
 
@@ -349,9 +362,11 @@ pub fn move_to_edge(world: &mut World, tab: PanelTab, edge: DockEdge) -> bool {
     dock.tree.move_tab_to_edge(tab.0, leaf, edge).is_ok()
 }
 
-/// Give the group `leaf` `share` of its split, the other children keeping
-/// their proportions of the rest. False when the group fills the dock.
-pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32) -> bool {
+/// Give the group `leaf` `share` of its split, taking the space from or giving
+/// it to the next child, or the previous one for the last child. The other
+/// children keep their sizes, and the neighbor keeps at least `min_share`.
+/// False when the group fills the dock or has no neighbor.
+pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32, min_share: f32) -> bool {
     let Some(mut dock) = world.get_resource_mut::<LiveDock>() else {
         return false;
     };
@@ -364,20 +379,25 @@ pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32) -> bool 
     else {
         return false;
     };
-    let total: f32 = children.iter().map(|child| child.size).sum();
-    let others: f32 = (children.iter())
-        .filter(|child| child.node != leaf)
-        .map(|child| child.size)
-        .sum();
-    let sizes: Vec<f32> = (children.iter())
-        .map(|child| {
-            if child.node == leaf {
-                share * total
-            } else {
-                child.size / others * (1.0 - share) * total
-            }
-        })
-        .collect();
+    let Some(index) = children.iter().position(|child| child.node == leaf) else {
+        return false;
+    };
+    let mut sizes: Vec<f32> = children.iter().map(|child| child.size).collect();
+    let neighbor = if index + 1 < sizes.len() {
+        index + 1
+    } else if index > 0 {
+        index - 1
+    } else {
+        return false;
+    };
+    let total: f32 = sizes.iter().sum();
+    let pair = sizes[index] + sizes[neighbor];
+    let own = (share * total).clamp(0.0, pair - min_share * total);
+    if own <= 0.0 {
+        return false;
+    }
+    sizes[neighbor] = pair - own;
+    sizes[index] = own;
     dock.tree.set_sizes(split, &sizes).is_ok()
 }
 
@@ -407,6 +427,48 @@ pub fn set_saved_tree(world: &mut World, tree: &crate::tree::DockTree) -> Result
         warn!("saved dock layout: {repair}");
     }
     set_layout(world, &layout).map(|_| ())
+}
+
+/// A workspace whose saved layout could not be read, and the dock shown in
+/// its place.
+#[derive(Resource)]
+struct UnreadLayout {
+    workspace: String,
+    shown: LiveDock,
+}
+
+/// Keep the saved layout of `workspace`, which could not be read, until the
+/// dock changes from what it shows now.
+pub fn keep_unread_layout(world: &mut World, workspace: &str) {
+    let shown = world
+        .get_resource::<LiveDock>()
+        .cloned()
+        .unwrap_or_default();
+    world.insert_resource(UnreadLayout {
+        workspace: workspace.to_string(),
+        shown,
+    });
+}
+
+/// Let the layout on screen be saved over one that could not be read.
+pub fn forget_unread_layout(world: &mut World) {
+    world.remove_resource::<UnreadLayout>();
+}
+
+/// Whether the saved layout of `workspace` could not be read and the dock
+/// still shows what was put in its place, so the saved one is kept.
+pub fn keeps_unread_layout(world: &mut World, workspace: &str) -> bool {
+    let Some(unread) = world.get_resource::<UnreadLayout>() else {
+        return false;
+    };
+    if unread.workspace != workspace {
+        return false;
+    }
+    let unchanged = (world.get_resource::<LiveDock>()).is_some_and(|live| *live == unread.shown);
+    if !unchanged {
+        world.remove_resource::<UnreadLayout>();
+    }
+    unchanged
 }
 
 /// The tree the editor saves for the dock of `world`.
@@ -460,8 +522,9 @@ pub fn snapshot(world: &World) -> Option<DockSnapshot> {
     world.get_resource::<LiveDock>().cloned().map(DockSnapshot)
 }
 
-/// Put `snapshot` back when the dock has lost every tab of a window the
-/// snapshot holds, leaving out the tabs of windows that are not registered.
+/// Put `snapshot`'s layout back when the dock has lost every tab of a window
+/// the snapshot holds, leaving out the tabs of windows that are not
+/// registered. Tabs still docked keep their ids, and lost ones get new ids.
 pub fn restore_lost_tabs(world: &mut World, snapshot: DockSnapshot) {
     let (Some(view), Some(registry)) =
         (DockView::of(world), world.get_resource::<WindowRegistry>())
@@ -487,7 +550,16 @@ pub fn restore_lost_tabs(world: &mut World, snapshot: DockSnapshot) {
     for tab in unregistered {
         restored.tree.remove_tab(tab).ok();
     }
-    replace(world, restored);
+    let layout = match DockView::new(&restored).layout() {
+        Ok(layout) => layout,
+        Err(error) => {
+            warn!("the dock layout before the reload cannot be put back: {error}");
+            return;
+        }
+    };
+    if let Err(error) = set_layout(world, &layout) {
+        warn!("the dock layout before the reload cannot be put back: {error}");
+    }
 }
 
 /// The group with the largest share of the dock.
@@ -837,5 +909,24 @@ mod tests {
             view.layout().expect("a layout").flattened(),
             next.flattened()
         );
+    }
+
+    #[test]
+    fn tabs_opened_after_a_restore_never_reuse_an_id() {
+        let mut world = world_with_two_groups();
+        let snapshot = snapshot(&world).expect("a dock");
+        let outliner = tab(&world, "outliner");
+        assert!(close(&mut world, outliner));
+        let opened = open_window(&mut world, "tileset").expect("a tab");
+
+        restore_lost_tabs(&mut world, snapshot);
+        let view = DockView::of(&world).expect("a dock");
+        assert!(
+            view.window_tab("outliner").is_some(),
+            "the lost tab is back"
+        );
+        let next = open_document(&mut world, "tileset", "a.ron").expect("a tab");
+        let id = |tab: PanelTab| tab.to_int().expect("an integer id");
+        assert!(id(next) > id(opened), "{next:?} after {opened:?}");
     }
 }

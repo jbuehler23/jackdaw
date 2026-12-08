@@ -61,8 +61,6 @@ fn editor_with_a_project() -> (App, tempfile::TempDir) {
         .resource_mut::<NextState<jackdaw::AppState>>()
         .set(jackdaw::AppState::Editor);
     app.update();
-    app.world_mut()
-        .spawn(jackdaw::layout::inspector_components_content());
     settle(&mut app);
     let mut trees = app
         .world_mut()
@@ -71,6 +69,14 @@ fn editor_with_a_project() -> (App, tempfile::TempDir) {
         trees.iter(app.world()).count(),
         1,
         "the dock builds one Project window"
+    );
+    let mut inspectors = app
+        .world_mut()
+        .query_filtered::<(), With<jackdaw::inspector::Inspector>>();
+    assert_eq!(
+        inspectors.iter(app.world()).count(),
+        1,
+        "the dock builds one inspector"
     );
     (app, tmp)
 }

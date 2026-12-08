@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use bevy::feathers::controls::FeathersDock;
 use bevy::prelude::*;
-use bevy::ui_widgets::{DockChange, DockPanelContent, DockPanelTitle, DockTabId, DockTree};
+use bevy::ui_widgets::{
+    DockChange, DockError, DockPanelContent, DockPanelTitle, DockTabId, DockTree,
+};
 
 use crate::area::{DockTabContent, DockWindow};
 use crate::dock::{LiveDock, document_title};
@@ -35,9 +37,33 @@ pub(crate) fn on_add_editor_dock(
         .observe(apply_dock_change);
 }
 
+/// Applies a change the user made through the dock UI to [`LiveDock`]. A
+/// change naming a tab, group or split the dock no longer holds, such as the
+/// selection of a tab closed in the same frame, is dropped.
 fn apply_dock_change(change: On<DockChange>, mut live: ResMut<LiveDock>) -> Result {
-    change.edit.apply(&mut live.tree)?;
-    Ok(())
+    match change.edit.apply(&mut live.tree) {
+        Ok(()) => Ok(()),
+        Err(
+            error @ (DockError::NodeNotFound(_)
+            | DockError::NotALeaf(_)
+            | DockError::NotASplit(_)
+            | DockError::TabNotFound(_)
+            | DockError::TabNotInLeaf { .. }),
+        ) => {
+            debug!("dropped a dock change the dock no longer applies to: {error}");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether the editor dock's tree or the window registry changed, so tab
+/// content may need building.
+pub(crate) fn dock_or_registry_changed(
+    docks: Query<(), (With<EditorDock>, Changed<DockTree>)>,
+    registry: Res<WindowRegistry>,
+) -> bool {
+    !docks.is_empty() || registry.is_changed()
 }
 
 /// Copies [`LiveDock`] onto the dock entity when it changes.

@@ -13,13 +13,13 @@ use jackdaw_panels::{
     WindowRegistry, WorkspaceChanged, WorkspaceRegistry,
 };
 
-const FIRST: &str = "dock_test.first";
-const SECOND: &str = "dock_test.second";
-const DOCUMENT: &str = "dock_test.document";
+pub(crate) const FIRST: &str = "dock_test.first";
+pub(crate) const SECOND: &str = "dock_test.second";
+pub(crate) const DOCUMENT: &str = "dock_test.document";
 
 /// An editor app with the dock host spawned and three test windows
 /// registered, as the editor layout and its extensions do.
-fn app_with_dock() -> App {
+pub(crate) fn app_with_dock() -> App {
     let mut app = util::editor_test_app();
     let mut registry = app.world_mut().resource_mut::<WindowRegistry>();
     for (id, name) in [(FIRST, "First"), (SECOND, "Second"), (DOCUMENT, "Document")] {
