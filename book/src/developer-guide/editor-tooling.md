@@ -193,6 +193,26 @@ node each frame, and fill it with `ui::spawn_scrub_chip`, `ui::spawn_checkbox`,
 `ui::spawn_hint` and buttons. The editor despawns it when the tool is put
 away.
 
+A scrub chip sends `ValueChange<f32>` on every drag tick, at the end of a
+drag, and when Enter or a click elsewhere finishes typing, whether or not the
+number changed. Pass each one to `ui::NumberEdits::read` and act on what it
+returns: preview a `NumberEdit::Preview`, apply a `NumberEdit::Commit`, and
+skip a `NumberEdit::Ignore`, which is a blur that changed nothing or a typed
+number Escape dropped.
+
+```rust
+fn on_chip(change: On<ValueChange<f32>>, chips: Query<&MyChip>, edits: ui::NumberEdits) {
+    if !chips.contains(change.source) {
+        return;
+    }
+    match edits.read(change.source, f64::from(change.value), change.is_final) {
+        ui::NumberEdit::Preview => { /* show it */ }
+        ui::NumberEdit::Commit => { /* apply it */ }
+        ui::NumberEdit::Ignore => {}
+    }
+}
+```
+
 ## Background work
 
 Spawn an entity carrying `BackgroundTask` while work runs off the main

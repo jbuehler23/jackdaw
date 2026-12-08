@@ -26,7 +26,9 @@ use jackdaw_feathers::{
     button::{ButtonProps, ButtonSize, ButtonVariant, button},
     combobox::{ComboBoxChangeEvent, ComboBoxSelectedIndex, combobox_with_selected},
     icons::Icon,
-    number_input::{NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused},
+    number_input::{
+        NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused, whole_numbers,
+    },
     tokens,
     tooltip::Tooltip,
 };
@@ -1200,9 +1202,11 @@ fn spawn_vec2_row(
     );
     if integer {
         for (axis, value) in [(x, vec2.x), (y, vec2.y)] {
-            commands
-                .entity(axis)
-                .insert((NumericValue::I64(value as i64), NumberInputStep(1.0)));
+            commands.entity(axis).insert((
+                NumericValue::I64(value as i64),
+                NumberInputStep(1.0),
+                whole_numbers(),
+            ));
         }
     }
 }
@@ -2238,7 +2242,11 @@ fn spawn_numeric_input(
     // Without the integer/float split a `u32` bitmask like
     // `CollisionLayers::filters` would round through `f32` on commit.
     if is_integer {
-        field.insert((NumericValue::I64(value as i64), NumberInputStep(1.0)));
+        field.insert((
+            NumericValue::I64(value as i64),
+            NumberInputStep(1.0),
+            whole_numbers(),
+        ));
     } else {
         field.insert((
             NumericValue::F64(round_numeric_display(value)),

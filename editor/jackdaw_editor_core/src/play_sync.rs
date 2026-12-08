@@ -163,22 +163,6 @@ pub(crate) fn note_drag_tick(world: &mut World, entity: Entity, type_path: &str,
     ticks.moved.insert(drag);
 }
 
-/// Whether a drag of `field_path` on `entity` is being carried to a game.
-pub(crate) fn drag_is_open(
-    world: &World,
-    entity: Entity,
-    type_path: &str,
-    field_path: &str,
-) -> bool {
-    world.get_resource::<DragTicks>().is_some_and(|ticks| {
-        ticks.open.contains_key(&Drag {
-            entity,
-            type_path: type_path.to_string(),
-            field_path: field_path.to_string(),
-        })
-    })
-}
-
 /// Send the components drags moved this frame, each once. A drag that ended sends
 /// what its entity holds now. One whose entity left the selection with no release
 /// is cancelled, and its entity goes back to how the drag found it first. One whose

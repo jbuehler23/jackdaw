@@ -5,6 +5,7 @@
 //! with the feature they configure rather than the object they act on.
 
 use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider};
+use bevy::input_focus::InputFocus;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
@@ -15,7 +16,7 @@ use jackdaw_feathers::{
     combobox::{self, ComboBoxChangeEvent},
     field_row::{FieldRow, FieldRowProps, spawn_field_row},
     icons::{EditorFontItalic, Icon, IconFont},
-    number_input::{NumberEdit, NumberEdits},
+    number_input::{NumberEdit, NumberEdits, is_focused_for_editing},
     panel_card::PanelCardCollapseState,
     text_edit::{TextEditCommitEvent, TextEditProps, text_edit},
     tokens,
@@ -2927,11 +2928,22 @@ fn sync_shape_fields(
     let Some(terrain) = selection.primary().and_then(|e| terrains.get(e).ok()) else {
         return;
     };
-    for (entity, field) in &shape_fields {
-        let ShapeField::CellSize = field;
-        let value = terrain.cell_size;
-        commands.entity(entity).insert(NumericValue::F32(value));
-    }
+    let value = terrain.cell_size;
+    let fields: Vec<Entity> = shape_fields
+        .iter()
+        .map(|(entity, field)| {
+            let ShapeField::CellSize = field;
+            entity
+        })
+        .collect();
+    commands.queue(move |world: &mut World| {
+        let focus = world.get_resource::<InputFocus>().and_then(InputFocus::get);
+        for entity in fields {
+            if !is_focused_for_editing(world, entity, focus) {
+                world.entity_mut(entity).insert(NumericValue::F32(value));
+            }
+        }
+    });
 }
 
 #[cfg(test)]

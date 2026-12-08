@@ -16,10 +16,10 @@ use bevy::input::{
     ButtonState,
     keyboard::{KeyCode, KeyboardInput},
 };
-use bevy::input_focus::{FocusGained, FocusLost, FocusedInput, InputFocus};
+use bevy::input_focus::{FocusGained, FocusedInput, InputFocus, InputFocusSystems};
 use bevy::picking::events::PointerCancel;
 use bevy::prelude::*;
-use bevy::text::{EditableText, EditableTextSystems, TextEdit};
+use bevy::text::{EditableText, EditableTextFilter, EditableTextSystems, TextEdit};
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::{NumericFormat, NumericValue, ValueChange};
 
@@ -30,9 +30,15 @@ pub fn plugin(app: &mut App) {
         .add_observer(track_scrub::<i64>)
         .add_observer(settle_on_key)
         .add_observer(release_disabled_field)
-        .add_observer(forget_cancel_on_blur)
+        .add_observer(settle_scrub_on_disable)
         .add_observer(settle_cancelled_scrub)
-        .add_systems(PostUpdate, park_readout_caret.before(EditableTextSystems));
+        .add_systems(
+            PostUpdate,
+            (
+                (filter_number_text, park_readout_caret).before(EditableTextSystems),
+                forget_cancel_after_blur.after(InputFocusSystems::FocusChangeEvents),
+            ),
+        );
 }
 
 /// Registers the fixed-decimal readouts with the feathers units registry once
@@ -48,6 +54,7 @@ impl Plugin for NumberInputUnitsPlugin {
         for format in &FIXED_PLACES {
             registry.insert(format);
         }
+        registry.insert(&WHOLE_NUMBERS);
     }
 }
 
@@ -125,8 +132,38 @@ impl UnitsFormat for FixedPlaces {
     fn parse(&self, text: &str) -> Result<f64, String> {
         text.trim()
             .parse::<f64>()
-            .map_err(|_| format!("Could not parse '{text}' as a number"))
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("Could not parse '{text}' as a number"))
     }
+}
+
+/// An integer shown and typed as one: text with a fraction or an exponent does
+/// not parse.
+struct WholeNumbers;
+
+static WHOLE_NUMBERS: WholeNumbers = WholeNumbers;
+
+impl UnitsFormat for WholeNumbers {
+    fn id(&self) -> &'static str {
+        "jackdaw_whole_numbers"
+    }
+
+    fn format(&self, display: f64, fmt: NumericFormat, _editing: bool) -> String {
+        NumericValue::from_f64(display, fmt).to_string()
+    }
+
+    fn parse(&self, text: &str) -> Result<f64, String> {
+        text.trim()
+            .parse::<i64>()
+            .map(|value| value as f64)
+            .map_err(|_| format!("Could not parse '{text}' as a whole number"))
+    }
+}
+
+/// Readout and typing for an integer field.
+pub fn whole_numbers() -> NumberInputUnits {
+    NumberInputUnits::new_static(WHOLE_NUMBERS.id())
 }
 
 fn fixed_places(places: i32) -> &'static FixedPlaces {
@@ -185,19 +222,31 @@ fn track_scrub<T: Send + Sync + 'static>(
 /// Enter releases focus, so one Enter is one commit and the field takes
 /// outside updates again. Escape marks the edit as cancelled; the text input
 /// itself releases focus.
+/// Escape in the middle of a drag also puts back the value the drag began from.
 fn settle_on_key(
     key: On<FocusedInput<KeyboardInput>>,
-    fields: Query<(), With<FeathersNumberInput>>,
+    fields: Query<Option<&Scrubbing>, With<FeathersNumberInput>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
     let field = key.event_target();
-    if key.input.state != ButtonState::Pressed || !fields.contains(field) {
+    if key.input.state != ButtonState::Pressed {
         return;
     }
+    let Ok(scrubbing) = fields.get(field) else {
+        return;
+    };
     match key.input.key_code {
         KeyCode::Escape => {
-            commands.entity(field).try_insert(EditCancelled);
+            let began = scrubbing.map(|scrub| scrub.0);
+            commands.queue(move |world: &mut World| {
+                if let Some(began) = began {
+                    settle_scrub(world, field, began);
+                }
+                if let Ok(mut entity) = world.get_entity_mut(field) {
+                    entity.insert(EditCancelled);
+                }
+            });
         }
         KeyCode::Enter | KeyCode::NumpadEnter => focus.clear(),
         _ => {}
@@ -237,14 +286,64 @@ fn release_disabled_field(
     }
 }
 
-fn forget_cancel_on_blur(
-    lost: On<FocusLost>,
-    fields: Query<(), (With<FeathersNumberInput>, With<EditCancelled>)>,
+/// A field disabled in the middle of a drag gets no final change from the
+/// widget; settle the drag on the value it began from and let go of the
+/// keyboard.
+fn settle_scrub_on_disable(
+    disabled: On<Insert<InteractionDisabled>>,
+    fields: Query<&Scrubbing, With<FeathersNumberInput>>,
     mut commands: Commands,
 ) {
-    let field = lost.event_target();
-    if fields.contains(field) {
-        commands.entity(field).try_remove::<EditCancelled>();
+    let field = disabled.event_target();
+    let Ok(&Scrubbing(began)) = fields.get(field) else {
+        return;
+    };
+    commands.queue(move |world: &mut World| {
+        settle_scrub(world, field, began);
+        let focus = world.resource::<InputFocus>().get();
+        if is_focused_for_typing(world, field, focus) {
+            world.resource_mut::<InputFocus>().clear();
+        }
+    });
+}
+
+/// The final change a drag ends on, run before anything queued after it.
+fn settle_scrub(world: &mut World, field: Entity, began: NumericValue) {
+    let mut commands = world.commands();
+    trigger_final(&mut commands, field, began);
+    world.flush();
+}
+
+/// Keeps out of the number fields every character a number cannot hold.
+fn filter_number_text(
+    texts: Query<(Entity, &ChildOf), (Added<EditableText>, Without<EditableTextFilter>)>,
+    fields: Query<(), With<FeathersNumberInput>>,
+    mut commands: Commands,
+) {
+    for (text, parent) in &texts {
+        if fields.contains(parent.0) {
+            commands.entity(text).insert(EditableTextFilter::new(|c| {
+                c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')
+            }));
+        }
+    }
+}
+
+/// Escape holds until the blur that follows it has been read.
+fn forget_cancel_after_blur(
+    cancelled: Query<Entity, (With<FeathersNumberInput>, With<EditCancelled>)>,
+    parents: Query<&ChildOf>,
+    focus: Res<InputFocus>,
+    mut commands: Commands,
+) {
+    let held = focus
+        .get()
+        .and_then(|focused| parents.get(focused).ok())
+        .map(ChildOf::parent);
+    for field in &cancelled {
+        if held != Some(field) {
+            commands.entity(field).try_remove::<EditCancelled>();
+        }
     }
 }
 
@@ -369,8 +468,13 @@ pub fn is_scrubbing_or_focused(world: &World, root: Entity, focus: Option<Entity
     world.get::<Scrubbing>(root).is_some() || is_focused_for_editing(world, root, focus)
 }
 
-/// Whether the text entry under `root` holds keyboard focus.
+/// Whether someone is typing into the field rooted at `root`. A field being
+/// dragged holds focus too, but its readout follows outside values.
 pub fn is_focused_for_editing(world: &World, root: Entity, focus: Option<Entity>) -> bool {
+    world.get::<Scrubbing>(root).is_none() && is_focused_for_typing(world, root, focus)
+}
+
+fn is_focused_for_typing(world: &World, root: Entity, focus: Option<Entity>) -> bool {
     let Some(focus) = focus else {
         return false;
     };

@@ -32,8 +32,9 @@ const SCRUB_CHIP_INPUT_WIDTH: f32 = 64.0;
 ///
 /// `kind` gives the chip its decimal places, the same number `FieldKind`
 /// gives a slider row's `SliderPrecision`, so a value shows the same digits in
-/// either shape. The chip emits `ValueChange<f32>`; read it with
-/// [`crate::number_input::NumberEdits`] to skip a blur that changed nothing.
+/// either shape. The chip emits `ValueChange<f32>` on drag ticks, at drag end
+/// and on every Enter or blur; read it with
+/// [`crate::number_input::NumberEdits`] to skip one that changed nothing.
 pub fn spawn_scrub_chip<C: Component>(
     commands: &mut Commands,
     parent: Entity,
