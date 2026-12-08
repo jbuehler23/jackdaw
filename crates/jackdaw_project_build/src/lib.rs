@@ -31,6 +31,7 @@ pub mod project_manifest;
 pub mod runtime_wiring;
 pub mod sdk_paths;
 pub mod shim;
+pub mod windows_crate;
 
 mod binary;
 mod build;
