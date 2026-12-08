@@ -1,6 +1,6 @@
 //! Interactive showcase for the editor color picker widget.
 //!
-//! Renders a colour swatch that opens the feathers colour picker, and prints
+//! Renders a color swatch that opens the feathers color picker, and prints
 //! each edit the picker reports.
 
 use bevy::feathers::FeathersPlugins;

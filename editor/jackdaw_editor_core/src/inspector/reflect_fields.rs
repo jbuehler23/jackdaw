@@ -1506,12 +1506,12 @@ pub(super) fn spawn_card_field_row(
     }
 }
 
-/// Where a colour field sends its edits: `(world, colour, edit)`. Held on the
+/// Where a color field sends its edits: `(world, color, edit)`. Held on the
 /// picker and called by [`on_color_picker_edit`].
 #[derive(Component)]
 struct ColorCommit(Box<dyn Fn(&mut World, Color, ColorEdit) + Send + Sync>);
 
-/// The field a colour picker in the inspector edits, so an undo or an outside
+/// The field a color picker in the inspector edits, so an undo or an outside
 /// write can be shown on it.
 #[derive(Component)]
 pub(crate) struct ColorFieldBinding {
@@ -1529,8 +1529,8 @@ pub(crate) enum ColorLabel<'a> {
     Column(&'a str),
 }
 
-/// A colour row under `parent`: its label, a swatch that opens the colour
-/// picker, and the hex of the colour. `commit` receives every edit of the
+/// A color row under `parent`: its label, a swatch that opens the color
+/// picker, and the hex of the color. `commit` receives every edit of the
 /// picker. Returns the picker.
 pub(crate) fn spawn_color_picker(
     commands: &mut Commands,
@@ -1642,7 +1642,7 @@ fn spawn_color_field(
                 &json,
                 "Set color on multiple entities",
             ),
-            ColorEdit::Restore => crate::commands::field_edit_cancel(world, &tp, &path, &json),
+            ColorEdit::Restore => crate::commands::field_edit_cancel(world, &tp, &path),
         }
     };
     let picker = spawn_color_picker(commands, parent, color, label, left_padding, commit);
@@ -1662,7 +1662,7 @@ fn spawn_color_field(
     });
 }
 
-/// The type path and field path a colour picker in the inspector edits.
+/// The type path and field path a color picker in the inspector edits.
 pub(crate) fn color_field_edited_by(world: &World, picker: Entity) -> Option<(&str, &str)> {
     world
         .get::<ColorFieldBinding>(picker)

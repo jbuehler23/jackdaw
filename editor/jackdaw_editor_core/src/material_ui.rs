@@ -599,7 +599,7 @@ pub(crate) fn on_material_checkbox_commit(
 // Colour and choice rows
 // ---------------------------------------------------------------------------
 
-/// The colour picker of a colour row and the colour it shows, read off the material, so an
+/// The color picker of a color row and the color it shows, read off the material, so an
 /// edit made on another surface can be shown on it.
 #[derive(Component)]
 struct MaterialColorBinding {
@@ -608,10 +608,10 @@ struct MaterialColorBinding {
     read_fn: fn(&StandardMaterial) -> Color,
 }
 
-/// A labeled colour row bound to a `StandardMaterial` colour field: a swatch that opens the
-/// colour picker, and the hex of the colour.
+/// A labeled color row bound to a `StandardMaterial` color field: a swatch that opens the
+/// color picker, and the hex of the color.
 ///
-/// `read` answers the colour as the field stores it and `write` receives the edited colour in
+/// `read` answers the color as the field stores it and `write` receives the edited color in
 /// that same space, so a linear field stays linear and an intensity above one survives.
 pub(crate) fn spawn_color_row(
     commands: &mut Commands,
@@ -628,7 +628,7 @@ pub(crate) fn spawn_color_row(
     let picker = commands
         .spawn_scene(color_picker(stored))
         .insert((
-            Tooltip::title("Edit colour"),
+            Tooltip::title("Edit color"),
             Hovered::default(),
             ChildOf(field.control),
         ))
@@ -1218,7 +1218,7 @@ fn set_base_color(material: &mut StandardMaterial, color: Color) {
     material.base_color = color;
 }
 
-/// `emissive` is the one colour field on `StandardMaterial` held as linear rather than sRGB.
+/// `emissive` is the one color field on `StandardMaterial` held as linear rather than sRGB.
 fn emissive(material: &StandardMaterial) -> Color {
     Color::LinearRgba(material.emissive)
 }
@@ -1677,7 +1677,7 @@ mod refresh_tests {
             .shown
     }
 
-    /// A colour row's binding and the picker it shows the colour on.
+    /// A color row's binding and the picker it shows the color on.
     fn color_row(app: &mut App, handle: Handle<StandardMaterial>) -> Entity {
         let picker = app
             .world_mut()
@@ -1719,7 +1719,7 @@ mod refresh_tests {
     }
 
     #[test]
-    fn an_edit_made_elsewhere_reaches_a_colour_row() {
+    fn an_edit_made_elsewhere_reaches_a_color_row() {
         let mut app = refresh_app();
         let handle = metallic_material(&mut app, 0.25);
         let picker = color_row(&mut app, handle.clone());
@@ -1734,7 +1734,7 @@ mod refresh_tests {
         assert_eq!(
             app.world()
                 .get::<bevy::feathers::controls::ColorInputValue>(picker)
-                .expect("the picker shows a colour")
+                .expect("the picker shows a color")
                 .0,
             Color::srgb(1.0, 0.0, 0.5),
         );

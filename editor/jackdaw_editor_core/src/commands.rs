@@ -191,15 +191,20 @@ fn apply_previewed_value(
     }
 }
 
-/// Put back `value`, the value a previewed gesture began from, and close the
-/// gesture without recording anything.
-pub(crate) fn field_edit_cancel(
-    world: &mut World,
-    type_path: &str,
-    field_path: &str,
-    value: &serde_json::Value,
-) {
-    field_edit_preview(world, type_path, field_path, value);
+/// Put back on every target of a previewed gesture the value it held when the
+/// gesture began, and close the gesture without recording anything.
+pub(crate) fn field_edit_cancel(world: &mut World, type_path: &str, field_path: &str) {
+    if crate::definition_assets::cancel_definition_field(world, type_path, field_path) {
+        return;
+    }
+    for target in field_edit_session_targets(world) {
+        match peek_live_at_begin(world, target, type_path, field_path) {
+            Some(start) => {
+                jackdaw_bsn::write_live_field(world, target, type_path, field_path, &start);
+            }
+            None => mirror_document_field(world, target, type_path, field_path),
+        }
+    }
     clear_field_edit_session(world, type_path, field_path);
 }
 

@@ -131,7 +131,7 @@ fn playing() -> Playing {
 }
 
 impl Playing {
-    /// The red slider of the [`Tint`] card's colour field, in its opened picker.
+    /// The red slider of the [`Tint`] card's color field, in its opened picker.
     fn red_slider(&mut self) -> Entity {
         let world = self.app.world_mut();
         let pickers: Vec<Entity> = world
@@ -142,7 +142,7 @@ impl Playing {
                     == Some((Tint::type_path(), "color"))
             })
             .collect();
-        assert_eq!(pickers.len(), 1, "one colour picker for the tint");
+        assert_eq!(pickers.len(), 1, "one color picker for the tint");
         open_color_picker(world, pickers[0]);
         settle(&mut self.app);
         let world = self.app.world_mut();

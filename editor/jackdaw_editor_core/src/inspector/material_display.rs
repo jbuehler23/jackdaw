@@ -418,7 +418,7 @@ mod surface_card_tests {
         fill_surface_card(app.world_mut(), body, handle);
         app.world_mut().flush();
 
-        // 4 numeric rows (Metallic, Roughness, Reflectance, IOR) plus 2 colour rows.
+        // 4 numeric rows (Metallic, Roughness, Reflectance, IOR) plus 2 color rows.
         let child_count = app
             .world()
             .get::<Children>(body)
@@ -431,7 +431,7 @@ mod surface_card_tests {
             .query_filtered::<(), With<bevy::feathers::controls::FeathersMenuPopup>>()
             .iter(app.world())
             .count();
-        assert_eq!(open_pickers, 0, "both colour pickers start closed");
+        assert_eq!(open_pickers, 0, "both color pickers start closed");
 
         // One MaterialFieldMarker per color picker (2 total).
         let marker_count = app

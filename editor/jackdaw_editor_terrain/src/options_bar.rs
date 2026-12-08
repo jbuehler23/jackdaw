@@ -585,7 +585,7 @@ fn spawn_color_paint_bar(
 
     let swatch = spawn_bar_group(commands, parent);
     commands.entity(swatch).insert((
-        Tooltip::title("Tint colour").with_description(
+        Tooltip::title("Tint color").with_description(
             "The colour the brush eases cells toward. Ctrl paints white, which is \
              the layer's identity and so its eraser.",
         ),

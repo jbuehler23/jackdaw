@@ -1,4 +1,4 @@
-//! A colour field in the generic card reads as a labelled swatch row.
+//! A color field in the generic card reads as a labeled swatch row.
 
 use bevy::prelude::*;
 

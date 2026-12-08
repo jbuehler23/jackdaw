@@ -1,7 +1,7 @@
-//! Colour fields, driven through the window's own pointer and key streams. A
-//! field is a swatch that opens the feathers colour picker: a whole drag and a
+//! Color fields, driven through the window's own pointer and key streams. A
+//! field is a swatch that opens the feathers color picker: a whole drag and a
 //! typed hex each leave one undo entry, opening and closing the picker leaves
-//! the stored colour as it was, Escape puts back what a drag moved, only hex is
+//! the stored color as it was, Escape puts back what a drag moved, only hex is
 //! typed, and undo shows up on the swatch.
 
 use crate::util;
@@ -9,35 +9,48 @@ use crate::util::OperatorResultExt as _;
 
 use bevy::feathers::controls::{
     ColorChannel, ColorInputValue, ColorSlider, ColorSwatchValue, FeathersColorPlane,
-    FeathersMenuPopup, FeathersNumberInput,
+    FeathersMenuButton, FeathersMenuPopup, FeathersNumberInput, FeathersSelect,
 };
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::text::EditableText;
 use bevy::ui::UiGlobalTransform;
+use bevy::ui_widgets::{MenuFocusState, MenuPopup, SliderValue};
 use bevy::window::{PrimaryWindow, WindowResolution};
 use jackdaw::commands::CommandHistory;
 use jackdaw::selection::Selection;
 use jackdaw::test_input::SyntheticInput;
 use jackdaw_feathers::color_picker::ColorPicker;
 
-/// A colour no 8-bit channel holds, so a rounded write would show.
+/// A color no 8-bit channel holds, so a rounded write would show.
 const START: Color = Color::Srgba(Srgba::new(0.123_456, 0.456_789, 0.789_012, 1.0));
 
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default)]
 struct Tint {
     color: Color,
+    finish: Finish,
 }
 
 impl Default for Tint {
     fn default() -> Self {
-        Self { color: START }
+        Self {
+            color: START,
+            finish: Finish::Matte,
+        }
     }
 }
 
-/// A light colour held linear and brighter than white, the way an emissive
-/// colour is.
+/// A choice the inspector shows as a dropdown.
+#[derive(Reflect, Clone, Copy, Default, PartialEq, Debug)]
+enum Finish {
+    #[default]
+    Matte,
+    Gloss,
+}
+
+/// A light color held linear and brighter than white, the way an emissive
+/// color is.
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default)]
 struct Glow {
@@ -74,6 +87,13 @@ fn run(app: &mut App, clause: &str) {
 /// An inspector drawn over the viewport, showing a block with a [`Tint`] and a
 /// [`Glow`].
 fn inspected_block() -> (App, Entity) {
+    let (app, blocks) = inspected_blocks(&[START]);
+    (app, blocks[0])
+}
+
+/// [`inspected_block`] for a block per tint, all of them selected, the first
+/// one primary.
+fn inspected_blocks(tints: &[Color]) -> (App, Vec<Entity>) {
     let mut app = util::editor_test_app();
     app.register_type::<Tint>().register_type::<Glow>();
     {
@@ -104,16 +124,26 @@ fn inspected_block() -> (App, Entity) {
         .resource_mut::<NextState<jackdaw::AppState>>()
         .set(jackdaw::AppState::Editor);
     app.update();
-    let block = app
-        .world_mut()
-        .spawn((Name::new("block"), Tint::default(), Glow::default()))
-        .id();
-    jackdaw::scene_io::register_entity_in_ast(app.world_mut(), block);
-    app.world_mut().resource_mut::<Selection>().entities = vec![block];
+    let blocks: Vec<Entity> = tints
+        .iter()
+        .map(|&color| {
+            let block = app
+                .world_mut()
+                .spawn((
+                    Name::new("block"),
+                    Tint { color, ..default() },
+                    Glow::default(),
+                ))
+                .id();
+            jackdaw::scene_io::register_entity_in_ast(app.world_mut(), block);
+            block
+        })
+        .collect();
+    app.world_mut().resource_mut::<Selection>().entities = blocks.clone();
     settle(&mut app);
     run(&mut app, "inspector.card name=Tint open=true");
     run(&mut app, "inspector.card name=Glow open=true");
-    (app, block)
+    (app, blocks)
 }
 
 fn picker_of(app: &mut App, type_path: &str) -> Entity {
@@ -126,7 +156,7 @@ fn picker_of(app: &mut App, type_path: &str) -> Entity {
         .find(|entity| {
             jackdaw::inspector::field_edited_by(app.world(), *entity) == Some((type_path, "color"))
         })
-        .unwrap_or_else(|| panic!("no colour picker writes {type_path}"))
+        .unwrap_or_else(|| panic!("no color picker writes {type_path}"))
 }
 
 fn tint_picker(app: &mut App) -> Entity {
@@ -164,7 +194,7 @@ fn drawn(app: &App, entity: Entity) -> bool {
 }
 
 /// Where the middle of `entity` is drawn, in window logical pixels.
-fn centre_of(app: &App, entity: Entity) -> Vec2 {
+fn center_of(app: &App, entity: Entity) -> Vec2 {
     let transform = app
         .world()
         .get::<UiGlobalTransform>(entity)
@@ -198,12 +228,12 @@ fn open_popup(app: &App, picker: Entity) -> Option<Entity> {
 }
 
 fn open(app: &mut App, picker: Entity) -> Entity {
-    let at = centre_of(app, picker);
+    let at = center_of(app, picker);
     pointer(app, at, "click");
     open_popup(app, picker).expect("a click on the swatch opens the picker")
 }
 
-/// The colour plane the picker shows.
+/// The color plane the picker shows.
 fn plane(app: &App, popup: Entity) -> Entity {
     descendants(app, popup)
         .into_iter()
@@ -231,12 +261,20 @@ fn hex_entry(app: &App, popup: Entity) -> Entity {
 
 /// The text entry of the picker's red channel field, the topmost one drawn.
 fn red_entry(app: &App, popup: Entity) -> Entity {
-    let field = descendants(app, popup)
+    channel_entry(app, popup, 0)
+}
+
+/// The text entry of the picker's channel field `row`, counted from the top.
+fn channel_entry(app: &App, popup: Entity, row: usize) -> Entity {
+    let mut fields: Vec<Entity> = descendants(app, popup)
         .into_iter()
         .filter(|entity| {
             app.world().get::<FeathersNumberInput>(*entity).is_some() && drawn(app, *entity)
         })
-        .min_by(|a, b| centre_of(app, *a).y.total_cmp(&centre_of(app, *b).y))
+        .collect();
+    fields.sort_by(|a, b| center_of(app, *a).y.total_cmp(&center_of(app, *b).y));
+    let field = *fields
+        .get(row)
         .expect("the picker shows its channel fields");
     descendants(app, field)
         .into_iter()
@@ -245,19 +283,83 @@ fn red_entry(app: &App, popup: Entity) -> Entity {
 }
 
 fn alpha_slider(app: &App, popup: Entity) -> Entity {
+    slider(app, popup, ColorChannel::Alpha)
+}
+
+fn slider(app: &App, popup: Entity, channel: ColorChannel) -> Entity {
     descendants(app, popup)
         .into_iter()
         .find(|entity| {
             app.world()
                 .get::<ColorSlider>(*entity)
-                .is_some_and(|slider| matches!(slider.channel, ColorChannel::Alpha))
+                .is_some_and(|slider| {
+                    std::mem::discriminant(&slider.channel) == std::mem::discriminant(&channel)
+                })
+                && drawn(app, *entity)
         })
-        .expect("the picker shows an alpha slider")
+        .expect("the picker shows a slider for the channel")
+}
+
+/// The drawn node under `root` whose text reads `label`.
+fn labeled(app: &App, root: Entity, label: &str) -> Entity {
+    descendants(app, root)
+        .into_iter()
+        .find(|entity| {
+            app.world()
+                .get::<Text>(*entity)
+                .is_some_and(|text| text.0 == label)
+                && drawn(app, *entity)
+        })
+        .unwrap_or_else(|| panic!("nothing under {root} reads {label:?}"))
+}
+
+/// Type `text` into the entry at `entry` and press Enter.
+fn type_into(app: &mut App, entry: Entity, text: &str) {
+    let at = center_of(app, entry);
+    pointer(app, at, "click");
+    run(app, "input.key key=KeyA mods=ctrl");
+    run(app, &format!("input.text text={}", spelled(text)));
+    run(app, "input.key key=Enter");
+}
+
+fn document_tint(app: &App, block: Entity) -> Option<jackdaw_bsn::BsnValue> {
+    let ast = app.world().resource::<jackdaw_bsn::SceneBsnAst>();
+    let node = ast.ast_for(block)?;
+    jackdaw_bsn::get_bsn_field(ast, node, Tint::type_path(), "color")
+}
+
+/// The dropdown the [`Tint`] card shows for its finish, and its list.
+fn finish_dropdown(app: &mut App) -> (Entity, Entity) {
+    let mut selects = app
+        .world_mut()
+        .query_filtered::<Entity, With<FeathersSelect>>();
+    let selects: Vec<Entity> = selects.iter(app.world()).collect();
+    let select = selects
+        .into_iter()
+        .find(|select| {
+            descendants(app, *select).into_iter().any(|entity| {
+                app.world()
+                    .get::<Text>(entity)
+                    .is_some_and(|text| text.0 == "Matte")
+            })
+        })
+        .expect("the tint card shows its finish as a dropdown");
+    let list = descendants(app, select)
+        .into_iter()
+        .find(|entity| app.world().get::<MenuPopup>(*entity).is_some())
+        .expect("the dropdown holds its list");
+    (select, list)
+}
+
+fn menu_is_open(app: &App, list: Entity) -> bool {
+    app.world()
+        .get::<MenuFocusState>(list)
+        .is_some_and(|state| *state != MenuFocusState::Closed)
 }
 
 /// Press on the plane and move across it, without letting go.
 fn drag_and_hold(app: &mut App, popup: Entity) -> Vec2 {
-    let at = centre_of(app, plane(app, popup));
+    let at = center_of(app, plane(app, popup));
     pointer(app, at, "press");
     for step in 1..=6 {
         pointer(
@@ -270,7 +372,7 @@ fn drag_and_hold(app: &mut App, popup: Entity) -> Vec2 {
 }
 
 fn type_hex(app: &mut App, popup: Entity, text: &str) {
-    let at = centre_of(app, hex_entry(app, popup));
+    let at = center_of(app, hex_entry(app, popup));
     pointer(app, at, "click");
     run(app, "input.key key=KeyA mods=ctrl");
     run(app, &format!("input.text text={}", spelled(text)));
@@ -311,15 +413,15 @@ fn a_typed_hex_commits_once() {
 }
 
 #[test]
-fn opening_and_closing_the_picker_leaves_the_colour_as_it_was() {
+fn opening_and_closing_the_picker_leaves_the_color_as_it_was() {
     let (mut app, block) = inspected_block();
     let picker = tint_picker(&mut app);
     let before = undo_depth(&app);
 
     let popup = open(&mut app, picker);
-    let at = centre_of(&app, red_entry(&app, popup));
+    let at = center_of(&app, red_entry(&app, popup));
     pointer(&mut app, at, "click");
-    let at = centre_of(&app, hex_entry(&app, popup));
+    let at = center_of(&app, hex_entry(&app, popup));
     pointer(&mut app, at, "click");
     run(&mut app, "input.key key=Enter");
     run(&mut app, "input.key key=Escape");
@@ -329,7 +431,7 @@ fn opening_and_closing_the_picker_leaves_the_colour_as_it_was() {
     pointer(&mut app, Vec2::new(1200.0, 900.0), "click");
     assert!(popup_closed(&app, picker), "a click outside closes it");
 
-    assert_eq!(tint(&app, block), START, "not a bit of the colour moved");
+    assert_eq!(tint(&app, block), START, "not a bit of the color moved");
     assert_eq!(undo_depth(&app), before);
 }
 
@@ -338,7 +440,7 @@ fn popup_closed(app: &App, picker: Entity) -> bool {
 }
 
 #[test]
-fn escape_in_the_middle_of_a_drag_puts_the_colour_back() {
+fn escape_in_the_middle_of_a_drag_puts_the_color_back() {
     let (mut app, block) = inspected_block();
     let picker = tint_picker(&mut app);
     let before = undo_depth(&app);
@@ -356,7 +458,7 @@ fn escape_in_the_middle_of_a_drag_puts_the_colour_back() {
             .get::<ColorInputValue>(picker)
             .map(|shown| shown.0),
         Some(START),
-        "the swatch shows the colour put back"
+        "the swatch shows the color put back"
     );
 }
 
@@ -373,7 +475,7 @@ fn the_hex_entry_takes_hex_digits_only() {
     }
     assert_eq!(undo_depth(&app), before);
 
-    let at = centre_of(&app, hex_entry(&app, popup));
+    let at = center_of(&app, hex_entry(&app, popup));
     pointer(&mut app, at, "click");
     run(&mut app, "input.key key=KeyA mods=ctrl");
     run(&mut app, &format!("input.text text={}", spelled("x#f0x8")));
@@ -389,7 +491,7 @@ fn the_hex_entry_takes_hex_digits_only() {
 }
 
 #[test]
-fn undo_shows_the_old_colour_on_the_swatch() {
+fn undo_shows_the_old_color_on_the_swatch() {
     let (mut app, block) = inspected_block();
     let picker = tint_picker(&mut app);
     let popup = open(&mut app, picker);
@@ -414,7 +516,7 @@ fn undo_shows_the_old_colour_on_the_swatch() {
 }
 
 #[test]
-fn a_colour_brighter_than_white_survives_the_picker() {
+fn a_color_brighter_than_white_survives_the_picker() {
     let (mut app, block) = inspected_block();
     let picker = picker_of(&mut app, Glow::type_path());
     let stored = glow(&app, block);
@@ -432,7 +534,7 @@ fn a_colour_brighter_than_white_survives_the_picker() {
     let popup_again = open(&mut app, picker);
     assert_ne!(popup, popup_again);
     let slider = alpha_slider(&app, popup_again);
-    let at = centre_of(&app, slider);
+    let at = center_of(&app, slider);
     pointer(&mut app, at, "click");
 
     assert_eq!(undo_depth(&app), before + 1, "the alpha click is one entry");
@@ -451,7 +553,7 @@ fn a_colour_brighter_than_white_survives_the_picker() {
 fn only_a_primary_click_opens_the_picker() {
     let (mut app, _block) = inspected_block();
     let picker = tint_picker(&mut app);
-    let at = centre_of(&app, picker);
+    let at = center_of(&app, picker);
     run(
         &mut app,
         &format!(
@@ -461,4 +563,150 @@ fn only_a_primary_click_opens_the_picker() {
     );
     assert!(popup_closed(&app, picker), "a right click leaves it closed");
     open(&mut app, picker);
+}
+
+#[test]
+fn a_second_click_on_the_swatch_closes_the_picker() {
+    let (mut app, _block) = inspected_block();
+    let picker = tint_picker(&mut app);
+    open(&mut app, picker);
+    let at = center_of(&app, picker);
+    pointer(&mut app, at, "click");
+    assert!(popup_closed(&app, picker));
+}
+
+#[test]
+fn escape_in_the_middle_of_a_drag_puts_back_each_selected_color() {
+    let other = Color::srgb(0.9, 0.1, 0.3);
+    let (mut app, blocks) = inspected_blocks(&[START, other]);
+    let documented: Vec<_> = blocks
+        .iter()
+        .map(|block| document_tint(&app, *block))
+        .collect();
+    let picker = tint_picker(&mut app);
+    let before = undo_depth(&app);
+    let popup = open(&mut app, picker);
+
+    let end = drag_and_hold(&mut app, popup);
+    assert_ne!(tint(&app, blocks[1]), other, "the drag previews on both");
+    run(&mut app, "input.key key=Escape");
+    pointer(&mut app, end, "release");
+
+    assert_eq!(tint(&app, blocks[0]), START);
+    assert_eq!(tint(&app, blocks[1]), other, "each keeps its own color");
+    assert_eq!(undo_depth(&app), before);
+    let after: Vec<_> = blocks
+        .iter()
+        .map(|block| document_tint(&app, *block))
+        .collect();
+    assert_eq!(after, documented, "the document was never written");
+}
+
+#[test]
+fn leaving_a_channel_field_keeps_a_color_brighter_than_white() {
+    let (mut app, block) = inspected_block();
+    let picker = picker_of(&mut app, Glow::type_path());
+    let stored = glow(&app, block);
+    let before = undo_depth(&app);
+
+    let popup = open(&mut app, picker);
+    let at = center_of(&app, channel_entry(&app, popup, 1));
+    pointer(&mut app, at, "click");
+    let at = center_of(&app, channel_entry(&app, popup, 0));
+    pointer(&mut app, at, "click");
+    run(&mut app, "input.key key=Escape");
+    assert!(popup_closed(&app, picker), "Escape closes the picker");
+    assert_eq!(glow(&app, block), stored, "not a bit of the color moved");
+    assert_eq!(undo_depth(&app), before);
+
+    let popup = open(&mut app, picker);
+    let green = channel_entry(&app, popup, 1);
+    type_into(&mut app, green, "100");
+    assert_eq!(undo_depth(&app), before + 1, "one typed channel, one entry");
+    let Color::LinearRgba(edited) = glow(&app, block) else {
+        panic!("the field stays linear: {:?}", glow(&app, block));
+    };
+    assert!((edited.red - 4.0).abs() < 1e-3, "red stays: {edited:?}");
+    assert!(
+        (edited.green - LinearRgba::from(Srgba::new(0.0, 100.0 / 255.0, 0.0, 1.0)).green).abs()
+            < 1e-3,
+        "green is what was typed: {edited:?}"
+    );
+}
+
+#[test]
+fn hue_holds_when_saturation_drops_to_nothing() {
+    let (mut app, block) = inspected_block();
+    let picker = tint_picker(&mut app);
+    let popup = open(&mut app, picker);
+    let at = center_of(&app, labeled(&app, popup, "HSL"));
+    pointer(&mut app, at, "click");
+    let hue = |app: &App| {
+        app.world()
+            .get::<SliderValue>(slider(app, popup, ColorChannel::HslHue))
+            .expect("the hue slider holds a value")
+            .0
+    };
+    let hue_before = hue(&app);
+    assert!(hue_before > 1.0, "the start color has a hue: {hue_before}");
+
+    let at = center_of(&app, slider(&app, popup, ColorChannel::HslSaturation));
+    pointer(&mut app, at, "press");
+    pointer(&mut app, at - Vec2::new(60.0, 0.0), "move");
+    pointer(&mut app, at - Vec2::new(400.0, 0.0), "move");
+    pointer(&mut app, at - Vec2::new(400.0, 0.0), "release");
+
+    let gray = Srgba::from(tint(&app, block));
+    assert!(
+        (gray.red - gray.green).abs() < 1e-3 && (gray.green - gray.blue).abs() < 1e-3,
+        "saturation went to nothing: {gray:?}"
+    );
+    assert!(
+        (hue(&app) - hue_before).abs() < 0.5,
+        "hue {} held at {hue_before}",
+        hue(&app)
+    );
+}
+
+#[test]
+fn a_channel_typed_between_two_readings_still_commits() {
+    let (mut app, blocks) = inspected_blocks(&[Color::srgb(0.5, 0.0, 0.0)]);
+    let picker = tint_picker(&mut app);
+    let before = undo_depth(&app);
+    let popup = open(&mut app, picker);
+
+    let red = red_entry(&app, popup);
+    type_into(&mut app, red, "128");
+
+    assert_eq!(undo_depth(&app), before + 1);
+    assert_eq!(tint(&app, blocks[0]), Color::srgb(128.0 / 255.0, 0.0, 0.0));
+}
+
+#[test]
+fn escape_clears_the_selection_beside_a_closed_dropdown() {
+    let (mut app, _block) = inspected_block();
+    let (_, list) = finish_dropdown(&mut app);
+    assert!(!menu_is_open(&app, list));
+
+    run(&mut app, "input.key key=Escape");
+
+    assert!(app.world().resource::<Selection>().entities.is_empty());
+}
+
+#[test]
+fn escape_in_an_open_dropdown_closes_it_and_keeps_the_selection() {
+    let (mut app, block) = inspected_block();
+    let (select, list) = finish_dropdown(&mut app);
+    let button = descendants(&app, select)
+        .into_iter()
+        .find(|entity| app.world().get::<FeathersMenuButton>(*entity).is_some())
+        .expect("the dropdown has a button");
+    let at = center_of(&app, button);
+    pointer(&mut app, at, "click");
+    assert!(menu_is_open(&app, list), "the click opens the list");
+
+    run(&mut app, "input.key key=Escape");
+
+    assert!(!menu_is_open(&app, list), "Escape closes the list");
+    assert_eq!(app.world().resource::<Selection>().entities, vec![block]);
 }

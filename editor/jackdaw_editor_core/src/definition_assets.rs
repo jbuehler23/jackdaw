@@ -1047,6 +1047,28 @@ pub(crate) fn preview_definition_field(
     write_field(world, &path, type_path, field_path, new_json)
 }
 
+/// Put back what the field of the open asset held before a drag's first tick,
+/// without an undo entry. Whether an open asset holds the field.
+pub(crate) fn cancel_definition_field(
+    world: &mut World,
+    type_path: &str,
+    field_path: &str,
+) -> bool {
+    let Some(entity) = open_edit_of(world, type_path) else {
+        return false;
+    };
+    let Some(path) = world
+        .get::<DefinitionAssetEdit>(entity)
+        .map(|edit| edit.path.clone())
+    else {
+        return false;
+    };
+    if let Some(baseline) = take_baseline(world, type_path, field_path) {
+        write_field(world, &path, type_path, field_path, &baseline);
+    }
+    true
+}
+
 /// Record what the field held before a drag's first tick.
 fn remember_baseline(world: &mut World, entity: Entity, type_path: &str, field_path: &str) {
     let field = (type_path.to_string(), field_path.to_string());

@@ -1,18 +1,18 @@
-//! Editor behaviour on top of `bevy::feathers`' `FeathersColorInput`.
+//! Editor behavior on top of `bevy::feathers`' `FeathersColorInput`.
 //!
 //! The input emits `ValueChange<Color>` with `is_final == false` on every drag
 //! tick and `is_final == true` when a drag ends or a value is typed or picked.
 //! Its number and hex fields send a final change on blur and Enter whether or
 //! not anything was typed, and a press that never becomes a drag sends no final
-//! change at all. [`ColorPickerEdit`] tells the picker's owner which colours to
+//! change at all. [`ColorPickerEdit`] tells the picker's owner which colors to
 //! preview, commit or put back, so a blur that changed nothing records nothing
-//! and Escape in the middle of a drag puts back the colour it began from.
+//! and Escape in the middle of a drag puts back the color it began from.
 
 use std::collections::HashSet;
 
 use bevy::feathers::controls::{
     ColorInputMode, ColorInputSettings, ColorInputValue, FeathersColorInput, FeathersMenuPopup,
-    FeathersNumberInput,
+    FeathersNumberInput, HardLimit,
 };
 use bevy::input::{
     ButtonState,
@@ -22,7 +22,7 @@ use bevy::input_focus::{FocusedInput, InputFocus, tab_navigation::NavAction};
 use bevy::picking::pointer::PointerPressState;
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, EditableTextSystems};
-use bevy::ui_widgets::{MenuAction, MenuEvent, ValueChange};
+use bevy::ui_widgets::{MenuAction, MenuEvent, NumericValue, ValueChange};
 
 use crate::number_input::{NumberEdit, NumberEdits};
 
@@ -51,11 +51,11 @@ pub fn plugin(app: &mut App) {
 #[derive(Component, Default, Clone)]
 pub struct ColorPicker;
 
-/// A picker that shows its colour but takes no edit.
+/// A picker that shows its color but takes no edit.
 #[derive(Component, Default, Clone)]
 pub struct ColorPickerReadOnly;
 
-/// A colour picker showing `color`. Its owner observes [`ColorPickerEdit`] on
+/// A color picker showing `color`. Its owner observes [`ColorPickerEdit`] on
 /// it and puts outside changes in with [`show_color`].
 pub fn color_picker(color: Color) -> impl Scene {
     bsn! {
@@ -65,19 +65,19 @@ pub fn color_picker(color: Color) -> impl Scene {
     }
 }
 
-/// What a change on a colour picker asks of its owner.
+/// What a change on a color picker asks of its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorEdit {
     /// A drag tick: show it live, record nothing.
     Preview,
-    /// A finished drag, or a typed or picked colour: record it.
+    /// A finished drag, or a typed or picked color: record it.
     Commit,
-    /// A drag was dropped: put back the colour it began from and record
+    /// A drag was dropped: put back the color it began from and record
     /// nothing.
     Restore,
 }
 
-/// A colour picked on the picker `entity`. See [`ColorEdit`].
+/// A color picked on the picker `entity`. See [`ColorEdit`].
 #[derive(EntityEvent, Clone, Copy, Debug)]
 pub struct ColorPickerEdit {
     pub entity: Entity,
@@ -85,16 +85,18 @@ pub struct ColorPickerEdit {
     pub edit: ColorEdit,
 }
 
-/// The colour a picker showed when a drag over it began. Present from the
+/// The color a picker showed when a drag over it began. Present from the
 /// first drag tick until the drag settles.
 #[derive(Component, Clone, Copy)]
 struct ColorGesture(Color);
 
-/// Pickers whose next final change is no edit, and pickers whose popup Escape
-/// closed.
+/// Pickers whose final changes this frame are no edit, pickers whose final
+/// changes this frame come from a channel field or slider, and pickers whose
+/// popup Escape closed.
 #[derive(Resource, Default)]
 struct HeldFinals {
     unchanged: HashSet<Entity>,
+    from_channel: HashSet<Entity>,
     cancelled: HashSet<Entity>,
 }
 
@@ -108,7 +110,7 @@ pub fn hex_of(color: Color) -> String {
     Srgba::from(color).to_hex()
 }
 
-/// `color` in the colour space `like` is held in, so an edit keeps the space a
+/// `color` in the color space `like` is held in, so an edit keeps the space a
 /// field stores.
 pub fn in_space_of(color: Color, like: Color) -> Color {
     match like {
@@ -134,7 +136,7 @@ pub fn show_color(world: &mut World, picker: Entity, color: Color) {
     let Some(&ColorInputValue(shown)) = world.get::<ColorInputValue>(picker) else {
         return;
     };
-    if shown == color || world.get::<ColorGesture>(picker).is_some() {
+    if same_color(shown, color) || world.get::<ColorGesture>(picker).is_some() {
         return;
     }
     if let Some(focus) = world.resource::<InputFocus>().get()
@@ -144,6 +146,20 @@ pub fn show_color(world: &mut World, picker: Entity, color: Color) {
         return;
     }
     world.entity_mut(picker).insert(ColorInputValue(color));
+}
+
+/// Whether `a` and `b` are one color, whatever spaces they are held in. A
+/// picker keeps its hue and saturation only while it is not told the color
+/// again in another space.
+fn same_color(a: Color, b: Color) -> bool {
+    if a == b {
+        return true;
+    }
+    let a = LinearRgba::from(a).to_f32_array();
+    let b = LinearRgba::from(b).to_f32_array();
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()).max(1.0))
 }
 
 /// Whether the popup of `picker` is open.
@@ -187,7 +203,7 @@ fn on_color_change(
         ),
         With<ColorPicker>,
     >,
-    mut held: ResMut<HeldFinals>,
+    held: Res<HeldFinals>,
     mut commands: Commands,
 ) {
     let picker = change.source;
@@ -198,8 +214,10 @@ fn on_color_change(
         return;
     }
     let color = change.value;
-    let unchanged = change.is_final && held.unchanged.remove(&picker);
-    let settled_unmoved = change.is_final && gesture.is_none() && reads_as(color, shown);
+    let unchanged = change.is_final && held.unchanged.contains(&picker);
+    let settled_unmoved = change.is_final
+        && gesture.is_none()
+        && (color == shown || (!held.from_channel.contains(&picker) && reads_as_hex(color, shown)));
     if read_only || unchanged || settled_unmoved {
         commands.entity(picker).try_insert(ColorInputValue(shown));
         return;
@@ -244,32 +262,41 @@ fn restore(commands: &mut Commands, picker: Entity, start: Color) {
     });
 }
 
-/// A number field in a picker that was left or entered without a change.
+/// A number field in a picker that was left or entered without a change. A
+/// field shows a channel above its limit as the limit, and sends that limit
+/// when it is left.
 fn hold_unchanged_channel(
     change: On<ValueChange<f32>>,
     edits: NumberEdits,
+    limits: Query<(&NumericValue, &HardLimit)>,
     parents: Query<&ChildOf>,
     pickers: Query<(), With<ColorPicker>>,
     mut held: ResMut<HeldFinals>,
 ) {
-    if !change.is_final
-        || edits.read(change.source, f64::from(change.value), true) != NumberEdit::Ignore
-    {
+    if !change.is_final {
         return;
     }
-    if let Some(picker) = parents
+    let Some(picker) = parents
         .iter_ancestors(change.source)
         .find(|ancestor| pickers.contains(*ancestor))
+    else {
+        return;
+    };
+    held.from_channel.insert(picker);
+    let shown_at_limit = limits
+        .get(change.source)
+        .is_ok_and(|(shown, limit)| limit.0.clamp(*shown).as_f64() == f64::from(change.value));
+    if shown_at_limit
+        || edits.read(change.source, f64::from(change.value), true) == NumberEdit::Ignore
     {
         held.unchanged.insert(picker);
     }
 }
 
-/// Whether `color` is what the picker's hex entry reads for `shown`. The hex
-/// entry sends that rounded colour as a final change when it is left or
-/// entered untouched.
-fn reads_as(color: Color, shown: Color) -> bool {
-    color == shown || Srgba::hex(hex_of(shown)).is_ok_and(|read| Color::from(read) == color)
+/// Whether `color` is what the hex entry reads for `shown`. The hex entry sends
+/// that rounded color as a final change when it is entered or left untouched.
+fn reads_as_hex(color: Color, shown: Color) -> bool {
+    Srgba::hex(hex_of(shown)).is_ok_and(|read| Color::from(read) == color)
 }
 
 /// Escape closes the popup. A drag under way goes back to where it began, and
@@ -307,8 +334,9 @@ fn forget_closed_popup(
 }
 
 fn forget_unread_holds(mut held: ResMut<HeldFinals>) {
-    if !held.unchanged.is_empty() {
+    if !held.unchanged.is_empty() || !held.from_channel.is_empty() {
         held.unchanged.clear();
+        held.from_channel.clear();
     }
 }
 
@@ -333,7 +361,7 @@ fn settle_released_gestures(
     }
 }
 
-/// Keeps out of a picker's hex entry every character a hex colour cannot hold.
+/// Keeps out of a picker's hex entry every character a hex color cannot hold.
 fn mark_hex_entries(
     texts: Query<(Entity, &ChildOf), (Added<EditableText>, Without<EditableTextFilter>)>,
     numbers: Query<(), With<FeathersNumberInput>>,
@@ -392,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_readout_shows_alpha_only_when_the_colour_is_not_opaque() {
+    fn a_readout_shows_alpha_only_when_the_color_is_not_opaque() {
         assert_eq!(hex_of(Color::srgb(1.0, 0.0, 0.5)), "#FF0080");
         assert_eq!(hex_of(Color::srgba(1.0, 0.0, 0.5, 0.5)), "#FF008080");
     }
