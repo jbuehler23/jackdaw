@@ -27,7 +27,7 @@ use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_feathers::{segmented, tokens};
 use jackdaw_input::prelude::{ContextActivity, ContextPriority, InputContext};
 use jackdaw_panels::area::DockWindow;
-use jackdaw_panels::tree::{DockTree, TabId};
+use jackdaw_panels::tree::TabId;
 use jackdaw_scene_types::{Tilemap, TilemapLayerKind};
 use jackdaw_tilemap::{
     Coverage, LayoutTemplate, Placement, ShapeTurn, Suggestion, TerrainId, TilesetSetup,
@@ -393,19 +393,14 @@ pub(crate) fn edit_tileset(world: &mut World, path: &str) {
 fn open_tab(world: &mut World, path: &str) -> Result<String, String> {
     let (path, _) = open_tileset(world, path)?;
     let payload = path.to_string_lossy().into_owned();
-    let open = (world.resource::<DockTree>().tabs())
-        .find(|(_, t)| t.window_id == TILESET_WINDOW_ID && t.payload.as_deref() == Some(&payload))
-        .map(|(leaf, t)| (leaf, t.id));
-    if let Some((leaf, tab)) = open {
-        world.resource_mut::<DockTree>().set_active(leaf, tab);
+    let open = jackdaw_panels::DockView::of(world)
+        .and_then(|dock| dock.document_tab(TILESET_WINDOW_ID, &payload));
+    if let Some(tab) = open {
+        jackdaw_panels::dock::activate(world, tab);
         return Ok(format!("{payload} is in front"));
     }
-    let tab = jackdaw_editor_core::open_window_in_default_area(world, TILESET_WINDOW_ID)
+    jackdaw_panels::dock::open_document(world, TILESET_WINDOW_ID, &payload)
         .ok_or("no dock area takes the Tileset window")?;
-    let mut tree = world.resource_mut::<DockTree>();
-    let entry = tree.tab_mut(tab).ok_or("the new tab is gone")?;
-    entry.title = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    entry.payload = Some(payload.clone());
     (world.resource_mut::<TilesetDockViews>().0).insert(payload.clone(), DockView::default());
     Ok(format!("{payload} opened"))
 }
@@ -435,10 +430,12 @@ pub(crate) fn tileset_id(world: &mut World, path: &str) -> Result<AssetId<Tilese
 }
 
 fn build_dock(world: &mut World, parent: Entity) {
-    let Some(tab) = world.get::<DockWindow>(parent).map(|w| w.tab_id) else {
+    let Some((tab, panel)) = world.get::<DockWindow>(parent).map(|w| (w.tab_id, w.tab())) else {
         return;
     };
-    let path = (world.resource::<DockTree>().tab(tab)).and_then(|t| t.payload.clone());
+    let path = jackdaw_panels::DockView::of(world)
+        .and_then(|dock| dock.payload_of(panel))
+        .map(str::to_string);
     let root = world
         .spawn((
             TilesetDock {
@@ -1758,8 +1755,9 @@ fn prune_views(
         return;
     };
     commands.queue(move |world: &mut World| {
-        let shown = (world.resource::<DockTree>().tabs())
-            .any(|(_, t)| t.window_id == TILESET_WINDOW_ID && t.payload.as_deref() == Some(&path));
+        let shown = jackdaw_panels::DockView::of(world)
+            .and_then(|dock| dock.document_tab(TILESET_WINDOW_ID, &path))
+            .is_some();
         if !shown {
             world.resource_mut::<TilesetDockViews>().0.remove(&path);
         }
@@ -2153,14 +2151,11 @@ pub(crate) fn refill_all(world: &mut World) {
 
 /// The tileset of a Tileset tab in front of its dock area.
 pub(crate) fn front_tileset(world: &World) -> Option<String> {
-    let tree = world.resource::<DockTree>();
-    (tree.tabs())
-        .filter(|(_, t)| t.window_id == TILESET_WINDOW_ID)
-        .find(|(leaf, t)| {
-            (tree.get(*leaf).and_then(|node| node.as_leaf()))
-                .is_some_and(|l| l.active == Some(t.id))
-        })
-        .and_then(|(_, t)| t.payload.clone())
+    let dock = jackdaw_panels::DockView::of(world)?;
+    (dock.tabs_of(TILESET_WINDOW_ID))
+        .find(|tab| dock.is_in_front(*tab))
+        .and_then(|tab| dock.payload_of(tab))
+        .map(str::to_string)
 }
 
 /// The tileset dock holding the keyboard focus.

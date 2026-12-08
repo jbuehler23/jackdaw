@@ -377,11 +377,10 @@ fn frame_all_available(
     cameras: Query<Entity, With<MainViewportCamera>>,
     hover_map: Res<bevy::picking::hover::HoverMap>,
     parents: Query<&ChildOf>,
-    tree: Res<jackdaw_panels::tree::DockTree>,
-    contents: Query<(Entity, &jackdaw_panels::area::DockTabContent)>,
+    dock: jackdaw_panels::Dock,
     viewports: Query<&crate::viewport_host::ViewportHost>,
 ) -> bool {
-    if crate::viewport_2d::focused_viewport_mode(&hover_map, &parents, &tree, &contents, &viewports)
+    if crate::viewport_2d::focused_viewport_mode(&hover_map, &parents, &dock, &viewports)
         != Some(crate::viewport_host::ViewportMode::ThreeD)
     {
         return false;

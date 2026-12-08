@@ -188,29 +188,7 @@ pub fn focus_viewport(world: &mut World, mode: ViewportMode) {
 /// Bring the viewport's tab forward, reporting whether the dock had one to
 /// bring.
 fn front_viewport_tab(world: &mut World) -> bool {
-    use jackdaw_panels::tree::{DockNode, DockTree};
-
-    let Some(mut tree) = world.get_resource_mut::<DockTree>() else {
-        return false;
-    };
-    let Some(leaf_id) = tree.find_leaf_with_window(crate::viewport::VIEWPORT_WINDOW_ID) else {
-        return false;
-    };
-    let Some(leaf) = tree.get(leaf_id).and_then(DockNode::as_leaf) else {
-        return false;
-    };
-    let Some(tab) = leaf
-        .tabs()
-        .find_map(|(window, tab)| (window == crate::viewport::VIEWPORT_WINDOW_ID).then_some(tab))
-    else {
-        return false;
-    };
-    // `set_active` writes unconditionally, and any write to the `DockTree`
-    // re-runs the reconciler over the whole tree.
-    if leaf.active != Some(tab) {
-        tree.set_active(leaf_id, tab);
-    }
-    true
+    jackdaw_panels::dock::front_window(world, crate::viewport::VIEWPORT_WINDOW_ID)
 }
 
 /// Honour a held request once the dock has a viewport leaf to honour it on, and

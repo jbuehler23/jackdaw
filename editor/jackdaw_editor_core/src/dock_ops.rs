@@ -3,10 +3,10 @@
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use jackdaw_api::prelude::*;
-use jackdaw_panels::PanelGroup;
 use jackdaw_panels::area::{DockTab, DockTabCloseButton};
 use jackdaw_panels::reconcile::NodeBinding;
-use jackdaw_panels::tree::{DockNode, DockTree, NodeId, SplitAxis, TabId};
+use jackdaw_panels::tree::{DockNode, DockTree, NodeId, SplitAxis};
+use jackdaw_panels::{PanelGroup, PanelTab};
 
 pub struct DockOpsPlugin;
 
@@ -31,13 +31,13 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
 )]
 pub(crate) fn dock_close_tab(
     In(params): In<OperatorParameters>,
-    mut tree: ResMut<DockTree>,
+    world: &mut World,
 ) -> OperatorResult {
     let Some(tab_id) = params.as_int("tab_id") else {
         warn!("dock.close_tab: missing 'tab_id' parameter");
         return OperatorResult::Cancelled;
     };
-    tree.remove_tab(TabId(tab_id as u64));
+    jackdaw_panels::dock::close(world, PanelTab::from_int(tab_id));
     OperatorResult::Finished
 }
 
@@ -186,7 +186,7 @@ fn on_close_button_click(
     };
     commands
         .operator(DockCloseTabOp::ID)
-        .param("tab_id", close_btn.tab_id.0 as i64)
+        .param("tab_id", close_btn.tab().to_int())
         .call();
 }
 
@@ -199,6 +199,6 @@ fn on_tab_middle_click(trigger: On<PointerClick>, tabs: Query<&DockTab>, mut com
     };
     commands
         .operator(DockCloseTabOp::ID)
-        .param("tab_id", tab.tab_id.0 as i64)
+        .param("tab_id", tab.tab().to_int())
         .call();
 }

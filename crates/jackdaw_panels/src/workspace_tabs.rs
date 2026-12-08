@@ -11,6 +11,7 @@ use jackdaw_feathers::text_edit::{
 use jackdaw_feathers::tokens::{TEXT_SIZE, TEXT_SIZE_SM, TEXT_SIZE_XS};
 use lucide_icons::Icon;
 
+use crate::dock::DockView;
 use crate::tree::DockTree;
 use crate::workspace::WorkspaceDescriptor;
 use crate::{
@@ -341,14 +342,15 @@ pub fn on_add_workspace_activated(
     mut commands: Commands,
 ) {
     if buttons.contains(activate.entity) {
-        add_workspace(&mut registry, &tree, &mut commands);
+        add_workspace(&mut registry, DockView::new(&tree), &mut commands);
     }
 }
 
 /// Append a workspace that starts as a copy of the current `DockTree`,
 /// and switch to it. Shared by the dock's own `+` tab and the title
 /// bar's workspace dropdown, which reach it from different click paths.
-pub fn add_workspace(registry: &mut WorkspaceRegistry, tree: &DockTree, commands: &mut Commands) {
+pub fn add_workspace(registry: &mut WorkspaceRegistry, dock: DockView, commands: &mut Commands) {
+    let tree = dock.tree();
     let next_index = registry.workspaces.len() + 1;
     let new_id = format!("workspace_{next_index}");
     let new_name = format!("Workspace {next_index}");

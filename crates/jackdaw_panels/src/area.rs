@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::dock::PanelTab;
 use crate::tree::TabId;
 
 #[derive(Resource, Clone, Default)]
@@ -32,6 +33,13 @@ pub struct DockWindow {
     pub tab_id: TabId,
 }
 
+impl DockWindow {
+    /// The tab this content belongs to.
+    pub fn tab(&self) -> PanelTab {
+        PanelTab::new(self.tab_id)
+    }
+}
+
 /// `Some(tab_id)` of the active tab in this leaf, or `None` for an
 /// empty leaf. Reconciler reads this to decide which content entity
 /// to show. Tracking by `TabId` rather than `window_id` lets two tabs
@@ -48,10 +56,24 @@ pub struct DockTab {
     pub tab_id: TabId,
 }
 
+impl DockTab {
+    /// The tab this header shows.
+    pub fn tab(&self) -> PanelTab {
+        PanelTab::new(self.tab_id)
+    }
+}
+
 #[derive(Component)]
 pub struct DockTabCloseButton {
     pub window_id: String,
     pub tab_id: TabId,
+}
+
+impl DockTabCloseButton {
+    /// The tab this button closes.
+    pub fn tab(&self) -> PanelTab {
+        PanelTab::new(self.tab_id)
+    }
 }
 
 #[derive(Component)]

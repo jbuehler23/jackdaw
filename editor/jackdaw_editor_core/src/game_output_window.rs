@@ -528,17 +528,15 @@ fn sync_game_output(world: &mut World, mut last_pass: Local<Option<Instant>>) {
 /// Whether the Game Output window is the tab on show in its dock. A window
 /// the dock tree does not hold counts as shown.
 fn window_in_front(world: &World) -> bool {
-    let Some(tree) = world.get_resource::<jackdaw_panels::tree::DockTree>() else {
+    let Some(dock) = jackdaw_panels::DockView::of(world) else {
         return true;
     };
-    let Some(leaf) = tree.find_leaf_with_window(GAME_OUTPUT_WINDOW_ID) else {
+    let Some(tab) = dock.window_tab(GAME_OUTPUT_WINDOW_ID) else {
         return true;
     };
-    let Some(dock) = tree.get(leaf).and_then(|node| node.as_leaf()) else {
-        return true;
-    };
-    dock.tabs()
-        .any(|(window, tab)| window == GAME_OUTPUT_WINDOW_ID && dock.active == Some(tab))
+    dock.group_front(tab)
+        .and_then(|front| dock.window_of(front))
+        == Some(GAME_OUTPUT_WINDOW_ID)
 }
 
 fn sync_list(
