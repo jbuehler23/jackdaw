@@ -18,7 +18,6 @@ pub mod scroll;
 pub mod segmented;
 pub mod separator;
 pub mod slider_row;
-pub mod split_panel;
 pub mod status_bar;
 pub mod swatch_row;
 pub mod text_edit;
@@ -48,7 +47,6 @@ impl Plugin for EditorFeathersPlugin {
         );
         app.add_plugins((
             jackdaw_widgets::EditorWidgetsPlugins,
-            split_panel::SplitPanelPlugin,
             icons::IconFontPlugin,
             button::plugin,
             popover::plugin,

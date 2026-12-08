@@ -4576,7 +4576,6 @@ dependencies = [
  "bevy",
  "jackdaw_commands",
  "jackdaw_feathers",
- "jackdaw_widgets",
  "lucide-icons",
  "serde",
 ]

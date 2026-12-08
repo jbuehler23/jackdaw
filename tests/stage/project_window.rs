@@ -1,17 +1,23 @@
 //! The Project window: one window over the project's files, where a click
 //! selects a file into the inspector and the kind filter stands in for the
-//! catalog listing that used to be a window of its own.
+//! catalog listing that used to be a window of its own. A divider the user
+//! drags splits the window between the folder tree and the file tiles.
 
 use std::path::{Path, PathBuf};
 
 use bevy::asset::{Asset, Assets};
 use bevy::prelude::*;
-use jackdaw::project_window::{KindFilter, ProjectWindowState};
+use bevy::ui::UiGlobalTransform;
+use bevy::ui_widgets::SplitPaneHandle;
+use bevy::window::{PrimaryWindow, WindowResolution};
+use jackdaw::project_window::{KindFilter, ProjectFileGrid, ProjectFolderTree, ProjectWindowState};
+use jackdaw::test_input::SyntheticInput;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{CallOperatorSettings, ExecutionContext};
 use jackdaw_scene_types::PropertyValue;
 
 use crate::util;
+use crate::util::OperatorResultExt as _;
 
 #[derive(Asset, Reflect, Clone, Default)]
 #[reflect(Default)]
@@ -291,4 +297,160 @@ fn a_folder_that_goes_while_it_is_showing_falls_back_to_the_root() {
         Path::new(&state.root_directory),
         "the window falls back to the project's assets"
     );
+}
+
+/// An editor drawing the Project window over everything else, in a window
+/// 1600 by 1000 logical pixels.
+fn project_window_on_top() -> (App, tempfile::TempDir, Entity) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(content_dir(&tmp)).expect("the content folder is made");
+    let mut app = util::editor_test_app();
+    {
+        let mut windows = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<PrimaryWindow>>();
+        let mut window = windows
+            .single_mut(app.world_mut())
+            .expect("headless apps still have a primary window");
+        window.resolution = WindowResolution::new(1600, 1000);
+    }
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config: default(),
+        });
+    app.world_mut()
+        .resource_mut::<NextState<jackdaw::AppState>>()
+        .set(jackdaw::AppState::Editor);
+    app.update();
+    let icon_font = app
+        .world()
+        .resource::<jackdaw_feathers::icons::IconFont>()
+        .0
+        .clone();
+    let layer = app
+        .world_mut()
+        .spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            GlobalZIndex(10),
+        ))
+        .id();
+    let panel = app
+        .world_mut()
+        .spawn((
+            jackdaw::project_window::project_panel_content(icon_font),
+            ChildOf(layer),
+        ))
+        .id();
+    settle(&mut app);
+    (app, tmp, panel)
+}
+
+fn run(app: &mut App, clause: &str) {
+    jackdaw::boot_ops::run_op_clause(app.world_mut(), clause)
+        .expect("the clause dispatches")
+        .assert_finished();
+    for _ in 0..300 {
+        app.update();
+        if app.world().resource::<SyntheticInput>().is_idle() {
+            break;
+        }
+    }
+    settle(app);
+}
+
+/// The one entity under `root` carrying `T`.
+fn part<T: Component>(app: &App, root: Entity) -> Entity {
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if app.world().get::<T>(entity).is_some() {
+            return entity;
+        }
+        if let Some(children) = app.world().get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+    }
+    panic!("the Project window has a {}", std::any::type_name::<T>())
+}
+
+/// Where the middle of `entity` is drawn, in window logical pixels.
+fn middle_of(app: &App, entity: Entity) -> Vec2 {
+    let transform = app
+        .world()
+        .get::<UiGlobalTransform>(entity)
+        .expect("the node is placed");
+    let computed = app
+        .world()
+        .get::<ComputedNode>(entity)
+        .expect("the node is laid out");
+    transform.translation * computed.inverse_scale_factor() * app.world().resource::<UiScale>().0
+}
+
+fn width(app: &App, entity: Entity) -> f32 {
+    let computed = app
+        .world()
+        .get::<ComputedNode>(entity)
+        .expect("the node is laid out");
+    computed.size().x * computed.inverse_scale_factor()
+}
+
+/// Press `button` on the divider and drag it to `x`.
+fn drag_divider(app: &mut App, divider: Entity, x: f32, button: &str) {
+    let from = middle_of(app, divider);
+    run(
+        app,
+        &format!("input.pointer x={} y={} action=move", from.x, from.y),
+    );
+    run(
+        app,
+        &format!(
+            "input.pointer x={x} y={} action=drag_to steps=10 button={button}",
+            from.y
+        ),
+    );
+}
+
+#[track_caller]
+fn assert_near(actual: f32, expected: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() < 1.5,
+        "{what}: {actual} is not {expected}"
+    );
+}
+
+#[test]
+fn dragging_the_column_divider_resizes_the_columns_and_stops_at_each_minimum() {
+    let (mut app, _tmp, panel) = project_window_on_top();
+    let divider = part::<SplitPaneHandle>(&app, panel);
+    let tree = part::<ProjectFolderTree>(&app, panel);
+    let grid = part::<ProjectFileGrid>(&app, panel);
+    let (tree_before, grid_before) = (width(&app, tree), width(&app, grid));
+    assert!(tree_before > 120.0 && grid_before > tree_before);
+
+    let x = middle_of(&app, divider).x + 100.0;
+    drag_divider(&mut app, divider, x, "primary");
+    assert_near(width(&app, tree), tree_before + 100.0, "the folder tree");
+    assert_near(width(&app, grid), grid_before - 100.0, "the file grid");
+
+    drag_divider(&mut app, divider, 1590.0, "primary");
+    assert_near(width(&app, grid), 160.0, "the file grid at its minimum");
+
+    drag_divider(&mut app, divider, 10.0, "primary");
+    assert_near(width(&app, tree), 120.0, "the folder tree at its minimum");
+}
+
+#[test]
+fn a_secondary_button_drag_leaves_the_column_divider_where_it_is() {
+    let (mut app, _tmp, panel) = project_window_on_top();
+    let divider = part::<SplitPaneHandle>(&app, panel);
+    let tree = part::<ProjectFolderTree>(&app, panel);
+    let tree_before = width(&app, tree);
+
+    let x = middle_of(&app, divider).x + 100.0;
+    drag_divider(&mut app, divider, x, "secondary");
+    assert_near(width(&app, tree), tree_before, "the folder tree");
 }
