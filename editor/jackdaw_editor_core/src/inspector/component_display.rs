@@ -12,21 +12,18 @@ use bevy::{
         component::{ComponentId, Components},
         reflect::{AppTypeRegistry, ReflectComponent},
     },
-    feathers::containers::{pane, pane_body, pane_header},
-    feathers::controls::{ButtonVariant, FeathersDisclosureToggle, FeathersToolButton},
+    feathers::controls::{ButtonVariant, FeathersToolButton},
     prelude::*,
     reflect::serde::TypedReflectSerializer,
-    ui::Checked,
-    ui_widgets::ToggleChecked,
 };
 use jackdaw_feathers::{
     button::ButtonOperatorCall,
     icons::{EditorFont, Icon, IconFont, icon_scene},
+    panel_card::{PanelCardCollapseState, PanelCardProps, spawn_detached_panel_card},
     tokens,
 };
 use jackdaw_localization::LocalizedText;
 use jackdaw_project_build::modules::ModuleCatalog;
-use jackdaw_widgets::collapsible::{CollapsibleBody, CollapsibleHeader, CollapsibleSection};
 
 use jackdaw_feathers::text_edit::TextEditValue;
 use std::collections::{HashMap, HashSet};
@@ -1476,10 +1473,6 @@ fn despawn_inspector_display_children(commands: &mut Commands, inspector: Entity
     });
 }
 
-/// The disclosure link and its handler live with the shared card widget;
-/// component cards and material cards both use it.
-pub(crate) use jackdaw_feathers::panel_card::DisclosureSection;
-
 /// Inputs to [`spawn_component_display`]. Bundled into a single
 /// struct so the call site is readable as a struct literal instead of
 /// a long positional argument list.
@@ -1509,13 +1502,9 @@ pub struct ComponentDisplaySpec<'a> {
     pub collapse_state: &'a super::InspectorCollapseState,
 }
 
-/// The width a card's title row takes before its header buttons wrap below
-/// it: the disclosure and icon, and about eight characters of the name.
-const TITLE_ROW_BASIS: f32 = 96.0;
-
 /// Entities spawned by [`spawn_component_display`]. `section` is the card
 /// root; `body` is where field widgets go; `type_settings` sits between
-/// header and body so type-settings chrome can span the header width.
+/// header and body so type-settings chrome can span the card width.
 pub struct ComponentDisplayCard {
     pub section: Entity,
     pub body: Entity,
@@ -1543,136 +1532,29 @@ pub fn spawn_component_display(
         collapse_state,
     } = spec;
     let font = icon_font.clone();
-    let body_font = editor_font.clone();
 
-    let collapsed = collapse_state.collapsed(name);
-    let body_display = if collapsed {
-        Display::None
-    } else {
-        Display::Flex
-    };
-
-    // Card frame: a feathers pane holding a header and a body. The card's layout is
-    // patched onto the pane's own `Node` rather than replacing it: `pane` carries the
-    // stretch alignment that makes its header and body span the card, and `pane_body`
-    // carries the padding, row gap and rounded corners that draw the frame.
-    let section_entity = commands
-        .spawn_scene((
-            pane(),
-            bsn! {
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: percent(100),
-                }
-            },
-        ))
-        .insert((
-            ComponentDisplay,
-            ComponentName(name.to_string()),
-            ComponentDisplayTypePath(type_path.to_string()),
-            CollapsibleSection { collapsed },
-        ))
-        .id();
-
-    // The toggle area grows to push the revert / remove buttons right. When the
-    // panel is too narrow for both, the buttons wrap to a row of their own
-    // rather than leave the title no room.
-    let header = commands
-        .spawn_scene((
-            pane_header(),
-            bsn! {
-                Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    justify_content: JustifyContent::FlexEnd,
-                }
-            },
-        ))
-        .insert((CollapsibleHeader, ChildOf(section_entity)))
-        .id();
-
-    let type_settings = commands
-        .spawn((
-            CollapsibleBody,
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                display: body_display,
-                flex_shrink: 0.0,
-                ..Default::default()
-            },
-            ChildOf(section_entity),
-        ))
-        .id();
-
-    let body_entity = commands
-        .spawn_scene((
-            pane_body(),
-            bsn! {
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: percent(100),
-                    display: {body_display},
-                }
-            },
-        ))
-        .insert((
-            ComponentDisplayBody,
-            CollapsibleBody,
-            ChildOf(section_entity),
-        ))
-        .id();
-
-    // Toggle area (chevron + icon + title) -- click to collapse/expand.
-    // The hover-tooltip source sits on this row so the popover
-    // surface matches the click target; the auto-attach observer in
-    // `component_tooltip.rs` resolves the reflected type and inserts
-    // a `Tooltip` with the short name, optional `ReflectEditorMeta`
-    // description, and full type path.
-    let toggle_area = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(tokens::SPACING_SM),
-                flex_grow: 1.0,
-                // The room the title row asks for before the buttons wrap.
-                flex_basis: Val::Px(TITLE_ROW_BASIS),
-                // A generic type path is one unbreakable word wider than the
-                // sidebar; the full path is on the hover tooltip.
-                min_width: Val::Px(0.0),
-                overflow: Overflow::clip_x(),
-                ..Default::default()
-            },
-            Hovered::default(),
-            ReflectedTypeTooltip::new(type_path.to_string()),
-            ChildOf(header),
-        ))
-        .id();
-
-    // Disclosure toggle. Its checked state maps to expanded (`!collapsed`),
-    // and it renders the rotating chevron. Clicking it emits
-    // `ValueChange<bool>`, handled by `on_disclosure_change`, which drives the
-    // section's collapsed flag and the body visibility.
-    let mut disclosure = commands.spawn_scene(bsn! { @FeathersDisclosureToggle });
-    disclosure.insert((ChildOf(toggle_area), DisclosureSection(section_entity)));
-    if !collapsed {
-        disclosure.insert(Checked);
-    }
-    let disclosure_entity = disclosure.id();
-
-    // Component icon (matching Figma: lucide/move-3d style icon)
-    commands.spawn((
-        Text::new(String::from(Icon::Move3d.unicode())),
-        TextFont {
-            font: font.clone().into(),
-            font_size: tokens::TEXT_SIZE,
-            ..Default::default()
-        },
-        TextColor(tokens::TEXT_SECONDARY),
-        ChildOf(toggle_area),
+    let card = spawn_detached_panel_card(
+        commands,
+        PanelCardProps::new(name)
+            .with_icon(Icon::Move3d)
+            .default_collapsed(collapse_state.collapsed(name))
+            .with_details(),
+        icon_font,
+        &PanelCardCollapseState::default(),
+    );
+    let header = card.header;
+    commands.entity(card.section).insert((
+        ComponentDisplay,
+        ComponentName(name.to_string()),
+        ComponentDisplayTypePath(type_path.to_string()),
+    ));
+    commands.entity(card.body).insert(ComponentDisplayBody);
+    commands.entity(card.title_row).insert((
+        Hovered::default(),
+        ReflectedTypeTooltip::new(type_path.to_string()),
     ));
 
-    // Component name (orange if overridden; muted when derived).
+    // Orange if overridden; muted when derived.
     let name_color = if is_overridden {
         default_style::INSPECTOR_OVERRIDE
     } else if is_derived {
@@ -1680,38 +1562,15 @@ pub fn spawn_component_display(
     } else {
         tokens::TEXT_DISPLAY_COLOR.into()
     };
-    commands.spawn((
-        Text::new(name.to_string()),
+    commands.entity(card.title).insert((
         TextFont {
-            font: body_font.clone().into(),
+            font: editor_font.clone().into(),
             font_size: tokens::TEXT_SIZE_SM,
             weight: FontWeight::MEDIUM,
             ..Default::default()
         },
-        // Cut, never wrapped: a second line would move the card's controls
-        // down the panel.
-        TextLayout {
-            linebreak: bevy::text::LineBreak::NoWrap,
-            ..Default::default()
-        },
         TextColor(name_color),
-        Node {
-            min_width: Val::Px(0.0),
-            flex_shrink: 1.0,
-            ..Default::default()
-        },
-        ChildOf(toggle_area),
     ));
-
-    // Clicking anywhere on the header row toggles the disclosure, which then
-    // emits `ValueChange<bool>` and flows through `on_disclosure_change`.
-    commands
-        .entity(toggle_area)
-        .observe(move |_: On<PointerClick>, mut commands: Commands| {
-            commands.trigger(ToggleChecked {
-                entity: disclosure_entity,
-            });
-        });
 
     if is_overridden {
         let revert_type_path = type_path.to_string();
@@ -1737,23 +1596,26 @@ pub fn spawn_component_display(
                 TextColor(default_style::INSPECTOR_OVERRIDE),
                 Hovered::default(),
                 ChildOf(header),
-                bevy::ui_widgets::observe(move |_: On<PointerClick>, mut commands: Commands| {
-                    let revert_path = prefab_type_path.clone();
-                    commands
-                        .operator("prefab.revert_component")
-                        .settings(CallOperatorSettings {
-                            creates_history_entry: true,
-                            ..default()
-                        })
-                        .param("entity", entity_param)
-                        .param("type_path", revert_path)
-                        .call();
-                    commands.queue(move |world: &mut World| {
-                        if let Ok(mut ec) = world.get_entity_mut(entity_param) {
-                            ec.insert(InspectorDirty);
-                        }
-                    });
-                }),
+                bevy::ui_widgets::observe(
+                    move |mut click: On<PointerClick>, mut commands: Commands| {
+                        click.propagate(false);
+                        let revert_path = prefab_type_path.clone();
+                        commands
+                            .operator("prefab.revert_component")
+                            .settings(CallOperatorSettings {
+                                creates_history_entry: true,
+                                ..default()
+                            })
+                            .param("entity", entity_param)
+                            .param("type_path", revert_path)
+                            .call();
+                        commands.queue(move |world: &mut World| {
+                            if let Ok(mut ec) = world.get_entity_mut(entity_param) {
+                                ec.insert(InspectorDirty);
+                            }
+                        });
+                    },
+                ),
             ));
         } else {
             let bo_call = ButtonOperatorCall::new(super::ops::ComponentRevertBaselineOp::ID)
@@ -1770,13 +1632,16 @@ pub fn spawn_component_display(
                 Hovered::default(),
                 bo_call,
                 ChildOf(header),
-                bevy::ui_widgets::observe(move |_: On<PointerClick>, mut commands: Commands| {
-                    commands
-                        .operator(super::ops::ComponentRevertBaselineOp::ID)
-                        .param("entity", entity_param)
-                        .param("type_path", revert_type_path.clone())
-                        .call();
-                }),
+                bevy::ui_widgets::observe(
+                    move |mut click: On<PointerClick>, mut commands: Commands| {
+                        click.propagate(false);
+                        commands
+                            .operator(super::ops::ComponentRevertBaselineOp::ID)
+                            .param("entity", entity_param)
+                            .param("type_path", revert_type_path.clone())
+                            .call();
+                    },
+                ),
             ));
         }
     }
@@ -1854,11 +1719,11 @@ pub fn spawn_component_display(
     }
 
     ComponentDisplayCard {
-        section: section_entity,
-        body: body_entity,
+        section: card.section,
+        body: card.body,
         header,
-        title_row: toggle_area,
-        type_settings,
+        title_row: card.title_row,
+        type_settings: card.details.unwrap_or(card.body),
     }
 }
 

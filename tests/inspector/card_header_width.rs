@@ -5,7 +5,7 @@ use crate::util;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use jackdaw::selection::Selection;
-use jackdaw_widgets::collapsible::CollapsibleHeader;
+use jackdaw_feathers::panel_card::PanelCardHeader;
 
 /// The inspector mounted in a dock leaf `width` wide, with an entity carrying
 /// a `Transform` selected.
@@ -48,7 +48,7 @@ fn panel(width: f32) -> App {
 fn headers(app: &mut App) -> Vec<(Entity, Vec<Entity>)> {
     let mut query = app
         .world_mut()
-        .query_filtered::<(Entity, &Children), With<CollapsibleHeader>>();
+        .query_filtered::<(Entity, &Children), With<PanelCardHeader>>();
     query
         .iter(app.world())
         .map(|(header, children)| (header, children.iter().collect()))

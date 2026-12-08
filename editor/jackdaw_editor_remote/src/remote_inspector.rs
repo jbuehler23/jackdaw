@@ -9,10 +9,8 @@ use bevy::{
 };
 use jackdaw_feathers::{
     icons::{EditorFont, Icon, IconFont},
+    panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card},
     tokens,
-};
-use jackdaw_widgets::collapsible::{
-    CollapsibleBody, CollapsibleHeader, CollapsibleSection, ToggleCollapsible,
 };
 use serde::de::DeserializeSeed;
 
@@ -286,82 +284,16 @@ pub(crate) fn spawn_fallback_section(
     type_metadata: &jackdaw_editor_core::type_metadata::TypeMetadata,
     project_types: &jackdaw_editor_core::project_types::ProjectTypes,
 ) {
-    let section = commands
-        .spawn((
-            ComponentDisplay,
-            InspectorGroupSection,
-            CollapsibleSection { collapsed: false },
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                ..Default::default()
-            },
-            ChildOf(inspector_entity),
-        ))
-        .id();
-
-    let header = commands
-        .spawn((
-            CollapsibleHeader,
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                width: Val::Percent(100.0),
-                padding: UiRect::axes(Val::Px(tokens::SPACING_SM), Val::Px(tokens::SPACING_SM)),
-                column_gap: Val::Px(tokens::SPACING_SM),
-                ..Default::default()
-            },
-            BackgroundColor(tokens::PANEL_BG),
-            ChildOf(section),
-        ))
-        .id();
-
-    let section_for_toggle = section;
+    let group = spawn_panel_card(
+        commands,
+        inspector_entity,
+        PanelCardProps::new("Other Components (JSON)").with_icon(Icon::FileBraces),
+        &icon_font.0,
+        &PanelCardCollapseState::default(),
+    );
     commands
-        .entity(header)
-        .observe(move |_: On<PointerClick>, mut commands: Commands| {
-            commands.trigger(ToggleCollapsible {
-                entity: section_for_toggle,
-            });
-        });
-
-    commands.spawn((
-        Text::new(String::from(Icon::FileBraces.unicode())),
-        TextFont {
-            font: icon_font.0.clone().into(),
-            font_size: tokens::TEXT_SIZE,
-            ..Default::default()
-        },
-        TextColor(tokens::TEXT_SECONDARY),
-        ChildOf(header),
-    ));
-
-    commands.spawn((
-        Text::new("Other Components (JSON)"),
-        TextFont {
-            font: editor_font.0.clone().into(),
-            font_size: tokens::TEXT_SIZE,
-            weight: FontWeight::BOLD,
-            ..Default::default()
-        },
-        TextColor(tokens::TEXT_SECONDARY),
-        ChildOf(header),
-    ));
-
-    let group_body = commands
-        .spawn((
-            CollapsibleBody,
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                border: UiRect::left(Val::Px(1.0)),
-                margin: UiRect::left(Val::Px(tokens::SPACING_MD)),
-                ..Default::default()
-            },
-            BorderColor::all(tokens::BORDER_SUBTLE),
-            ChildOf(section),
-        ))
-        .id();
+        .entity(group.section)
+        .insert((ComponentDisplay, InspectorGroupSection));
 
     for (type_path, json_value) in fallback_components {
         let short_name = type_path
@@ -394,7 +326,7 @@ pub(crate) fn spawn_fallback_section(
             &chrome,
             type_metadata,
         );
-        commands.entity(card.section).insert(ChildOf(group_body));
+        commands.entity(card.section).insert(ChildOf(group.body));
 
         let json_text =
             serde_json::to_string_pretty(json_value).unwrap_or_else(|_| format!("{json_value}"));

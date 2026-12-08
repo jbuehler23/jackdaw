@@ -12,8 +12,7 @@ use jackdaw::inspector::component_picker::InspectorAddComponentButton;
 use jackdaw::inspector::{ComponentDisplay, Inspector};
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::panel_card::DisclosureSection;
-use jackdaw_widgets::collapsible::CollapsibleSection;
+use jackdaw_feathers::panel_card::{DisclosureSection, panel_card_open};
 
 use crate::util;
 
@@ -340,10 +339,9 @@ fn an_expanded_card_stays_expanded_when_another_component_is_added() {
         is_final: true,
     });
     settle(&mut app);
-    assert!(
-        app.world()
-            .get::<CollapsibleSection>(transform)
-            .is_some_and(|section| !section.collapsed),
+    assert_eq!(
+        panel_card_open(app.world(), transform),
+        Some(true),
         "the card is expanded",
     );
 
@@ -354,12 +352,49 @@ fn an_expanded_card_stays_expanded_when_another_component_is_added() {
         transform,
         "the card is the one that was expanded",
     );
-    assert!(
-        app.world()
-            .get::<CollapsibleSection>(transform)
-            .is_some_and(|section| !section.collapsed),
+    assert_eq!(
+        panel_card_open(app.world(), transform),
+        Some(true),
         "and it is still expanded",
     );
+}
+
+#[test]
+fn a_card_opened_by_hand_opens_again_when_the_selection_comes_back() {
+    let (mut app, first, second) = app_with_two_entities();
+    select(&mut app, first);
+    let transform = card_for(&mut app, transform_path());
+    assert_eq!(
+        panel_card_open(app.world(), transform),
+        Some(false),
+        "the card starts folded",
+    );
+    let disclosure = app
+        .world_mut()
+        .query::<(Entity, &DisclosureSection)>()
+        .iter(app.world())
+        .find(|(_, link)| link.0 == transform)
+        .map(|(toggle, _)| toggle)
+        .expect("the card has a disclosure");
+    app.world_mut().trigger(ValueChange {
+        source: disclosure,
+        value: true,
+        is_final: true,
+    });
+    settle(&mut app);
+
+    select(&mut app, second);
+    let other = card_for(&mut app, transform_path());
+    assert_ne!(other, transform, "the other entity has its own card");
+    assert_eq!(
+        panel_card_open(app.world(), other),
+        Some(true),
+        "a card with the same name opens the way it was left",
+    );
+
+    select(&mut app, first);
+    let again = card_for(&mut app, transform_path());
+    assert_eq!(panel_card_open(app.world(), again), Some(true));
 }
 
 #[test]
