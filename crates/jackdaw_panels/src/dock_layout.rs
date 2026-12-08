@@ -133,6 +133,10 @@ pub enum LayoutError {
     MissingNode,
     /// A node is reached twice from the root.
     NodeReachedTwice,
+    /// Splits nest deeper than [`MAX_DEPTH`](crate::dock_convert::MAX_DEPTH).
+    TooDeep,
+    /// The tree holds more than [`MAX_NODES`](crate::dock_convert::MAX_NODES) nodes.
+    TooManyNodes,
     /// Bevy's dock refused an edit.
     Dock(DockError),
 }
@@ -157,6 +161,8 @@ impl std::fmt::Display for LayoutError {
             Self::EmptyTree => write!(f, "the dock tree has no root"),
             Self::MissingNode => write!(f, "a split names a node the dock tree does not hold"),
             Self::NodeReachedTwice => write!(f, "a dock tree node is reached twice from the root"),
+            Self::TooDeep => write!(f, "the dock tree nests splits too deep"),
+            Self::TooManyNodes => write!(f, "the dock tree holds too many nodes"),
             Self::Dock(error) => write!(f, "the dock refused an edit: {error}"),
         }
     }

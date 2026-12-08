@@ -2,6 +2,7 @@
 //! Bevy's dock tree, and the panel keys Bevy's dock tabs carry.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 
 use bevy::prelude::*;
 use bevy::ui_widgets::{
@@ -11,16 +12,26 @@ use bevy::ui_widgets::{
 use serde::{Deserialize, Serialize};
 
 use crate::dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
-use crate::tree::{DockNode, DockTree, NodeId, SplitAxis};
+use crate::tree::{DockLeaf, DockNode, DockTree, MAX_FRACTION, MIN_FRACTION, NodeId, SplitAxis};
 
 /// Separates a panel key's window id from its payload.
 pub const PAYLOAD_SEPARATOR: char = '?';
+
+/// The deepest split nesting a tree may have when it is read.
+pub const MAX_DEPTH: usize = 64;
+/// The most nodes a tree may have when it is read.
+pub const MAX_NODES: usize = 4096;
+
+/// Whether `window_id` can name a window: it is not empty and holds no `?`.
+pub fn is_valid_window_id(window_id: &str) -> bool {
+    !window_id.is_empty() && !window_id.contains(PAYLOAD_SEPARATOR)
+}
 
 /// The panel key of a tab showing `window_id`: the window id alone, or the
 /// window id, `?` and the payload as is. Keys split at their first `?`, so a
 /// window id may not hold one.
 pub fn panel_key(window_id: &str, payload: Option<&str>) -> Result<DockPanelKey, LayoutError> {
-    if window_id.is_empty() || window_id.contains(PAYLOAD_SEPARATOR) {
+    if !is_valid_window_id(window_id) {
         return Err(LayoutError::InvalidWindowId(window_id.to_string()));
     }
     Ok(DockPanelKey(match payload {
@@ -34,6 +45,42 @@ pub fn parse_panel_key(key: &str) -> (&str, Option<&str>) {
     match key.split_once(PAYLOAD_SEPARATOR) {
         Some((window_id, payload)) => (window_id, Some(payload)),
         None => (key, None),
+    }
+}
+
+/// What [`DockLayout::repaired_from_tree`] changed to read a tree.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutRepair {
+    /// A tab was dropped because its window id is empty or holds a `?`.
+    DroppedTab { area: String, window_id: String },
+    /// A group lost its area name because an earlier group has it.
+    UnnamedDuplicateArea(String),
+    /// A split fraction outside the range a split keeps was clamped into it.
+    ClampedFraction { from: f32, to: f32 },
+    /// A split share too small to hold in an `f32` was raised to the smallest one.
+    RaisedShare(f32),
+    /// A group's front tab is not one of its tabs, so its first tab is in front.
+    MissingFrontTab { area: String },
+}
+
+impl std::fmt::Display for LayoutRepair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DroppedTab { area, window_id } => {
+                write!(f, "dropped tab `{window_id}` from group `{area}`")
+            }
+            Self::UnnamedDuplicateArea(area) => {
+                write!(f, "a second group named `{area}` was left unnamed")
+            }
+            Self::ClampedFraction { from, to } => write!(f, "split fraction {from} set to {to}"),
+            Self::RaisedShare(share) => write!(f, "split share {share} raised above zero"),
+            Self::MissingFrontTab { area } => {
+                write!(
+                    f,
+                    "group `{area}` has no front tab, so its first tab is in front"
+                )
+            }
+        }
     }
 }
 
@@ -78,6 +125,7 @@ impl DockLayout {
             areas: DockAreas::default(),
         };
         if let Some(layout) = normalize(self, false) {
+            check_shares(&layout)?;
             let root = builder.tree.root();
             let placeholder = builder.tree.add_tab(root, SLOT_KEY)?;
             builder.realize(&layout, root, placeholder)?;
@@ -85,23 +133,35 @@ impl DockLayout {
         Ok((builder.tree, builder.areas))
     }
 
-    /// The layout of a Bevy dock tree, naming the groups `areas` holds. Other
-    /// groups get an empty area name.
+    /// The layout of a Bevy dock tree, naming the groups `areas` holds. A
+    /// group named twice takes the name that sorts first, other groups get an
+    /// empty name, and names of nodes the tree does not hold are ignored.
     pub fn from_bevy(tree: &BevyDockTree, areas: &DockAreas) -> Result<Self, LayoutError> {
-        let names: HashMap<DockNodeId, &str> = areas
-            .0
-            .iter()
-            .map(|(area, node)| (*node, area.as_str()))
-            .collect();
-        from_bevy_node(tree, tree.root(), &names, &mut HashSet::new())
+        let mut names: HashMap<DockNodeId, &str> = HashMap::new();
+        for (area, node) in &areas.0 {
+            names.entry(*node).or_insert(area.as_str());
+        }
+        from_bevy_node(tree, tree.root(), &names, &mut HashSet::new(), 0)
     }
 
-    /// The layout of a dock tree the editor runs on, flattened. Tab titles are
-    /// left out: a document tab's title is its payload's file name, and any
-    /// other tab's is its window's name.
-    pub fn from_tree(tree: &DockTree) -> Result<Self, LayoutError> {
+    /// The layout of a dock tree the editor runs on, flattened, and what was
+    /// repaired to read it. Tabs with a window id that cannot be a panel key
+    /// are dropped, a repeated area name is kept by its first group only,
+    /// fractions are clamped to the range a split keeps, and a group whose
+    /// front tab is gone fronts its first tab. The result always builds a Bevy
+    /// dock. Tab titles are left out: a document tab's title is its payload's
+    /// file name, and any other tab's is its window's name.
+    pub fn repaired_from_tree(tree: &DockTree) -> Result<(Self, Vec<LayoutRepair>), LayoutError> {
         let root = tree.root.ok_or(LayoutError::EmptyTree)?;
-        from_tree_node(tree, root, &mut HashSet::new())
+        let mut reader = TreeReader {
+            tree,
+            seen: HashSet::new(),
+            areas: HashSet::new(),
+            repairs: Vec::new(),
+        };
+        let mut layout = reader.read(root, 0)?;
+        raise_vanishing_shares(&mut layout, &mut reader.repairs);
+        Ok((layout, reader.repairs))
     }
 
     /// The same layout with a split of one child replaced by the child, and a
@@ -218,40 +278,128 @@ fn merged_split(
     })
 }
 
-fn from_tree_node(
-    tree: &DockTree,
-    id: NodeId,
-    seen: &mut HashSet<NodeId>,
-) -> Result<DockLayout, LayoutError> {
+/// Marks `id` as read at `depth`, refusing a tree past the size limits or a
+/// node read twice.
+fn visit<T: Hash + Eq>(seen: &mut HashSet<T>, id: T, depth: usize) -> Result<(), LayoutError> {
+    if depth > MAX_DEPTH {
+        return Err(LayoutError::TooDeep);
+    }
+    if seen.len() >= MAX_NODES {
+        return Err(LayoutError::TooManyNodes);
+    }
     if !seen.insert(id) {
         return Err(LayoutError::NodeReachedTwice);
     }
-    match tree.get(id).ok_or(LayoutError::MissingNode)? {
-        DockNode::Leaf(leaf) => Ok(DockLayout::Group(LayoutGroup {
-            area: leaf.area_id.clone(),
-            tabs: (leaf.windows.iter())
-                .map(|entry| LayoutTab {
-                    window_id: entry.window_id.clone(),
-                    payload: entry.payload.clone(),
-                })
-                .collect(),
-            front: (leaf.active)
-                .and_then(|tab| leaf.tab_index(tab))
-                .unwrap_or(0),
-            persistent: leaf.persistent,
-        })),
-        DockNode::Split(split) => {
-            let orientation = match split.axis {
-                SplitAxis::Horizontal => ControlOrientation::Horizontal,
-                SplitAxis::Vertical => ControlOrientation::Vertical,
-            };
-            let a = from_tree_node(tree, split.a, seen)?;
-            let b = from_tree_node(tree, split.b, seen)?;
-            Ok(merged_split(
-                orientation,
-                [(split.fraction, a), (1.0 - split.fraction, b)],
-            ))
+    Ok(())
+}
+
+fn check_shares(layout: &DockLayout) -> Result<(), LayoutError> {
+    let DockLayout::Split(split) = layout else {
+        return Ok(());
+    };
+    for (share, child) in &split.children {
+        if !share.is_finite() || *share <= 0.0 {
+            return Err(LayoutError::InvalidShare(*share));
         }
+        check_shares(child)?;
+    }
+    Ok(())
+}
+
+fn raise_vanishing_shares(layout: &mut DockLayout, repairs: &mut Vec<LayoutRepair>) {
+    let DockLayout::Split(split) = layout else {
+        return;
+    };
+    for (share, child) in &mut split.children {
+        if *share < f32::MIN_POSITIVE {
+            repairs.push(LayoutRepair::RaisedShare(*share));
+            *share = f32::MIN_POSITIVE;
+        }
+        raise_vanishing_shares(child, repairs);
+    }
+}
+
+struct TreeReader<'a> {
+    tree: &'a DockTree,
+    seen: HashSet<NodeId>,
+    areas: HashSet<String>,
+    repairs: Vec<LayoutRepair>,
+}
+
+impl TreeReader<'_> {
+    fn read(&mut self, id: NodeId, depth: usize) -> Result<DockLayout, LayoutError> {
+        visit(&mut self.seen, id, depth)?;
+        match self.tree.get(id).ok_or(LayoutError::MissingNode)? {
+            DockNode::Leaf(leaf) => Ok(DockLayout::Group(self.read_group(leaf))),
+            DockNode::Split(split) => {
+                let orientation = match split.axis {
+                    SplitAxis::Horizontal => ControlOrientation::Horizontal,
+                    SplitAxis::Vertical => ControlOrientation::Vertical,
+                };
+                let fraction = self.repaired_fraction(split.fraction);
+                let a = self.read(split.a, depth + 1)?;
+                let b = self.read(split.b, depth + 1)?;
+                Ok(merged_split(
+                    orientation,
+                    [(fraction, a), (1.0 - fraction, b)],
+                ))
+            }
+        }
+    }
+
+    fn read_group(&mut self, leaf: &DockLeaf) -> LayoutGroup {
+        let mut area = leaf.area_id.clone();
+        if !area.is_empty() && !self.areas.insert(area.clone()) {
+            self.repairs
+                .push(LayoutRepair::UnnamedDuplicateArea(std::mem::take(
+                    &mut area,
+                )));
+        }
+        let mut tabs = Vec::with_capacity(leaf.windows.len());
+        let mut front = None;
+        for entry in &leaf.windows {
+            if !is_valid_window_id(&entry.window_id) {
+                self.repairs.push(LayoutRepair::DroppedTab {
+                    area: leaf.area_id.clone(),
+                    window_id: entry.window_id.clone(),
+                });
+                continue;
+            }
+            if leaf.active == Some(entry.id) {
+                front = Some(tabs.len());
+            }
+            tabs.push(LayoutTab {
+                window_id: entry.window_id.clone(),
+                payload: entry.payload.clone(),
+            });
+        }
+        if front.is_none() && !tabs.is_empty() {
+            self.repairs.push(LayoutRepair::MissingFrontTab {
+                area: leaf.area_id.clone(),
+            });
+        }
+        LayoutGroup {
+            area,
+            tabs,
+            front: front.unwrap_or(0),
+            persistent: leaf.persistent,
+        }
+    }
+
+    fn repaired_fraction(&mut self, fraction: f32) -> f32 {
+        if (MIN_FRACTION..=MAX_FRACTION).contains(&fraction) {
+            return fraction;
+        }
+        let repaired = if fraction.is_nan() {
+            0.5
+        } else {
+            fraction.clamp(MIN_FRACTION, MAX_FRACTION)
+        };
+        self.repairs.push(LayoutRepair::ClampedFraction {
+            from: fraction,
+            to: repaired,
+        });
+        repaired
     }
 }
 
@@ -260,10 +408,9 @@ fn from_bevy_node(
     id: DockNodeId,
     names: &HashMap<DockNodeId, &str>,
     seen: &mut HashSet<DockNodeId>,
+    depth: usize,
 ) -> Result<DockLayout, LayoutError> {
-    if !seen.insert(id) {
-        return Err(LayoutError::NodeReachedTwice);
-    }
+    visit(seen, id, depth)?;
     match tree.node(id).ok_or(LayoutError::MissingNode)? {
         BevyDockNode::Leaf(leaf) => Ok(DockLayout::Group(LayoutGroup {
             area: names.get(&id).copied().unwrap_or_default().to_string(),
@@ -278,7 +425,10 @@ fn from_bevy_node(
         BevyDockNode::Split(split) => {
             let mut children = Vec::with_capacity(split.children().len());
             for child in split.children() {
-                children.push((child.size, from_bevy_node(tree, child.node, names, seen)?));
+                children.push((
+                    child.size,
+                    from_bevy_node(tree, child.node, names, seen, depth + 1)?,
+                ));
             }
             Ok(DockLayout::Split(LayoutSplit {
                 orientation: split.orientation(),
@@ -291,6 +441,12 @@ fn from_bevy_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_tree(tree: &DockTree) -> DockLayout {
+        let (layout, repairs) = DockLayout::repaired_from_tree(tree).expect("a readable tree");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        layout
+    }
 
     fn group(area: &str, windows: &[&str]) -> DockLayout {
         LayoutGroup::new(area, windows.iter().copied()).into()
@@ -472,8 +628,7 @@ mod tests {
     fn a_layout_reads_back_flattened_from_the_tree_it_builds() {
         for (name, layout) in edge_cases() {
             let tree = layout.build().expect("a valid layout");
-            let read = DockLayout::from_tree(&tree).expect("a readable tree");
-            assert_same_layout(&read, &layout.flattened(), name);
+            assert_same_layout(&read_tree(&tree), &layout.flattened(), name);
         }
     }
 
@@ -545,7 +700,7 @@ mod tests {
         let center = tree.find_by_area_id("center").expect("the center group");
         tree.split(center, crate::tree::Edge::Bottom, "c".to_string())
             .expect("a split");
-        let layout = DockLayout::from_tree(&tree).expect("a readable tree");
+        let layout = read_tree(&tree);
         let (bevy_tree, areas) = layout.build_bevy().expect("a valid layout");
         assert_sound_bevy_tree(&bevy_tree);
         let read = DockLayout::from_bevy(&bevy_tree, &areas).expect("a readable tree");
@@ -575,10 +730,8 @@ mod tests {
 
     #[test]
     fn broken_trees_are_refused() {
-        assert_eq!(
-            DockLayout::from_tree(&DockTree::new()),
-            Err(LayoutError::EmptyTree)
-        );
+        let read = |tree: &DockTree| DockLayout::repaired_from_tree(tree).err();
+        assert_eq!(read(&DockTree::new()), Some(LayoutError::EmptyTree));
         let mut tree = DockTree::new();
         let leaf = tree.insert(DockNode::Leaf(crate::tree::DockLeaf::new(
             "left",
@@ -593,12 +746,9 @@ mod tests {
             })
         };
         tree.root = Some(tree.insert(split(leaf, leaf)));
-        assert_eq!(
-            DockLayout::from_tree(&tree),
-            Err(LayoutError::NodeReachedTwice)
-        );
+        assert_eq!(read(&tree), Some(LayoutError::NodeReachedTwice));
         tree.root = Some(tree.insert(split(leaf, NodeId(99))));
-        assert_eq!(DockLayout::from_tree(&tree), Err(LayoutError::MissingNode));
+        assert_eq!(read(&tree), Some(LayoutError::MissingNode));
 
         let (bevy_tree, areas) = group("left", &["a"]).build_bevy().expect("a valid layout");
         let mut json = serde_json::to_value(&bevy_tree).expect("the tree serializes");
@@ -608,5 +758,328 @@ mod tests {
             DockLayout::from_bevy(&dangling, &areas),
             Err(LayoutError::MissingNode)
         );
+    }
+
+    fn leaf(area: &str, windows: &[&str]) -> crate::tree::DockLeaf {
+        crate::tree::DockLeaf::new(area, crate::area::DockAreaStyle::TabBar)
+            .with_windows(windows.iter().map(ToString::to_string).collect())
+    }
+
+    fn split_node(axis: SplitAxis, fraction: f32, a: NodeId, b: NodeId) -> DockNode {
+        DockNode::Split(crate::tree::DockSplit {
+            axis,
+            fraction,
+            a,
+            b,
+        })
+    }
+
+    #[test]
+    fn a_saved_tree_with_bad_entries_is_repaired_into_a_buildable_layout() {
+        let mut tree = DockTree::new();
+        let mut bad_tabs = leaf("left", &["a?b", "a", "", "b"]);
+        bad_tabs.active = bad_tabs.windows.first().map(|tab| tab.id);
+        let bad_tabs = tree.insert(DockNode::Leaf(bad_tabs));
+        let mut no_front = leaf("left", &["c", "d"]);
+        no_front.active = None;
+        let no_front = tree.insert(DockNode::Leaf(no_front));
+        let right = tree.insert(DockNode::Leaf(leaf("right", &["e"])));
+        let inner = tree.insert(split_node(SplitAxis::Vertical, 0.0, bad_tabs, no_front));
+        tree.root = Some(tree.insert(split_node(SplitAxis::Horizontal, f32::NAN, inner, right)));
+
+        let (layout, repairs) = DockLayout::repaired_from_tree(&tree).expect("a readable tree");
+        let dropped = |window_id: &str| LayoutRepair::DroppedTab {
+            area: "left".to_string(),
+            window_id: window_id.to_string(),
+        };
+        let missing_front = LayoutRepair::MissingFrontTab {
+            area: "left".to_string(),
+        };
+        assert!(matches!(
+            repairs.first(),
+            Some(LayoutRepair::ClampedFraction { from, to: 0.5 }) if from.is_nan()
+        ));
+        assert_eq!(
+            repairs[1..],
+            [
+                LayoutRepair::ClampedFraction {
+                    from: 0.0,
+                    to: 0.05
+                },
+                dropped("a?b"),
+                dropped(""),
+                missing_front.clone(),
+                LayoutRepair::UnnamedDuplicateArea("left".to_string()),
+                missing_front,
+            ]
+        );
+        let groups: Vec<(&str, Vec<&str>, usize)> = (layout.groups().into_iter())
+            .map(|group| {
+                let windows = group
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.window_id.as_str())
+                    .collect();
+                (group.area.as_str(), windows, group.front)
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("left", vec!["a", "b"], 0),
+                ("", vec!["c", "d"], 0),
+                ("right", vec!["e"], 0),
+            ]
+        );
+        let (bevy_tree, _) = layout.build_bevy().expect("a repaired layout builds");
+        assert_sound_bevy_tree(&bevy_tree);
+    }
+
+    #[test]
+    fn a_same_axis_chain_too_thin_for_an_f32_is_repaired_into_a_buildable_layout() {
+        let mut tree = DockTree::new();
+        let mut node = tree.insert(DockNode::Leaf(leaf("", &["a"])));
+        for index in 0..40 {
+            let other = tree.insert(DockNode::Leaf(leaf(&index.to_string(), &["b"])));
+            node = tree.insert(split_node(SplitAxis::Horizontal, 0.05, node, other));
+        }
+        tree.root = Some(node);
+        let (layout, repairs) = DockLayout::repaired_from_tree(&tree).expect("a readable tree");
+        assert!(matches!(
+            repairs.first(),
+            Some(LayoutRepair::RaisedShare(_))
+        ));
+        let (bevy_tree, _) = layout.build_bevy().expect("a repaired layout builds");
+        assert_sound_bevy_tree(&bevy_tree);
+    }
+
+    #[test]
+    fn a_tree_past_the_depth_or_node_limit_is_refused_without_overflowing() {
+        let mut tree = DockTree::new();
+        let mut node = tree.insert(DockNode::Leaf(leaf("", &["a"])));
+        for _ in 0..100_000 {
+            let other = tree.insert(DockNode::Leaf(leaf("", &["b"])));
+            node = tree.insert(split_node(SplitAxis::Vertical, 0.5, node, other));
+        }
+        tree.root = Some(node);
+        assert_eq!(
+            DockLayout::repaired_from_tree(&tree).err(),
+            Some(LayoutError::TooDeep)
+        );
+
+        fn balanced(tree: &mut DockTree, depth: usize) -> NodeId {
+            if depth == 0 {
+                return tree.insert(DockNode::Leaf(leaf("", &["a"])));
+            }
+            let a = balanced(tree, depth - 1);
+            let b = balanced(tree, depth - 1);
+            tree.insert(split_node(SplitAxis::Horizontal, 0.5, a, b))
+        }
+        let mut wide = DockTree::new();
+        wide.root = Some(balanced(&mut wide, 13));
+        assert_eq!(
+            DockLayout::repaired_from_tree(&wide).err(),
+            Some(LayoutError::TooManyNodes)
+        );
+
+        let mut bevy_tree = BevyDockTree::new();
+        let mut last = bevy_tree.root();
+        bevy_tree.add_tab(last, "a").expect("a tab");
+        for index in 0..=MAX_DEPTH {
+            let edge = if index % 2 == 0 {
+                DockEdge::Right
+            } else {
+                DockEdge::Bottom
+            };
+            last = bevy_tree.split(last, edge, "b").expect("a split").0;
+        }
+        assert_eq!(
+            DockLayout::from_bevy(&bevy_tree, &DockAreas::default()).err(),
+            Some(LayoutError::TooDeep)
+        );
+    }
+
+    #[test]
+    fn a_share_lost_to_rounding_when_flattening_is_refused() {
+        let tiny = DockLayout::row([
+            (
+                1e-30,
+                DockLayout::row([(1e-30, group("a", &["a"])), (1.0, group("b", &["b"]))]),
+            ),
+            (1.0, group("c", &["c"])),
+        ]);
+        assert_eq!(
+            tiny.build_bevy().err(),
+            Some(LayoutError::InvalidShare(0.0))
+        );
+        let huge = DockLayout::row([
+            (
+                3e38,
+                DockLayout::row([(3e38, group("a", &["a"])), (1.0, group("b", &["b"]))]),
+            ),
+            (1.0, group("c", &["c"])),
+        ]);
+        assert_eq!(
+            huge.build_bevy().err(),
+            Some(LayoutError::InvalidShare(f32::INFINITY))
+        );
+    }
+
+    #[test]
+    fn a_group_named_twice_reads_back_with_the_first_name_and_unknown_names_are_ignored() {
+        let (tree, mut areas) = group("center", &["a"])
+            .build_bevy()
+            .expect("a valid layout");
+        areas.0.insert("another".to_string(), tree.root());
+        let missing: DockNodeId = serde_json::from_value(serde_json::json!(999)).expect("an id");
+        areas.0.insert("gone".to_string(), missing);
+        let DockLayout::Group(read) =
+            DockLayout::from_bevy(&tree, &areas).expect("a readable tree")
+        else {
+            panic!("a group");
+        };
+        assert_eq!(read.area, "another");
+        assert_eq!(read.tabs.len(), 1);
+    }
+
+    /// Each leaf's area and its left, top, width and height in a 1280 by 720
+    /// window, in layout order.
+    fn tree_rects(tree: &DockTree, node: NodeId, rect: Vec4, out: &mut Vec<(String, Vec4)>) {
+        match tree.get(node) {
+            Some(DockNode::Leaf(leaf)) => out.push((leaf.area_id.clone(), rect)),
+            Some(DockNode::Split(split)) => {
+                let horizontal = split.axis == SplitAxis::Horizontal;
+                let first = part(rect, horizontal, 0.0, split.fraction);
+                tree_rects(tree, split.a, first, out);
+                let second = part(rect, horizontal, split.fraction, 1.0 - split.fraction);
+                tree_rects(tree, split.b, second, out);
+            }
+            None => {}
+        }
+    }
+
+    fn bevy_rects(
+        tree: &BevyDockTree,
+        node: DockNodeId,
+        areas: &DockAreas,
+        rect: Vec4,
+        out: &mut Vec<(String, Vec4)>,
+    ) {
+        match tree.node(node) {
+            Some(BevyDockNode::Leaf(_)) => {
+                let area = areas.0.iter().find(|(_, leaf)| **leaf == node);
+                out.push((area.map(|(area, _)| area.clone()).unwrap_or_default(), rect));
+            }
+            Some(BevyDockNode::Split(split)) => {
+                let horizontal = split.orientation() == ControlOrientation::Horizontal;
+                let total: f32 = split.children().iter().map(|child| child.size).sum();
+                let mut start = 0.0;
+                for child in split.children() {
+                    let share = child.size / total;
+                    bevy_rects(
+                        tree,
+                        child.node,
+                        areas,
+                        part(rect, horizontal, start, share),
+                        out,
+                    );
+                    start += share;
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn part(rect: Vec4, horizontal: bool, start: f32, share: f32) -> Vec4 {
+        if horizontal {
+            Vec4::new(rect.x + start * rect.z, rect.y, share * rect.z, rect.w)
+        } else {
+            Vec4::new(rect.x, rect.y + start * rect.w, rect.z, share * rect.w)
+        }
+    }
+
+    /// A layout saved by the editor, with an icon strip, a group made by
+    /// splitting at run time, a document tab and a cleared workspace, opens
+    /// in Bevy's dock with every group in its place.
+    #[test]
+    fn a_saved_layout_opens_in_a_bevy_dock_with_every_pane_in_place() {
+        let saved: crate::workspace::WorkspacesPersist =
+            serde_json::from_str(include_str!("saved_layout.json")).expect("the saved layout");
+        let [main, blank] = &saved.workspaces[..] else {
+            panic!("two workspaces");
+        };
+
+        let (layout, repairs) =
+            DockLayout::repaired_from_tree(&main.tree).expect("a readable tree");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        let (tree, areas) = layout.build_bevy().expect("a buildable layout");
+        assert_sound_bevy_tree(&tree);
+        let read = DockLayout::from_bevy(&tree, &areas).expect("a readable tree");
+        let groups: Vec<(&str, Vec<LayoutTab>, usize, bool)> = (read.groups().into_iter())
+            .map(|group| {
+                (
+                    group.area.as_str(),
+                    group.tabs.clone(),
+                    group.front,
+                    group.persistent,
+                )
+            })
+            .collect();
+        let tabs = |windows: &[&str]| -> Vec<LayoutTab> {
+            (windows.iter())
+                .map(|window_id| LayoutTab {
+                    window_id: window_id.to_string(),
+                    payload: None,
+                })
+                .collect()
+        };
+        let mut bottom = tabs(&["jackdaw.timeline", "jackdaw.build", "jackdaw.tileset"]);
+        bottom[2].payload = Some("tiles/grass.tileset.ron".to_string());
+        assert_eq!(
+            groups,
+            [
+                (
+                    "left",
+                    tabs(&["jackdaw.hierarchy", "jackdaw.project"]),
+                    0,
+                    true
+                ),
+                ("center", tabs(&["jackdaw.viewport"]), 0, true),
+                (
+                    "split.jackdaw.outliner.7",
+                    tabs(&["jackdaw.outliner"]),
+                    0,
+                    false
+                ),
+                ("bottom_dock", bottom, 1, true),
+                (
+                    "right_sidebar",
+                    tabs(&["jackdaw.inspector.components"]),
+                    0,
+                    true
+                ),
+            ]
+        );
+
+        let window = Vec4::new(0.0, 0.0, 1280.0, 720.0);
+        let (mut saved_rects, mut bevy_rects_out) = (Vec::new(), Vec::new());
+        let root = main.tree.root.expect("a root");
+        tree_rects(&main.tree, root, window, &mut saved_rects);
+        bevy_rects(&tree, tree.root(), &areas, window, &mut bevy_rects_out);
+        assert_eq!(saved_rects.len(), bevy_rects_out.len());
+        for ((area, rect), (bevy_area, bevy_rect)) in saved_rects.iter().zip(&bevy_rects_out) {
+            assert_eq!(area, bevy_area);
+            assert!(
+                rect.abs_diff_eq(*bevy_rect, 1.0),
+                "`{area}` at {bevy_rect}, saved at {rect}"
+            );
+        }
+
+        let (layout, repairs) =
+            DockLayout::repaired_from_tree(&blank.tree).expect("a readable tree");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        let (tree, areas) = layout.build_bevy().expect("a buildable layout");
+        assert_eq!(tree, BevyDockTree::new());
+        assert_eq!(areas, DockAreas::default());
     }
 }

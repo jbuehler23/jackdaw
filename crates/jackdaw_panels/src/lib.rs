@@ -19,7 +19,7 @@ pub use area::{
     IconFontHandle,
 };
 pub use dock::{Dock, DockView, PanelTab};
-pub use dock_convert::{DockAreas, panel_key, parse_panel_key};
+pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
 pub use dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
 pub use layout::{AreaState, LayoutState};
 pub use registry::{DockWindowBuildFn, DockWindowDescriptor, WindowRegistry};

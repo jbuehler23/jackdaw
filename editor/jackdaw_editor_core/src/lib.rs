@@ -2747,7 +2747,8 @@ mod preset_tree_tests {
     fn the_built_in_layouts_read_back_from_the_trees_they_build() {
         for (name, layout) in built_in_layouts() {
             let tree = layout.build().expect("a valid layout");
-            let read = DockLayout::from_tree(&tree).expect("a readable tree");
+            let (read, repairs) = DockLayout::repaired_from_tree(&tree).expect("a readable tree");
+            assert!(repairs.is_empty(), "{name}: {repairs:?}");
             assert_eq!(read.groups(), layout.groups(), "{name}");
             assert_same_group_rects(&read, &layout, name);
         }
