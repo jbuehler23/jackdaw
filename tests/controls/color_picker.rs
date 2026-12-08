@@ -65,6 +65,13 @@ impl Default for Glow {
     }
 }
 
+/// Named colors, a map the inspector shows a row per entry of.
+#[derive(Component, Reflect, Clone, Default)]
+#[reflect(Component, Default)]
+struct Palette {
+    swatches: std::collections::HashMap<String, Color>,
+}
+
 fn settle(app: &mut App) {
     for _ in 0..8 {
         app.update();
@@ -95,7 +102,9 @@ fn inspected_block() -> (App, Entity) {
 /// one primary.
 fn inspected_blocks(tints: &[Color]) -> (App, Vec<Entity>) {
     let mut app = util::editor_test_app();
-    app.register_type::<Tint>().register_type::<Glow>();
+    app.register_type::<Tint>()
+        .register_type::<Glow>()
+        .register_type::<Palette>();
     {
         let mut windows = app
             .world_mut()
@@ -709,4 +718,74 @@ fn escape_in_an_open_dropdown_closes_it_and_keeps_the_selection() {
 
     assert!(!menu_is_open(&app, list), "Escape closes the list");
     assert_eq!(app.world().resource::<Selection>().entities, vec![block]);
+}
+
+#[test]
+fn escape_in_an_open_color_picker_closes_it_and_keeps_the_selection() {
+    let (mut app, block) = inspected_block();
+    let picker = tint_picker(&mut app);
+    open(&mut app, picker);
+
+    run(&mut app, "input.key key=Escape");
+
+    assert!(popup_closed(&app, picker), "Escape closes the picker");
+    assert_eq!(app.world().resource::<Selection>().entities, vec![block]);
+}
+
+#[test]
+fn a_channel_typed_down_to_its_limit_commits() {
+    let (mut app, block) = inspected_block();
+    let picker = picker_of(&mut app, Glow::type_path());
+    let before = undo_depth(&app);
+    let popup = open(&mut app, picker);
+
+    let red = red_entry(&app, popup);
+    type_into(&mut app, red, "255");
+
+    assert_eq!(undo_depth(&app), before + 1, "the typed limit is an edit");
+    let Color::LinearRgba(edited) = glow(&app, block) else {
+        panic!("the field stays linear: {:?}", glow(&app, block));
+    };
+    assert!(
+        (edited.red - 1.0).abs() < 1e-4,
+        "red came down to one: {edited:?}"
+    );
+}
+
+#[test]
+fn escape_in_the_middle_of_a_drag_puts_back_a_color_held_in_a_map() {
+    let (mut app, block) = inspected_block();
+    let start = Color::srgb(0.2, 0.7, 0.4);
+    app.world_mut().entity_mut(block).insert(Palette {
+        swatches: [("leaf".to_string(), start)].into_iter().collect(),
+    });
+    settle(&mut app);
+    run(&mut app, "inspector.card name=Palette open=true");
+    let swatch = |app: &App| {
+        app.world()
+            .get::<Palette>(block)
+            .and_then(|palette| palette.swatches.get("leaf").copied())
+            .expect("the palette holds the leaf color")
+    };
+    let mut all = app
+        .world_mut()
+        .query_filtered::<Entity, With<ColorPicker>>();
+    let pickers: Vec<Entity> = all.iter(app.world()).collect();
+    let picker = pickers
+        .into_iter()
+        .find(|entity| {
+            jackdaw::inspector::field_edited_by(app.world(), *entity)
+                .is_some_and(|(type_path, _)| type_path == Palette::type_path())
+        })
+        .expect("the palette card shows a color picker for its entry");
+    let before = undo_depth(&app);
+    let popup = open(&mut app, picker);
+
+    let end = drag_and_hold(&mut app, popup);
+    assert_ne!(swatch(&app), start, "the drag previews on the entry");
+    run(&mut app, "input.key key=Escape");
+    pointer(&mut app, end, "release");
+
+    assert_eq!(swatch(&app), start);
+    assert_eq!(undo_depth(&app), before);
 }

@@ -18,7 +18,7 @@ use bevy::input::{
     ButtonState,
     keyboard::{KeyCode, KeyboardInput},
 };
-use bevy::input_focus::{FocusedInput, InputFocus, tab_navigation::NavAction};
+use bevy::input_focus::{FocusGained, FocusedInput, InputFocus, tab_navigation::NavAction};
 use bevy::picking::pointer::PointerPressState;
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, EditableTextSystems};
@@ -34,6 +34,8 @@ pub fn plugin(app: &mut App) {
     .init_resource::<HeldFinals>()
     .add_observer(on_color_change)
     .add_observer(hold_unchanged_channel)
+    .add_observer(note_channel_typing)
+    .add_observer(forget_channel_typing)
     .add_observer(restore_on_escape)
     .add_observer(forget_closed_popup)
     .add_systems(Update, settle_released_gestures)
@@ -264,11 +266,11 @@ fn restore(commands: &mut Commands, picker: Entity, start: Color) {
 
 /// A number field in a picker that was left or entered without a change. A
 /// field shows a channel above its limit as the limit, and sends that limit
-/// when it is left.
+/// when it is left without being typed in.
 fn hold_unchanged_channel(
     change: On<ValueChange<f32>>,
     edits: NumberEdits,
-    limits: Query<(&NumericValue, &HardLimit)>,
+    limits: Query<(&NumericValue, &HardLimit), Without<ChannelTyped>>,
     parents: Query<&ChildOf>,
     pickers: Query<(), With<ColorPicker>>,
     mut held: ResMut<HeldFinals>,
@@ -290,6 +292,62 @@ fn hold_unchanged_channel(
         || edits.read(change.source, f64::from(change.value), true) == NumberEdit::Ignore
     {
         held.unchanged.insert(picker);
+    }
+}
+
+/// A channel field in a picker that was typed in since it took focus.
+#[derive(Component)]
+struct ChannelTyped;
+
+fn note_channel_typing(
+    key: On<FocusedInput<KeyboardInput>>,
+    parents: Query<&ChildOf>,
+    numbers: Query<(), With<FeathersNumberInput>>,
+    pickers: Query<(), With<ColorPicker>>,
+    mut commands: Commands,
+) {
+    if key.event_target() != key.original_event_target()
+        || key.input.state != ButtonState::Pressed
+        || matches!(
+            key.input.key_code,
+            KeyCode::Enter
+                | KeyCode::NumpadEnter
+                | KeyCode::Escape
+                | KeyCode::Tab
+                | KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        )
+    {
+        return;
+    }
+    let Ok(&ChildOf(field)) = parents.get(key.event_target()) else {
+        return;
+    };
+    if numbers.contains(field)
+        && parents
+            .iter_ancestors(field)
+            .any(|ancestor| pickers.contains(ancestor))
+    {
+        commands.entity(field).try_insert(ChannelTyped);
+    }
+}
+
+fn forget_channel_typing(
+    gained: On<FocusGained>,
+    parents: Query<&ChildOf>,
+    typed: Query<(), With<ChannelTyped>>,
+    mut commands: Commands,
+) {
+    if let Ok(&ChildOf(field)) = parents.get(gained.event_target())
+        && typed.contains(field)
+    {
+        commands.entity(field).try_remove::<ChannelTyped>();
     }
 }
 

@@ -2522,10 +2522,17 @@ fn value_to_patch(value: BsnValue) -> Option<BsnPatch> {
     }
 }
 
-/// Whether a map key `BsnValue` equals the textual key `segment` from a path.
+/// Whether a map key is the one `segment` names, bare or, for a string key,
+/// quoted the way the inspector spells it.
 fn key_matches(key: &BsnValue, segment: &str) -> bool {
     match key {
-        BsnValue::String(s) => s == segment,
+        BsnValue::String(s) => {
+            s == segment
+                || segment
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    == Some(s.as_str())
+        }
         BsnValue::Type(t) => t == segment,
         BsnValue::Int(i) => segment.parse::<i128>().ok() == Some(*i),
         BsnValue::Bool(b) => segment.parse::<bool>().ok() == Some(*b),

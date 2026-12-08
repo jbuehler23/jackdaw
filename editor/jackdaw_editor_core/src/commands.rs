@@ -3046,17 +3046,15 @@ pub(crate) fn live_bsn_field(
     type_path: &str,
     field_path: &str,
 ) -> Option<jackdaw_bsn::BsnValue> {
-    use bevy::reflect::GetPath;
-
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     let registration = registry.get_with_type_path(type_path)?;
     let reflect_component = registration.data::<ReflectComponent>()?;
     let entity_ref = world.get_entity(entity).ok()?;
     let component = reflect_component.reflect(entity_ref)?;
-    let field = component.reflect_path(field_path).ok()?;
+    let field = read_field_path(component.as_partial_reflect(), field_path)?;
     AssetReferences::new(world)
-        .document_value(field.as_partial_reflect(), &registry)
+        .document_value(field, &registry)
         .ok()
 }
 
