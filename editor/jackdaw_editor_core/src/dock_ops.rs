@@ -2,11 +2,9 @@
 
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, ControlOrientation, DockNodeBinding, DockNodeId, DockTabBinding};
 use jackdaw_api::prelude::*;
-use jackdaw_panels::area::{DockTab, DockTabCloseButton};
-use jackdaw_panels::reconcile::NodeBinding;
-use jackdaw_panels::tree::{DockNode, DockTree, NodeId, SplitAxis};
-use jackdaw_panels::{PanelGroup, PanelTab};
+use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab};
 
 pub struct DockOpsPlugin;
 
@@ -27,22 +25,21 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
     label = "Close Tab",
     description = "Close the specified docked tab.",
     allows_undo = false,
-    params(tab_id(i64, doc = "TabId of the tab to close."))
+    params(tab_id(i64, doc = "Id of the tab to close."))
 )]
 pub(crate) fn dock_close_tab(
     In(params): In<OperatorParameters>,
     world: &mut World,
 ) -> OperatorResult {
-    let Some(tab_id) = params.as_int("tab_id") else {
-        warn!("dock.close_tab: missing 'tab_id' parameter");
+    let Some(tab) = params.as_int("tab_id").and_then(PanelTab::from_int) else {
+        warn!("dock.close_tab: missing or invalid 'tab_id' parameter");
         return OperatorResult::Cancelled;
     };
-    jackdaw_panels::dock::close(world, PanelTab::from_int(tab_id));
+    jackdaw_panels::dock::close(world, tab);
     OperatorResult::Finished
 }
 
-/// The smallest share of a split either side keeps, matching the clamp
-/// `DockTree::set_fraction` applies.
+/// The smallest share of a split either side keeps.
 const MIN_SHARE: f32 = 0.05;
 
 #[operator(
@@ -68,108 +65,80 @@ const MIN_SHARE: f32 = 0.05;
 )]
 pub(crate) fn window_resize_panel(
     In(params): In<OperatorParameters>,
-    mut tree: ResMut<DockTree>,
-    groups: Query<(&NodeBinding, &ComputedNode), With<PanelGroup>>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut commands: Commands,
+    world: &mut World,
 ) -> OperatorResult {
     let Some(window_id) = params.as_str("window_id") else {
-        refuse(&mut commands, "missing 'window_id' parameter".to_string());
+        refuse(world, "missing 'window_id' parameter".to_string());
         return OperatorResult::Cancelled;
     };
-    let Some(leaf) = tree
-        .find_leaf_with_window(window_id)
-        .or_else(|| tree.find_by_area_id(window_id))
-    else {
+    let Some(view) = DockView::of(world) else {
+        return OperatorResult::Cancelled;
+    };
+    let Some(group) = view.find_group(window_id) else {
+        let offer = view.describe_groups();
         refuse(
-            &mut commands,
-            format!(
-                "no dock panel holds '{window_id}'; this layout has {:?}",
-                panels_on_offer(&tree)
-            ),
+            world,
+            format!("no dock panel holds '{window_id}'; this layout has {offer:?}"),
         );
         return OperatorResult::Cancelled;
     };
-    let Some(split_id) = tree.parent_of(leaf) else {
+    let Some((split, orientation)) = view.split_of(group) else {
         refuse(
-            &mut commands,
+            world,
             format!("'{window_id}' fills the layout and has nothing to share with"),
         );
         return OperatorResult::Cancelled;
     };
-    let Some(split) = tree.get(split_id).and_then(DockNode::as_split) else {
-        return OperatorResult::Cancelled;
-    };
-    let axis = split.axis;
-    let leads = split.a == leaf;
 
-    let wanted = match axis {
-        SplitAxis::Horizontal => params.as_float("width"),
-        SplitAxis::Vertical => params.as_float("height"),
+    let wanted = match orientation {
+        ControlOrientation::Horizontal => params.as_float("width"),
+        ControlOrientation::Vertical => params.as_float("height"),
     };
     let Some(wanted) = wanted.filter(|size| *size > 0.0) else {
-        let asked = match axis {
-            SplitAxis::Horizontal => "width",
-            SplitAxis::Vertical => "height",
+        let asked = match orientation {
+            ControlOrientation::Horizontal => "width",
+            ControlOrientation::Vertical => "height",
         };
-        refuse(
-            &mut commands,
-            format!("'{window_id}' is sized by its {asked}"),
-        );
+        refuse(world, format!("'{window_id}' is sized by its {asked}"));
         return OperatorResult::Cancelled;
     };
 
-    let total = split_extent(split_id, axis, &groups, &windows);
+    let total = split_extent(world, split, orientation);
     if total <= 0.0 {
-        refuse(
-            &mut commands,
-            "the layout has no size to divide yet".to_string(),
-        );
+        refuse(world, "the layout has no size to divide yet".to_string());
         return OperatorResult::Cancelled;
     }
     let share = (wanted as f32 / total).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
-    tree.set_fraction(split_id, if leads { share } else { 1.0 - share });
+    jackdaw_panels::dock::set_group_share(world, group, share, MIN_SHARE);
     OperatorResult::Finished
 }
 
 /// Tell the caller why the panel was not sized, which a caller with no log to
 /// read has no other way of learning.
-fn refuse(commands: &mut Commands, reason: String) {
-    commands.queue(move |world: &mut World| {
-        warn_caller(world, format!("window.resize_panel: {reason}"));
-    });
+fn refuse(world: &mut World, reason: String) {
+    warn_caller(world, format!("window.resize_panel: {reason}"));
 }
 
-/// Every panel a caller could have named: each dock area and the windows in it.
-fn panels_on_offer(tree: &DockTree) -> Vec<String> {
-    tree.leaves()
-        .map(|(_, leaf)| {
-            let windows: Vec<&str> = leaf.tabs().map(|(window_id, _)| window_id).collect();
-            format!("{} {windows:?}", leaf.area_id)
-        })
-        .collect()
-}
-
-/// How many logical pixels a split has to divide: what the laid-out container
+/// How many logical pixels a split has to divide: what the laid-out split
 /// measures, and the window it lives in before the first layout pass.
-fn split_extent(
-    split: NodeId,
-    axis: SplitAxis,
-    groups: &Query<(&NodeBinding, &ComputedNode), With<PanelGroup>>,
-    windows: &Query<&Window, With<bevy::window::PrimaryWindow>>,
-) -> f32 {
-    let along = |size: Vec2| match axis {
-        SplitAxis::Horizontal => size.x,
-        SplitAxis::Vertical => size.y,
+fn split_extent(world: &mut World, split: DockNodeId, orientation: ControlOrientation) -> f32 {
+    let along = |size: Vec2| match orientation {
+        ControlOrientation::Horizontal => size.x,
+        ControlOrientation::Vertical => size.y,
     };
-    groups
-        .iter()
-        .find(|(binding, _)| binding.0 == split)
+    let laid_out = world
+        .query::<(&DockNodeBinding, &ComputedNode)>()
+        .iter(world)
+        .filter(|(binding, _)| {
+            binding.node == split && world.get::<EditorDock>(binding.dock).is_some()
+        })
         .map(|(_, computed)| along(computed.size() * computed.inverse_scale_factor()))
-        .filter(|extent| *extent > 0.0)
+        .find(|extent| *extent > 0.0);
+    laid_out
         .or_else(|| {
-            windows
-                .single()
+            world
+                .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+                .single(world)
                 .ok()
                 .map(|window| along(Vec2::new(window.width(), window.height())))
         })
@@ -177,28 +146,37 @@ fn split_extent(
 }
 
 fn on_close_button_click(
-    trigger: On<PointerClick>,
-    close_buttons: Query<&DockTabCloseButton>,
+    activate: On<Activate>,
+    close_buttons: Query<&DockTabClose>,
     mut commands: Commands,
 ) {
-    let Ok(close_btn) = close_buttons.get(trigger.event_target()) else {
+    let Some(tab_id) = (close_buttons.get(activate.entity).ok()).and_then(|close| close.0.to_int())
+    else {
         return;
     };
     commands
         .operator(DockCloseTabOp::ID)
-        .param("tab_id", close_btn.tab().to_int())
+        .param("tab_id", tab_id)
         .call();
 }
 
-fn on_tab_middle_click(trigger: On<PointerClick>, tabs: Query<&DockTab>, mut commands: Commands) {
+fn on_tab_middle_click(
+    trigger: On<PointerClick>,
+    tabs: Query<&DockTabBinding>,
+    docks: Query<(), With<EditorDock>>,
+    mut commands: Commands,
+) {
     if trigger.event().button != PointerButton::Middle {
         return;
     }
-    let Ok(tab) = tabs.get(trigger.event_target()) else {
+    let Some(tab_id) = (tabs.get(trigger.event_target()).ok())
+        .filter(|binding| docks.contains(binding.dock))
+        .and_then(|binding| PanelTab::from(binding.tab).to_int())
+    else {
         return;
     };
     commands
         .operator(DockCloseTabOp::ID)
-        .param("tab_id", tab.tab().to_int())
+        .param("tab_id", tab_id)
         .call();
 }

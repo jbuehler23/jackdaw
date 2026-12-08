@@ -9,6 +9,8 @@ mod canvas_grid;
 mod canvas_guides;
 mod canvas_snap;
 mod definition_assets;
+mod editor_dock;
+mod editor_dock_input;
 mod extension_app_plugin;
 mod extension_reload;
 mod foliage;

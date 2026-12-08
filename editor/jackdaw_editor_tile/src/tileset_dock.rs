@@ -2311,7 +2311,7 @@ mod tests {
         app.add_plugins(plugin);
         let world = app.world_mut();
         let root = (world.spawn(TilesetDock {
-            tab: PanelTab::from_int(1),
+            tab: PanelTab::from_int(1).expect("a tab id"),
             path: None,
             asset: None,
         }))

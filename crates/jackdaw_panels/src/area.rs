@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::ui_widgets::DockTabId;
 use serde::{Deserialize, Serialize};
 
 use crate::dock::PanelTab;
@@ -26,17 +27,15 @@ pub struct DockArea {
 #[derive(Component, Clone, Debug)]
 pub struct DockWindow {
     pub descriptor_id: String,
-    /// Per-instance handle. Two `DockWindow` entities with the same
-    /// `descriptor_id` (e.g. two Outliner tabs) carry distinct
-    /// `tab_id`s so the reconciler / activate / close paths can tell
-    /// them apart.
-    pub tab_id: TabId,
+    /// The tab this content belongs to. Two tabs of one window carry
+    /// distinct ids.
+    pub tab_id: DockTabId,
 }
 
 impl DockWindow {
     /// The tab this content belongs to.
     pub fn tab(&self) -> PanelTab {
-        PanelTab::new(self.tab_id)
+        PanelTab::from(self.tab_id)
     }
 }
 
@@ -56,30 +55,16 @@ pub struct DockTab {
     pub tab_id: TabId,
 }
 
-impl DockTab {
-    /// The tab this header shows.
-    pub fn tab(&self) -> PanelTab {
-        PanelTab::new(self.tab_id)
-    }
-}
-
 #[derive(Component)]
 pub struct DockTabCloseButton {
     pub window_id: String,
     pub tab_id: TabId,
 }
 
-impl DockTabCloseButton {
-    /// The tab this button closes.
-    pub fn tab(&self) -> PanelTab {
-        PanelTab::new(self.tab_id)
-    }
-}
-
 #[derive(Component)]
 pub struct DockTabContent {
     pub window_id: String,
-    pub tab_id: TabId,
+    pub tab_id: DockTabId,
 }
 
 /// A possible default area for a window. Use this to specify where on the screen a window should open by default when the user adds it.

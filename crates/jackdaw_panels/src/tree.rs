@@ -54,6 +54,11 @@ impl TabId {
     /// ids when the leaf is inserted, so they should never appear in
     /// a live tree.
     pub(crate) const PENDING: TabId = TabId(0);
+
+    /// The tab id of Bevy's dock with the same number.
+    pub(crate) fn to_dock_tab(self) -> Option<bevy::ui_widgets::DockTabId> {
+        serde_json::from_value(serde_json::Value::from(self.0)).ok()
+    }
 }
 
 /// Which way a split divides its two children.
