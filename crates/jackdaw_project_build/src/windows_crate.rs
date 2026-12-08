@@ -113,21 +113,36 @@ pub fn align_project(root: &Path) -> Result<Option<String>, String> {
     }
     for version in &split {
         let package = format!("gpu-allocator@{version}");
-        run_cargo(
-            root,
-            &["update", "--package", &package, "--precise", version],
-        )?;
+        let update = ["update", "--package", &package, "--precise", version];
+        let offline = [&update[..], &["--offline"]].concat();
+        if run_cargo(root, &offline).is_err() {
+            run_cargo(root, &update).map_err(|error| unresolved(&lockfile, &split, &error))?;
+        }
     }
     if !split_gpu_allocators(&read(&lockfile)?).is_empty() {
-        return Err(
-            "wgpu-hal and gpu-allocator resolve different versions of the windows crate, \
-             which fails to compile on Windows"
-                .to_string(),
-        );
+        return Err(unresolved(&lockfile, &split, "the lockfile did not change"));
     }
     Ok(Some(
         "moved gpu-allocator onto the windows crate release wgpu-hal uses".to_string(),
     ))
+}
+
+/// The build-log message for a lockfile that could not be repaired.
+fn unresolved(lockfile: &Path, versions: &[String], cause: &str) -> String {
+    let folder = match lockfile.parent() {
+        Some(parent) => parent.display().to_string(),
+        None => ".".to_string(),
+    };
+    let commands: Vec<String> = versions
+        .iter()
+        .map(|version| format!("cargo update -p gpu-allocator@{version} --precise {version}"))
+        .collect();
+    let cause = cause.lines().last().unwrap_or(cause).trim();
+    format!(
+        "wgpu-hal and gpu-allocator use different versions of the windows crate, which fails \
+         to compile on Windows. Run `{}` in {folder} ({cause})",
+        commands.join(" && ")
+    )
 }
 
 fn run_cargo(root: &Path, args: &[&str]) -> Result<(), String> {
