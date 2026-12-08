@@ -9,6 +9,7 @@ pub mod layout;
 pub mod panels;
 pub mod reconcile;
 pub mod registry;
+pub mod saved_dock;
 pub mod sidebar;
 pub mod split;
 pub mod tabs;
@@ -20,13 +21,16 @@ pub use area::{
     ActiveDockWindow, DockArea, DockAreaStyle, DockTab, DockTabBar, DockTabContent, DockWindow,
     IconFontHandle,
 };
-pub use chrome::{AddWindowButton, DockTabClose, MIN_GROUP_SIZE, minimum_extent};
+pub use chrome::{
+    AddWindowButton, DockTabClose, MIN_GROUP_SIZE, SPLIT_HANDLE_SIZE, minimum_extent,
+};
 pub use dock::{Dock, DockSnapshot, DockView, LiveDock, PanelTab};
 pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
 pub use dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
 pub use layout::{AreaState, LayoutState};
 pub use panels::EditorDock;
 pub use registry::{DockWindowBuildFn, DockWindowDescriptor, WindowRegistry};
+pub use saved_dock::SavedDock;
 pub use sidebar::{DockSidebarContainer, DockSidebarIcon};
 pub use split::{Panel, PanelGroup, PanelHandle, panel, panel_group, panel_handle};
 pub use workspace::{

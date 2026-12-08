@@ -1,48 +1,93 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::layout::LayoutState;
-use crate::tree::DockTree;
+use crate::dock_layout::{DockLayout, LayoutError};
+use crate::saved_dock::SavedDock;
 
+/// The accent of a workspace that is given none.
+pub const DEFAULT_WORKSPACE_ACCENT: Color = Color::srgba(0.55, 0.7, 1.0, 0.8);
+
+/// A named dock layout the editor switches between.
 pub struct WorkspaceDescriptor {
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
     pub accent_color: Color,
-    /// Legacy field. No longer applied; kept so older callers still
-    /// compile. The live layout lives in `tree`.
-    pub layout: LayoutState,
-    /// Per-workspace dock tree. An empty default is seeded on first
-    /// activation by the editor's normal init flow.
-    pub tree: DockTree,
+    /// The workspace's dock, or `None` to take the dock on screen when it is
+    /// first shown.
+    pub dock: Option<SavedDock>,
+}
+
+impl WorkspaceDescriptor {
+    /// A workspace showing `layout`, with no icon and the default accent.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        layout: &DockLayout,
+    ) -> Result<Self, LayoutError> {
+        Ok(Self {
+            id: id.into(),
+            name: name.into(),
+            icon: None,
+            accent_color: DEFAULT_WORKSPACE_ACCENT,
+            dock: Some(SavedDock::from_layout(layout)?),
+        })
+    }
+}
+
+/// A workspace's saved dock that could not be read, written back as it was.
+#[derive(Clone, Debug)]
+struct UnreadDock {
+    workspace: String,
+    dock: Option<Value>,
+    tree: Option<Value>,
+    /// Written by a later editor, so it is never written over.
+    newer: bool,
 }
 
 #[derive(Resource, Default)]
 pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceDescriptor>,
     pub active: Option<String>,
-    built_in: Vec<(String, DockTree)>,
+    built_in: Vec<(String, SavedDock)>,
+    unread: Vec<UnreadDock>,
 }
 
 impl WorkspaceRegistry {
-    /// Add a workspace. A layout it comes with is its built-in layout, shown
+    /// Add a workspace. A dock it comes with is its built-in layout, shown
     /// when the one saved for it cannot be read.
     pub fn register(&mut self, descriptor: WorkspaceDescriptor) {
         if self.active.is_none() {
             self.active = Some(descriptor.id.clone());
         }
-        if descriptor.tree.root.is_some() {
-            self.built_in
-                .push((descriptor.id.clone(), descriptor.tree.clone()));
+        self.built_in.retain(|(id, _)| *id != descriptor.id);
+        if let Some(dock) = &descriptor.dock {
+            self.built_in.push((descriptor.id.clone(), dock.clone()));
         }
         self.workspaces.push(descriptor);
     }
 
-    /// The layout workspace `id` was registered with.
-    pub fn built_in_tree(&self, id: &str) -> Option<&DockTree> {
+    /// The dock workspace `id` was registered with.
+    pub fn built_in_dock(&self, id: &str) -> Option<&SavedDock> {
         (self.built_in.iter())
             .find(|(workspace, _)| workspace == id)
-            .map(|(_, tree)| tree)
+            .map(|(_, dock)| dock)
+    }
+
+    /// Whether the saved dock of workspace `id` could not be read and is
+    /// kept to be written back.
+    pub fn keeps_unread(&self, id: &str) -> bool {
+        self.unread.iter().any(|unread| unread.workspace == id)
+    }
+
+    /// Give workspace `id` the dock `dock`. A saved dock of the workspace
+    /// that could not be read is dropped, unless a later editor wrote it.
+    pub fn save_dock(&mut self, id: &str, dock: SavedDock) {
+        if let Some(workspace) = self.get_mut(id) {
+            workspace.dock = Some(dock);
+        }
+        (self.unread).retain(|unread| unread.workspace != id || unread.newer);
     }
 
     /// Remove a workspace by id. If it was the active workspace, falls
@@ -96,10 +141,7 @@ pub struct WorkspaceChanged {
     pub new: String,
 }
 
-/// Serializable snapshot of every workspace in the registry, suitable
-/// for round-tripping through `project.jsn`. Each workspace owns its
-/// full `DockTree` (each workspace owns its layout
-/// independently).
+/// Every workspace of the registry as the project's `layout` field saves it.
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct WorkspacesPersist {
     pub active: Option<String>,
@@ -113,78 +155,120 @@ pub struct WorkspacePersist {
     #[serde(default)]
     pub icon: Option<String>,
     pub accent_color: [f32; 4],
-    #[serde(default)]
-    pub tree: DockTree,
+    /// The workspace's dock, a [`SavedDock`] record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<Value>,
+    /// The workspace's dock saved without a version, as the editor's own tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<Value>,
 }
 
 impl WorkspacesPersist {
-    pub fn from_registry(registry: &WorkspaceRegistry) -> Self {
-        Self {
-            active: registry.active.clone(),
-            workspaces: registry
-                .workspaces
+    /// The saved form of `registry`. A dock that could not be read is
+    /// written back as it was read.
+    pub fn from_registry(registry: &WorkspaceRegistry) -> Result<Self, serde_json::Error> {
+        let mut workspaces = Vec::with_capacity(registry.workspaces.len());
+        for w in &registry.workspaces {
+            let unread = registry
+                .unread
                 .iter()
-                .map(|w| {
-                    let s = w.accent_color.to_srgba();
-                    WorkspacePersist {
-                        id: w.id.clone(),
-                        name: w.name.clone(),
-                        icon: w.icon.clone(),
-                        accent_color: [s.red, s.green, s.blue, s.alpha],
-                        tree: w.tree.clone(),
-                    }
-                })
-                .collect(),
+                .find(|unread| unread.workspace == w.id);
+            let (dock, tree) = match unread {
+                Some(unread) => (unread.dock.clone(), unread.tree.clone()),
+                None => (w.dock.as_ref().map(serde_json::to_value).transpose()?, None),
+            };
+            let s = w.accent_color.to_srgba();
+            workspaces.push(WorkspacePersist {
+                id: w.id.clone(),
+                name: w.name.clone(),
+                icon: w.icon.clone(),
+                accent_color: [s.red, s.green, s.blue, s.alpha],
+                dock,
+                tree,
+            });
         }
+        Ok(Self {
+            active: registry.active.clone(),
+            workspaces,
+        })
     }
 
     /// Merge persisted workspaces into the live registry. Built-in
-    /// workspaces registered at startup are preserved, with their
-    /// `tree` (and accent / icon / name overrides) updated from the
-    /// persist if a matching id is present. Workspaces only in the
-    /// persist (e.g. user-created ones via the `+` tab) are appended.
-    /// New built-in workspaces added in editor updates that the user
-    /// has never seen show up alongside their persisted ones rather
-    /// than being silently dropped.
+    /// workspaces registered at startup are preserved, with their dock
+    /// (and accent / icon / name overrides) updated from the persist if a
+    /// matching id is present. Workspaces only in the persist (e.g.
+    /// user-created ones via the `+` tab) are appended. New built-in
+    /// workspaces added in editor updates show up alongside the persisted
+    /// ones rather than being silently dropped.
+    ///
+    /// Each saved dock is read and checked, and what was repaired is logged.
+    /// A dock that cannot be read is logged and kept to be written back, and
+    /// the workspace has no dock of its own.
     pub fn apply_to_registry(&self, registry: &mut WorkspaceRegistry) {
-        // First, update existing built-in workspaces' tree / metadata
-        // from the persist where ids match.
         for persist in &self.workspaces {
-            if let Some(existing) = registry.get_mut(&persist.id) {
-                existing.tree = persist.tree.clone();
-                existing.name = persist.name.clone();
-                existing.icon = persist.icon.clone();
-                existing.accent_color = Color::srgba(
-                    persist.accent_color[0],
-                    persist.accent_color[1],
-                    persist.accent_color[2],
-                    persist.accent_color[3],
-                );
-            }
-        }
-        // Then append any workspaces that exist only in the persist
-        // (user-created ones).
-        for persist in &self.workspaces {
-            if registry.get(&persist.id).is_none() {
-                registry.workspaces.push(WorkspaceDescriptor {
+            let dock = read_dock(persist, registry);
+            let accent_color = Color::srgba(
+                persist.accent_color[0],
+                persist.accent_color[1],
+                persist.accent_color[2],
+                persist.accent_color[3],
+            );
+            match registry.get_mut(&persist.id) {
+                Some(existing) => {
+                    existing.dock = dock;
+                    existing.name = persist.name.clone();
+                    existing.icon = persist.icon.clone();
+                    existing.accent_color = accent_color;
+                }
+                None => registry.workspaces.push(WorkspaceDescriptor {
                     id: persist.id.clone(),
                     name: persist.name.clone(),
                     icon: persist.icon.clone(),
-                    accent_color: Color::srgba(
-                        persist.accent_color[0],
-                        persist.accent_color[1],
-                        persist.accent_color[2],
-                        persist.accent_color[3],
-                    ),
-                    layout: LayoutState::default(),
-                    tree: persist.tree.clone(),
-                });
+                    accent_color,
+                    dock,
+                }),
             }
         }
         if let Some(active) = &self.active
             && registry.get(active).is_some()
         {
             registry.active = Some(active.clone());
+        }
+    }
+}
+
+fn read_dock(persist: &WorkspacePersist, registry: &mut WorkspaceRegistry) -> Option<SavedDock> {
+    let read = if let Some(record) = &persist.dock {
+        SavedDock::read(record).map(Some)
+    } else if let Some(tree) = &persist.tree {
+        SavedDock::read_without_version(tree)
+    } else {
+        Ok(None)
+    };
+    registry
+        .unread
+        .retain(|unread| unread.workspace != persist.id);
+    match read {
+        Ok(Some((dock, repairs))) => {
+            for repair in repairs {
+                warn!("the saved layout of workspace {}: {repair}", persist.id);
+            }
+            Some(dock)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            let newer = matches!(error, LayoutError::NewerVersion(_));
+            warn!(
+                "the saved layout of workspace {} cannot be read ({error}); it is shown with its built-in layout and kept in the project",
+                persist.id
+            );
+            registry.unread.push(UnreadDock {
+                workspace: persist.id.clone(),
+                dock: persist.dock.clone(),
+                tree: persist.tree.clone(),
+                newer,
+            });
+            None
         }
     }
 }

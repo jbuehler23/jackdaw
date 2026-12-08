@@ -12,6 +12,7 @@ use crate::area::DockTabContent;
 use crate::dock_convert::{DockAreas, panel_key, parse_panel_key};
 use crate::dock_layout::{DockLayout, LayoutError, LayoutGroup};
 use crate::registry::WindowRegistry;
+use crate::saved_dock::SavedDock;
 
 /// The editor dock's tree and the groups windows name as their default area.
 /// The entity carrying [`EditorDock`](crate::panels::EditorDock) shows a copy.
@@ -215,9 +216,11 @@ impl<'a> DockView<'a> {
         DockLayout::from_bevy(self.tree, self.areas)
     }
 
-    /// The tree the editor saves for this dock.
-    pub fn saved_tree(self) -> Result<crate::tree::DockTree, LayoutError> {
-        self.layout()?.build()
+    /// The dock as a workspace keeps it, naming only the groups it holds.
+    pub fn saved_dock(self) -> SavedDock {
+        let mut areas = self.areas.clone();
+        areas.retain_held(self.tree);
+        SavedDock::new(self.tree.clone(), areas)
     }
 }
 
@@ -392,7 +395,11 @@ pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32, min_shar
     };
     let total: f32 = sizes.iter().sum();
     let pair = sizes[index] + sizes[neighbor];
-    let own = (share * total).clamp(0.0, pair - min_share * total);
+    let room = pair - min_share * total;
+    if !share.is_finite() || !room.is_finite() || room <= 0.0 {
+        return false;
+    }
+    let own = (share * total).clamp(0.0, room);
     if own <= 0.0 {
         return false;
     }
@@ -420,30 +427,40 @@ pub fn set_layout(world: &mut World, layout: &DockLayout) -> Result<Vec<PanelTab
     Ok(tabs)
 }
 
-/// Show a tree the editor saved, logging what was repaired to read it.
-pub fn set_saved_tree(world: &mut World, tree: &crate::tree::DockTree) -> Result<(), LayoutError> {
-    let (layout, repairs) = DockLayout::repaired_from_tree(tree)?;
-    for repair in repairs {
-        warn!("saved dock layout: {repair}");
+/// Show a saved dock. A dock that has never shown a tab takes it as it is,
+/// ids included. Otherwise a tab already docked showing a panel it holds
+/// stays, with its id and content.
+pub fn show_saved_dock(world: &mut World, dock: &SavedDock) -> Result<(), LayoutError> {
+    let fresh = (world.get_resource::<LiveDock>()).is_none_or(|live| *live == LiveDock::default());
+    if fresh {
+        let live = LiveDock {
+            tree: dock.tree().clone(),
+            areas: dock.areas().clone(),
+        };
+        replace(world, live);
+        return Ok(());
     }
-    set_layout(world, &layout).map(|_| ())
+    set_layout(world, &dock.layout()?).map(|_| ())
 }
 
-/// A workspace whose saved layout could not be read, and the dock shown in
+/// A workspace whose saved layout could not be read, and the layout shown in
 /// its place.
 #[derive(Resource)]
 struct UnreadLayout {
     workspace: String,
-    shown: LiveDock,
+    shown: Option<DockLayout>,
+}
+
+/// The layout `world` shows, without the ids that tell its tabs apart.
+fn shown_layout(world: &World) -> Option<DockLayout> {
+    let layout = DockView::of(world)?.layout().ok()?;
+    Some(layout.flattened())
 }
 
 /// Keep the saved layout of `workspace`, which could not be read, until the
-/// dock changes from what it shows now.
+/// layout on screen changes.
 pub fn keep_unread_layout(world: &mut World, workspace: &str) {
-    let shown = world
-        .get_resource::<LiveDock>()
-        .cloned()
-        .unwrap_or_default();
+    let shown = shown_layout(world);
     world.insert_resource(UnreadLayout {
         workspace: workspace.to_string(),
         shown,
@@ -456,7 +473,8 @@ pub fn forget_unread_layout(world: &mut World) {
 }
 
 /// Whether the saved layout of `workspace` could not be read and the dock
-/// still shows what was put in its place, so the saved one is kept.
+/// still shows the layout put in its place, so the saved one is kept. Tabs
+/// opened again with new ids do not count as a change.
 pub fn keeps_unread_layout(world: &mut World, workspace: &str) -> bool {
     let Some(unread) = world.get_resource::<UnreadLayout>() else {
         return false;
@@ -464,19 +482,18 @@ pub fn keeps_unread_layout(world: &mut World, workspace: &str) -> bool {
     if unread.workspace != workspace {
         return false;
     }
-    let unchanged = (world.get_resource::<LiveDock>()).is_some_and(|live| *live == unread.shown);
+    let unchanged = shown_layout(world) == unread.shown;
     if !unchanged {
         world.remove_resource::<UnreadLayout>();
     }
     unchanged
 }
 
-/// The tree the editor saves for the dock of `world`.
-pub fn saved_tree(world: &World) -> Result<crate::tree::DockTree, LayoutError> {
-    match DockView::of(world) {
-        Some(view) => view.saved_tree(),
-        None => DockView::new(&LiveDock::default()).saved_tree(),
-    }
+/// The dock of `world` as a workspace keeps it.
+pub fn saved_dock(world: &World) -> SavedDock {
+    DockView::of(world)
+        .map(DockView::saved_dock)
+        .unwrap_or_default()
 }
 
 /// Give `world` an empty dock, closing every tab.
@@ -864,6 +881,24 @@ mod tests {
         assert_eq!(view.group_tabs(document), vec![document]);
         clear(&mut world);
         assert!(DockView::of(&world).expect("a dock").groups().is_empty());
+    }
+
+    #[test]
+    fn a_share_beside_groups_too_thin_to_give_room_changes_nothing() {
+        let layout = DockLayout::row([
+            (0.01, LayoutGroup::new("left", ["a"]).into()),
+            (0.01, LayoutGroup::new("center", ["b"]).into()),
+            (0.98, LayoutGroup::new("right_sidebar", ["c"]).into()),
+        ]);
+        let mut world = World::new();
+        set_layout(&mut world, &layout).expect("a valid layout");
+        let before = world.resource::<LiveDock>().clone();
+        let left = DockView::of(&world)
+            .and_then(|view| view.find_group("left"))
+            .expect("a group");
+        assert!(!set_group_share(&mut world, left, 0.5, 0.05));
+        assert!(!set_group_share(&mut world, left, f32::NAN, 0.0));
+        assert_eq!(*world.resource::<LiveDock>(), before);
     }
 
     #[test]

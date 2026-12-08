@@ -2,9 +2,11 @@
 
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, ControlOrientation, DockNodeBinding, DockNodeId, DockTabBinding};
+use bevy::ui_widgets::{
+    Activate, ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockTabBinding,
+};
 use jackdaw_api::prelude::*;
-use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab};
+use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab, SPLIT_HANDLE_SIZE};
 
 pub struct DockOpsPlugin;
 
@@ -53,13 +55,10 @@ const MIN_SHARE: f32 = 0.05;
             doc = "Window the panel holds, such as \"jackdaw.inspector.components\", \
                    or the dock area it sits in, such as \"right_sidebar\"."
         ),
-        width(
-            f64,
-            doc = "Width in logical pixels, for a panel beside its neighbour."
-        ),
+        width(f64, doc = "Width in logical pixels, for a panel beside its neighbor."),
         height(
             f64,
-            doc = "Height in logical pixels, for a panel above or below its neighbour."
+            doc = "Height in logical pixels, for a panel above or below its neighbor."
         ),
     )
 )]
@@ -103,13 +102,23 @@ pub(crate) fn window_resize_panel(
         return OperatorResult::Cancelled;
     };
 
-    let total = split_extent(world, split, orientation);
+    let handles = (world.resource::<jackdaw_panels::LiveDock>().tree())
+        .node(split)
+        .and_then(DockNode::as_split)
+        .map_or(0, |split| split.children().len().saturating_sub(1));
+    let total = split_extent(world, split, orientation) - handles as f32 * SPLIT_HANDLE_SIZE;
     if total <= 0.0 {
         refuse(world, "the layout has no size to divide yet".to_string());
         return OperatorResult::Cancelled;
     }
     let share = (wanted as f32 / total).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
-    jackdaw_panels::dock::set_group_share(world, group, share, MIN_SHARE);
+    if !jackdaw_panels::dock::set_group_share(world, group, share, MIN_SHARE) {
+        refuse(
+            world,
+            format!("'{window_id}' and its neighbor have no room to give"),
+        );
+        return OperatorResult::Cancelled;
+    }
     OperatorResult::Finished
 }
 

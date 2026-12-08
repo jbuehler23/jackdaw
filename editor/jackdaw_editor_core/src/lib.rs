@@ -237,7 +237,7 @@ pub use jackdaw_camera;
 use jackdaw_feathers::EditorFeathersPlugin;
 use jackdaw_feathers::dialog::EditorDialog;
 pub use jackdaw_loader::DylibLoaderPlugin;
-use jackdaw_panels::{DockLayout, LayoutGroup};
+use jackdaw_panels::{DockLayout, LayoutGroup, SavedDock};
 use jackdaw_widgets::menu_bar::MenuAction;
 use selection::Selection;
 
@@ -1912,8 +1912,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         name: "Main scene".into(),
         icon: Some(String::from(Icon::File.unicode())),
         accent_color: Color::srgba(0.35, 0.55, 1.0, 0.8),
-        layout: jackdaw_panels::LayoutState::default(),
-        tree: Default::default(),
+        dock: None,
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1921,8 +1920,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         name: "Level Design".into(),
         icon: Some(String::from(Icon::Box.unicode())),
         accent_color: Color::srgba(0.55, 0.85, 0.45, 0.8),
-        layout: jackdaw_panels::LayoutState::default(),
-        tree: workspace_tree("level_design", level_design_layout()),
+        dock: workspace_dock("level_design", level_design_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1930,8 +1928,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         name: "Animation".into(),
         icon: Some(String::from(Icon::Film.unicode())),
         accent_color: Color::srgba(0.85, 0.55, 0.85, 0.8),
-        layout: jackdaw_panels::LayoutState::default(),
-        tree: workspace_tree("animation", animation_layout()),
+        dock: workspace_dock("animation", animation_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1939,8 +1936,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         name: "2D".into(),
         icon: Some(String::from(Icon::Grid2x2.unicode())),
         accent_color: Color::srgba(0.95, 0.75, 0.3, 0.8),
-        layout: jackdaw_panels::LayoutState::default(),
-        tree: workspace_tree("two_d", two_d_layout()),
+        dock: workspace_dock("two_d", two_d_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1948,19 +1944,17 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         name: "Remote Debug".into(),
         icon: Some(String::from(Icon::CalendarSearch.unicode())),
         accent_color: Color::srgba(0.8, 0.55, 0.35, 0.8),
-        layout: jackdaw_panels::LayoutState::default(),
-        tree: workspace_tree("debug", debug_layout()),
+        dock: workspace_dock("debug", debug_layout()),
     });
 }
 
-/// The tree a built-in workspace opens with. A layout that cannot be built
-/// is logged and leaves the workspace empty, so switching to it keeps the
-/// layout on screen.
-fn workspace_tree(name: &str, layout: DockLayout) -> jackdaw_panels::tree::DockTree {
-    layout.build().unwrap_or_else(|error| {
-        error!("the {name} workspace layout cannot be built: {error}");
-        Default::default()
-    })
+/// The dock a built-in workspace opens with. A layout that cannot be built
+/// is logged and leaves the workspace without one, so switching to it keeps
+/// the layout on screen.
+fn workspace_dock(name: &str, layout: DockLayout) -> Option<SavedDock> {
+    SavedDock::from_layout(&layout)
+        .inspect_err(|error| error!("the {name} workspace layout cannot be built: {error}"))
+        .ok()
 }
 
 /// A persistent group for `area` holding `windows`, the first in front.
@@ -2170,10 +2164,10 @@ fn auto_save_layout_on_change(
 /// Show the saved layout, or the default one, before the dock builds any
 /// content, so each window's `build_fn` runs once into its final home.
 ///
-/// Supports three save formats (in priority order):
-/// 1. `WorkspacesPersist`: full per-workspace registry (current).
-/// 2. Bare `DockTree`: single-workspace layout (older format).
-/// 3. None / unparseable: fall through to defaults.
+/// The project's `layout` field holds every workspace, each dock a
+/// [`SavedDock`] record, or a dock saved without a version, which is
+/// converted. A bare dock saved without a version is shown in the active
+/// workspace. Anything else gives the default layout.
 ///
 /// Public so a test can load a layout without driving the whole
 /// `OnEnter(AppState::Editor)` transition.
@@ -2182,45 +2176,57 @@ pub fn init_layout(world: &mut World) {
         .get_resource::<crate::project::ProjectRoot>()
         .and_then(|p| p.config.layout.clone());
 
-    let mut loaded_tree = false;
+    let mut shown = None;
     let mut unread_workspace = None;
     if let Some(json) = layout_json {
-        // Try the per-workspace format first.
-        if let Ok(mut persist) =
-            serde_json::from_value::<jackdaw_panels::WorkspacesPersist>(json.clone())
-            && !persist.workspaces.is_empty()
-        {
-            for workspace in &mut persist.workspaces {
-                canonicalise_persisted_windows(&mut workspace.tree);
-            }
-            let active = {
+        let persist = serde_json::from_value::<jackdaw_panels::WorkspacesPersist>(json.clone())
+            .ok()
+            .filter(|persist| !persist.workspaces.is_empty());
+        match persist {
+            Some(persist) => {
                 let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
                 persist.apply_to_registry(&mut registry);
-                registry
-                    .active_workspace()
-                    .map(|w| (w.id.clone(), w.tree.clone()))
-            };
-            if let Some((id, tree)) = active.filter(|(_, tree)| tree.root.is_some()) {
-                loaded_tree = show_saved_tree(world, &tree);
-                if !loaded_tree {
-                    loaded_tree = show_built_in_tree(world, &id);
-                    unread_workspace = Some(id);
+                for workspace in &mut registry.workspaces {
+                    if let Some(dock) = &mut workspace.dock
+                        && let Err(error) = canonicalise_persisted_windows(dock)
+                    {
+                        warn!(
+                            "the saved layout of workspace {} names retired windows: {error}",
+                            workspace.id
+                        );
+                    }
+                }
+                if let Some(active) = registry.active_workspace() {
+                    shown = active.dock.clone();
+                    if shown.is_none() && registry.keeps_unread(&active.id) {
+                        let id = active.id.clone();
+                        shown = registry.built_in_dock(&id).cloned();
+                        unread_workspace = Some(id);
+                    }
                 }
             }
-        }
-        // Fall back to the older bare-DockTree format.
-        if !loaded_tree
-            && unread_workspace.is_none()
-            && let Ok(mut tree) = serde_json::from_value::<jackdaw_panels::tree::DockTree>(json)
-        {
-            canonicalise_persisted_windows(&mut tree);
-            loaded_tree = show_saved_tree(world, &tree);
+            None => match jackdaw_panels::SavedDock::read_without_version(&json) {
+                Ok(Some((mut dock, repairs))) => {
+                    for repair in repairs {
+                        warn!("the saved dock layout: {repair}");
+                    }
+                    if let Err(error) = canonicalise_persisted_windows(&mut dock) {
+                        warn!("the saved dock layout names retired windows: {error}");
+                    }
+                    shown = Some(dock);
+                }
+                Ok(None) => {}
+                Err(error) => warn!("the saved dock layout cannot be read: {error}"),
+            },
         }
     }
 
-    // A tree with no root is from before the flat-tree format, and there
-    // may be no saved layout at all: both get the default layout.
-    if !loaded_tree {
+    let shown = shown.is_some_and(|dock| {
+        jackdaw_panels::dock::show_saved_dock(world, &dock)
+            .inspect_err(|error| warn!("the saved dock layout cannot be shown: {error}"))
+            .is_ok()
+    });
+    if !shown {
         apply_default_layout(world);
     }
 
@@ -2230,54 +2236,45 @@ pub fn init_layout(world: &mut World) {
         jackdaw_panels::dock::keep_unread_layout(world, &id);
     }
 
-    // Make sure the active workspace's `.tree` matches the dock, so
+    // Make sure the active workspace's dock matches the one on screen, so
     // subsequent workspace switches save/restore correctly.
     sync_active_workspace_from_live_tree(world);
 }
 
-/// Show the layout workspace `id` was registered with. False when it has
-/// none or it cannot be shown.
-fn show_built_in_tree(world: &mut World, id: &str) -> bool {
-    let built_in = (world.resource::<jackdaw_panels::WorkspaceRegistry>())
-        .built_in_tree(id)
-        .cloned();
-    built_in.is_some_and(|tree| show_saved_tree(world, &tree))
-}
-
-/// Show a saved tree in the dock. False when it cannot be read.
-fn show_saved_tree(world: &mut World, tree: &jackdaw_panels::tree::DockTree) -> bool {
-    match jackdaw_panels::dock::set_saved_tree(world, tree) {
-        Ok(()) => true,
-        Err(error) => {
-            warn!("the saved dock layout cannot be read: {error}");
-            false
-        }
-    }
-}
-
 /// Point a saved layout's tabs at the windows that answer for them today:
 /// a tab naming the retired canvas panel becomes a viewport tab, without
-/// giving a leaf two tabs on the same panel.
-fn canonicalise_persisted_windows(tree: &mut jackdaw_panels::tree::DockTree) {
-    tree.alias_window_kind(
+/// giving a group two tabs on the same panel. A dock naming none of the
+/// retired windows is left as it is.
+fn canonicalise_persisted_windows(dock: &mut SavedDock) -> Result<(), jackdaw_panels::LayoutError> {
+    let retired = [viewport::VIEWPORT_2D_WINDOW_ID]
+        .into_iter()
+        .chain(project_window::RETIRED_WINDOW_IDS)
+        .chain(WITHDRAWN_WINDOW_IDS);
+    if !retired.into_iter().any(|id| dock.names_window(id)) {
+        return Ok(());
+    }
+    let mut layout = dock.layout()?;
+    layout.rename_window(
         viewport::VIEWPORT_2D_WINDOW_ID,
         viewport::VIEWPORT_WINDOW_ID,
     );
     // The file tree and the asset browser became one window. The first tab
     // naming either becomes it; a second one would only put the same panel in
     // two places, so it goes.
-    let mut claimed = tree.has_window_kind(project_window::PROJECT_WINDOW_ID);
+    let mut claimed = layout.names_window(project_window::PROJECT_WINDOW_ID);
     for retired in project_window::RETIRED_WINDOW_IDS {
         if claimed {
-            tree.remove_window_kind(retired);
+            layout.remove_window(retired);
             continue;
         }
-        tree.alias_window_kind(retired, project_window::PROJECT_WINDOW_ID);
-        claimed = tree.has_window_kind(project_window::PROJECT_WINDOW_ID);
+        layout.rename_window(retired, project_window::PROJECT_WINDOW_ID);
+        claimed = layout.names_window(project_window::PROJECT_WINDOW_ID);
     }
     for withdrawn in WITHDRAWN_WINDOW_IDS {
-        tree.remove_window_kind(withdrawn);
+        layout.remove_window(withdrawn);
     }
+    *dock = SavedDock::from_layout(&layout)?;
+    Ok(())
 }
 
 /// Windows the editor no longer offers. A saved layout's tabs on them are
@@ -2305,13 +2302,7 @@ fn reset_layout(world: &mut World) {
 }
 
 fn sync_active_workspace_from_live_tree(world: &mut World) {
-    let live = match jackdaw_panels::dock::saved_tree(world) {
-        Ok(tree) => tree,
-        Err(error) => {
-            error!("the dock layout cannot be saved: {error}");
-            return;
-        }
-    };
+    let live = jackdaw_panels::dock::saved_dock(world);
     let active_id = world
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
@@ -2319,10 +2310,7 @@ fn sync_active_workspace_from_live_tree(world: &mut World) {
     if let Some(id) = active_id
         && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
     {
-        let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
-        if let Some(ws) = registry.get_mut(&id) {
-            ws.tree = live;
-        }
+        (world.resource_mut::<jackdaw_panels::WorkspaceRegistry>()).save_dock(&id, live);
     }
 }
 
@@ -2397,14 +2385,12 @@ fn sync_icon_font(
 
 #[cfg(test)]
 mod retired_window_tests {
-    use jackdaw_panels::tree::DockTree;
-
     use super::*;
 
     /// A layout saved when the file tree and the asset browser were separate
     /// windows: one in the left sidebar, one in the bottom dock.
-    fn tree_naming_the_retired_windows() -> DockTree {
-        DockLayout::column([
+    fn dock_naming_the_retired_windows() -> SavedDock {
+        let layout = DockLayout::column([
             (
                 0.75,
                 LayoutGroup::new("left", ["jackdaw.hierarchy", "jackdaw.project_files"]).into(),
@@ -2417,33 +2403,39 @@ mod retired_window_tests {
                 )
                 .into(),
             ),
-        ])
-        .build()
-        .expect("a valid layout")
+        ]);
+        SavedDock::from_layout(&layout).expect("a valid layout")
+    }
+
+    fn windows(dock: &SavedDock) -> Vec<String> {
+        (dock.tree().tabs())
+            .map(|(_, tab)| {
+                jackdaw_panels::parse_panel_key(tab.panel.as_str())
+                    .0
+                    .to_string()
+            })
+            .collect()
     }
 
     /// A saved layout naming the retired ids opens the one window they became,
     /// in one place, rather than asking for panels nobody offers.
     #[test]
     fn a_layout_naming_the_retired_windows_loads_with_one_project_window() {
-        let mut tree = tree_naming_the_retired_windows();
+        let mut dock = dock_naming_the_retired_windows();
 
-        canonicalise_persisted_windows(&mut tree);
+        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
 
-        let project: Vec<&str> = tree
-            .tabs()
-            .map(|(_, tab)| tab.window_id.as_str())
+        let windows = windows(&dock);
+        let project = windows
+            .iter()
             .filter(|id| *id == project_window::PROJECT_WINDOW_ID)
-            .collect();
-        assert_eq!(project.len(), 1, "the two panels became one tab");
+            .count();
+        assert_eq!(project, 1, "the two panels became one tab");
         for retired in project_window::RETIRED_WINDOW_IDS {
-            assert!(
-                !tree.has_window_kind(retired),
-                "{retired} is still named in the tree"
-            );
+            assert!(!dock.names_window(retired), "{retired} is still named");
         }
         assert!(
-            tree.has_window_kind("jackdaw.timeline"),
+            dock.names_window("jackdaw.timeline"),
             "the rest of the layout is untouched"
         );
     }
@@ -2452,11 +2444,26 @@ mod retired_window_tests {
     /// loads without that tab.
     #[test]
     fn a_layout_naming_a_withdrawn_window_loads_without_its_tab() {
-        let mut tree = tree_naming_the_retired_windows();
+        let mut dock = dock_naming_the_retired_windows();
 
-        canonicalise_persisted_windows(&mut tree);
+        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
 
-        assert!(!tree.has_window_kind("jackdaw.terminal"));
+        assert!(!dock.names_window("jackdaw.terminal"));
+    }
+
+    /// A saved layout naming no retired window keeps its ids and sizes.
+    #[test]
+    fn a_layout_naming_no_retired_window_is_left_as_it_is() {
+        let layout = DockLayout::row([
+            (0.3, LayoutGroup::new("left", ["jackdaw.hierarchy"]).into()),
+            (0.7, LayoutGroup::new("center", ["jackdaw.viewport"]).into()),
+        ]);
+        let saved = SavedDock::from_layout(&layout).expect("a valid layout");
+        let mut dock = saved.clone();
+
+        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
+
+        assert_eq!(dock, saved);
     }
 }
 
@@ -2525,8 +2532,7 @@ mod dock_open_tests {
 
 #[cfg(test)]
 mod preset_tree_tests {
-    use bevy::ui_widgets::ControlOrientation;
-    use jackdaw_panels::tree::{DockNode, DockTree, NodeId};
+    use bevy::ui_widgets::{ControlOrientation, DockNode, DockNodeId};
     use jackdaw_panels::{DockWindowDescriptor, WindowRegistry};
 
     use super::*;
@@ -2644,24 +2650,69 @@ mod preset_tree_tests {
         }
     }
 
-    /// A tree's shape from `node` down, leaving out how its nodes are numbered.
-    fn shape(tree: &DockTree, node: NodeId) -> serde_json::Value {
-        match tree.get(node) {
-            Some(DockNode::Leaf(leaf)) => serde_json::to_value(leaf).unwrap_or_default(),
-            Some(DockNode::Split(split)) => serde_json::json!({
-                "axis": split.axis,
-                "fraction": split.fraction,
-                "a": shape(tree, split.a),
-                "b": shape(tree, split.b),
-            }),
-            None => serde_json::Value::Null,
+    /// Each group of a tree recorded in `built_in_layouts.json`: its area,
+    /// windows, front tab, whether it stays when empty, and its left, top,
+    /// width and height in a 1280 by 720 window.
+    fn recorded_groups(node: &serde_json::Value, rect: Vec4, out: &mut Vec<(String, Vec4)>) {
+        let Some(fraction) = node["fraction"].as_f64() else {
+            let windows: Vec<&str> = (node["windows"].as_array().into_iter().flatten())
+                .filter_map(|tab| tab["window_id"].as_str())
+                .collect();
+            let front = (node["windows"].as_array().into_iter().flatten())
+                .position(|tab| tab["id"] == node["active"]);
+            let persistent = node["persistent"].as_bool().unwrap_or_default();
+            let area = node["area_id"].as_str().unwrap_or_default();
+            out.push((format!("{area} {windows:?} {front:?} {persistent}"), rect));
+            return;
+        };
+        let fraction = fraction as f32;
+        let horizontal = node["axis"] == "Horizontal";
+        recorded_groups(&node["a"], part(rect, horizontal, 0.0, fraction), out);
+        recorded_groups(
+            &node["b"],
+            part(rect, horizontal, fraction, 1.0 - fraction),
+            out,
+        );
+    }
+
+    /// The same for a built dock.
+    fn built_groups(dock: &SavedDock, node: DockNodeId, rect: Vec4, out: &mut Vec<(String, Vec4)>) {
+        match dock.tree().node(node) {
+            Some(DockNode::Leaf(leaf)) => {
+                let windows: Vec<&str> = (leaf.tabs().iter())
+                    .map(|tab| jackdaw_panels::parse_panel_key(tab.panel.as_str()).0)
+                    .collect();
+                let front = leaf.active().and_then(|tab| leaf.tab_index(tab));
+                let area = dock.areas().name_of(node).unwrap_or_default();
+                let persistent = leaf.is_persistent();
+                out.push((format!("{area} {windows:?} {front:?} {persistent}"), rect));
+            }
+            Some(DockNode::Split(split)) => {
+                let horizontal = split.orientation() == ControlOrientation::Horizontal;
+                let total: f32 = split.children().iter().map(|child| child.size).sum();
+                let mut start = 0.0;
+                for child in split.children() {
+                    let share = child.size / total;
+                    built_groups(dock, child.node, part(rect, horizontal, start, share), out);
+                    start += share;
+                }
+            }
+            None => {}
         }
     }
 
-    /// The built-in layouts build the trees recorded in `built_in_layouts.json`:
-    /// the same groups, tabs, tab ids, front tabs, split fractions and area styles.
+    fn part(rect: Vec4, horizontal: bool, start: f32, share: f32) -> Vec4 {
+        if horizontal {
+            Vec4::new(rect.x + start * rect.z, rect.y, share * rect.z, rect.w)
+        } else {
+            Vec4::new(rect.x, rect.y + start * rect.w, rect.z, share * rect.w)
+        }
+    }
+
+    /// The built-in layouts build docks with the groups recorded in
+    /// `built_in_layouts.json`: the same areas, tabs, front tabs and places.
     #[test]
-    fn the_built_in_layouts_build_the_recorded_trees() {
+    fn the_built_in_layouts_build_the_recorded_groups() {
         let world = world_with_windows(&[
             ("jackdaw.hierarchy", "left", false),
             ("jackdaw.remote.entities", "left", false),
@@ -2681,6 +2732,7 @@ mod preset_tree_tests {
         ]);
         let expected: serde_json::Value =
             serde_json::from_str(include_str!("built_in_layouts.json")).expect("the snapshot");
+        let window = Vec4::new(0.0, 0.0, 1280.0, 720.0);
         for (name, layout) in [
             ("default", default_layout(&world)),
             ("level_design", level_design_layout()),
@@ -2688,11 +2740,18 @@ mod preset_tree_tests {
             ("2d", two_d_layout()),
             ("debug", debug_layout()),
         ] {
-            let tree = layout.build().expect("a valid layout");
-            let root = tree.root.expect("a root");
-            let built =
-                serde_json::json!({ "nodes": tree.nodes.len(), "root": shape(&tree, root) });
-            assert_eq!(built, expected[name], "{name}");
+            let dock = SavedDock::from_layout(&layout).expect("a valid layout");
+            let (mut built, mut recorded) = (Vec::new(), Vec::new());
+            built_groups(&dock, dock.tree().root(), window, &mut built);
+            recorded_groups(&expected[name]["root"], window, &mut recorded);
+            assert_eq!(built.len(), recorded.len(), "{name}");
+            for ((group, rect), (expected_group, expected_rect)) in built.iter().zip(&recorded) {
+                assert_eq!(group, expected_group, "{name}");
+                assert!(
+                    rect.abs_diff_eq(*expected_rect, 1e-2),
+                    "{name}: `{group}` at {rect} against {expected_rect}"
+                );
+            }
         }
     }
 
@@ -2755,17 +2814,6 @@ mod preset_tree_tests {
                 rect.abs_diff_eq(*expected_rect, 1e-2),
                 "{name}: `{area}` at {rect} against {expected_rect}"
             );
-        }
-    }
-
-    #[test]
-    fn the_built_in_layouts_read_back_from_the_trees_they_build() {
-        for (name, layout) in built_in_layouts() {
-            let tree = layout.build().expect("a valid layout");
-            let (read, repairs) = DockLayout::repaired_from_tree(&tree).expect("a readable tree");
-            assert!(repairs.is_empty(), "{name}: {repairs:?}");
-            assert_eq!(read.groups(), layout.groups(), "{name}");
-            assert_same_group_rects(&read, &layout, name);
         }
     }
 

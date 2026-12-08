@@ -193,9 +193,9 @@ plain JSON file inside the editor's build directory:
 All scene paths here are relative to the project root, so they
 keep working when the folder moves. `last_open_tabs` is what the
 editor actually reopens; `default_scene` is reserved and not yet
-consulted. `layout` is the persisted dock layout and is
-intentionally opaque to the config (consumers parse it as the
-`jackdaw_panels` workspace state). Legacy projects that keep a
+consulted. `layout` holds the workspaces and their dock layouts, each a
+record with a `version`, and is opaque to the config (consumers
+parse it as `jackdaw_panels::WorkspacesPersist`). Legacy projects that keep a
 `.jsn/project.jsn` or root `project.jsn` are migrated to
 `.jackdaw/project.json` on open.
 

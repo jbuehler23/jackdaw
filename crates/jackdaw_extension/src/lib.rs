@@ -3,11 +3,12 @@
 //! Game runtime and editor-host plumbing are intentionally excluded.
 
 pub use jackdaw_api::{
-    AppState, DefinitionAssetType, DefinitionAssetTypes, EditorEntity, ExtensionInputContext,
-    ExtensionKind, ExtensionPoint, ExtensionRegistrar, JackdawExtension, MenuEntryDescriptor,
-    PanelContext, TopLevelMenu, WidgetDefinition, WidgetInstantiateContext, WidgetRegistry,
-    WindowDescriptor, brush, document, input, inspector, keymap, op, scene, selection, tools, ui,
-    viewport,
+    AppState, DefinitionAssetType, DefinitionAssetTypes, DockLayout, EditorEntity,
+    ExtensionInputContext, ExtensionKind, ExtensionPoint, ExtensionRegistrar, JackdawExtension,
+    LayoutError, LayoutGroup, MenuEntryDescriptor, PanelContext, SavedDock, TopLevelMenu,
+    WidgetDefinition, WidgetInstantiateContext, WidgetRegistry, WindowDescriptor,
+    WorkspaceDescriptor, brush, document, input, inspector, keymap, op, scene, selection, tools,
+    ui, viewport,
 };
 pub use jackdaw_api_macros::extension_operator as operator;
 
@@ -24,5 +25,6 @@ pub mod prelude {
         WindowDescriptor, button,
     };
     pub use jackdaw_api::ui::ButtonPropsOpExt as _;
+    pub use jackdaw_api::{DockLayout, LayoutGroup, WorkspaceDescriptor};
     pub use jackdaw_api_macros::extension_operator as operator;
 }
