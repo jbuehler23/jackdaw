@@ -1,6 +1,7 @@
 pub mod add_window_popup;
 pub mod area;
 pub mod dock;
+pub mod dock_convert;
 pub mod dock_layout;
 pub mod drag;
 pub mod layout;
@@ -18,6 +19,7 @@ pub use area::{
     IconFontHandle,
 };
 pub use dock::{Dock, DockView, PanelTab};
+pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
 pub use dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
 pub use layout::{AreaState, LayoutState};
 pub use registry::{DockWindowBuildFn, DockWindowDescriptor, WindowRegistry};

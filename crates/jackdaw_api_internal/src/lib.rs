@@ -284,7 +284,17 @@ impl<'a> ExtensionContext<'a> {
     /// Register a dock window. Spawns a [`RegisteredWindow`] marker
     /// entity as a child of the extension entity; a cleanup observer
     /// calls `WindowRegistry::unregister` when the marker despawns.
+    ///
+    /// A window id that is empty or holds a `?` is logged and the window is
+    /// left out.
     pub fn register_window(&mut self, descriptor: WindowDescriptor) -> &mut Self {
+        if !jackdaw_panels::is_valid_window_id(&descriptor.id) {
+            error!(
+                "window id `{}` is empty or holds a `?`, so the window is not registered",
+                descriptor.id
+            );
+            return self;
+        }
         let ext = self.extension_entity;
         let dock_descriptor = DockWindowDescriptor {
             id: descriptor.id.clone(),
@@ -822,6 +832,7 @@ pub struct MenuEntryDescriptor {
 /// not auto-placed, while built-in Jackdaw extensions set it to preserve
 /// the default layout.
 pub struct WindowDescriptor {
+    /// Unique id. It may not be empty or hold a `?`.
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
@@ -1035,5 +1046,20 @@ mod tests {
         // Exactly one action entity exists for the operator.
         let action_count = world.query::<&OperatorAction>().iter(&world).count();
         assert_eq!(action_count, 1);
+    }
+
+    #[test]
+    fn a_window_whose_id_holds_a_question_mark_is_not_registered() {
+        let mut world = World::new();
+        world.init_resource::<WindowRegistry>();
+        let extension = world.spawn_empty().id();
+        ExtensionContext::new(&mut world, extension)
+            .register_window(WindowDescriptor::new("tileset?grass"))
+            .register_window(WindowDescriptor::new("tileset"));
+        let registry = world.resource::<WindowRegistry>();
+        let ids: Vec<&str> = registry.iter().map(|window| window.id.as_str()).collect();
+        assert_eq!(ids, ["tileset"]);
+        let markers = world.query::<&RegisteredWindow>().iter(&world).count();
+        assert_eq!(markers, 1);
     }
 }

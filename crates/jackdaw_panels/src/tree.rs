@@ -26,6 +26,11 @@ use crate::area::DockAreaStyle;
 /// born from runtime splits.
 pub const SYNTHETIC_AREA_ID_PREFIX: &str = "split.";
 
+/// The smallest fraction of a split either child keeps.
+pub const MIN_FRACTION: f32 = 0.05;
+/// The largest fraction of a split either child keeps.
+pub const MAX_FRACTION: f32 = 0.95;
+
 /// Stable handle to a node inside a [`DockTree`].
 ///
 /// Backed by a monotonically-incrementing `u64`. Ids are never reused,
@@ -548,7 +553,7 @@ impl DockTree {
     /// Set the split's fraction, clamped to `(0.05, 0.95)`.
     pub fn set_fraction(&mut self, split: NodeId, fraction: f32) {
         if let Some(DockNode::Split(s)) = self.nodes.get_mut(&split) {
-            s.fraction = fraction.clamp(0.05, 0.95);
+            s.fraction = fraction.clamp(MIN_FRACTION, MAX_FRACTION);
         }
     }
 

@@ -1,0 +1,166 @@
+{
+  "active": "layout",
+  "workspaces": [
+    {
+      "id": "layout",
+      "name": "layout",
+      "icon": null,
+      "accent_color": [
+        0.35,
+        0.55,
+        1.0,
+        0.8
+      ],
+      "tree": {
+        "nodes": {
+          "8": {
+            "Split": {
+              "axis": "Horizontal",
+              "fraction": 0.7,
+              "a": 1,
+              "b": 7
+            }
+          },
+          "3": {
+            "Split": {
+              "axis": "Vertical",
+              "fraction": 0.8,
+              "a": 8,
+              "b": 2
+            }
+          },
+          "4": {
+            "Leaf": {
+              "area_id": "right_sidebar",
+              "style": "TabBar",
+              "windows": [
+                {
+                  "window_id": "jackdaw.inspector.components",
+                  "id": 6
+                }
+              ],
+              "active": 6,
+              "persistent": true
+            }
+          },
+          "6": {
+            "Split": {
+              "axis": "Horizontal",
+              "fraction": 0.15,
+              "a": 0,
+              "b": 5
+            }
+          },
+          "1": {
+            "Leaf": {
+              "area_id": "center",
+              "style": "TabBar",
+              "windows": [
+                {
+                  "window_id": "jackdaw.viewport",
+                  "id": 3
+                }
+              ],
+              "active": 3,
+              "persistent": true
+            }
+          },
+          "0": {
+            "Leaf": {
+              "area_id": "left",
+              "style": "TabBar",
+              "windows": [
+                {
+                  "window_id": "jackdaw.hierarchy",
+                  "id": 1
+                },
+                {
+                  "window_id": "jackdaw.project",
+                  "id": 2
+                }
+              ],
+              "active": 1,
+              "persistent": true
+            }
+          },
+          "2": {
+            "Leaf": {
+              "area_id": "bottom_dock",
+              "style": "IconSidebar",
+              "windows": [
+                {
+                  "window_id": "jackdaw.timeline",
+                  "id": 4
+                },
+                {
+                  "window_id": "jackdaw.build",
+                  "id": 5
+                },
+                {
+                  "window_id": "jackdaw.tileset",
+                  "id": 8,
+                  "title": "grass.tileset.ron",
+                  "payload": "tiles/grass.tileset.ron"
+                }
+              ],
+              "active": 5,
+              "persistent": true
+            }
+          },
+          "7": {
+            "Leaf": {
+              "area_id": "split.jackdaw.outliner.7",
+              "style": "TabBar",
+              "windows": [
+                {
+                  "window_id": "jackdaw.outliner",
+                  "id": 7
+                }
+              ],
+              "active": 7,
+              "persistent": false
+            }
+          },
+          "5": {
+            "Split": {
+              "axis": "Horizontal",
+              "fraction": 0.7058824,
+              "a": 3,
+              "b": 4
+            }
+          }
+        },
+        "root": 6,
+        "next_id": 9,
+        "next_tab_id": 8
+      }
+    },
+    {
+      "id": "blank",
+      "name": "blank",
+      "icon": null,
+      "accent_color": [
+        0.35,
+        0.55,
+        1.0,
+        0.8
+      ],
+      "tree": {
+        "nodes": {
+          "0": {
+            "Leaf": {
+              "area_id": "center",
+              "style": "TabBar",
+              "windows": [],
+              "active": null,
+              "persistent": false
+            }
+          }
+        },
+        "root": 0,
+        "next_id": 1,
+        "next_tab_id": 0
+      }
+    }
+  ]
+}
