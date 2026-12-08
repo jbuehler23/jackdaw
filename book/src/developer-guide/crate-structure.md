@@ -47,8 +47,8 @@ else in the workspace. The interesting layers:
 
 - `jackdaw_feathers` / `jackdaw_widgets` / `jackdaw_panels`:
   the UI layer. Feathers is the styled-widget primitives,
-  widgets are the higher-level pieces (split panels, dock,
-  picker), panels is the docking system.
+  widgets are the higher-level pieces (tree view, file
+  browser, menus), panels is the docking system.
 - `jackdaw_camera`: viewport camera plugin (fly camera,
   orbit, bookmarks). Standalone games can use it too, since
   it doesn't depend on anything editor-specific.

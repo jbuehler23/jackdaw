@@ -10,20 +10,20 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, mpsc};
 
-use bevy::ecs::spawn::Spawn;
-use bevy::feathers::controls::FeathersDisclosureToggle;
+use bevy::feathers::controls::{FeathersDisclosureToggle, FeathersSplitPaneHandle};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
 use bevy::ui::Checked;
-use bevy::ui_widgets::ValueChange;
+use bevy::ui_widgets::{
+    ControlOrientation, Pane, SplitPane, ValueChange, observe, split_pane_self_update,
+};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::warn_caller;
 use jackdaw_feathers::button::{ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::combobox::{
     ComboBoxChangeEvent, ComboBoxSelectedIndex, combobox_with_selected,
 };
-use jackdaw_feathers::split_panel::{panel, panel_group, panel_handle};
 use jackdaw_feathers::text_edit::{
     TextEditCommitEvent, TextEditProps, TextEditValue, TextEditWrapper, set_text_input_value,
     text_edit,
@@ -296,6 +296,10 @@ pub struct ProjectFolderTree;
 #[derive(Component)]
 pub struct ProjectFileGrid;
 
+/// Marker on the handle between the folder tree and the file tiles.
+#[derive(Component)]
+pub struct ProjectColumnsHandle;
+
 /// Marker on the bar naming the folder the tiles are showing.
 #[derive(Component)]
 pub struct ProjectPathBar;
@@ -390,7 +394,8 @@ impl Plugin for ProjectWindowPlugin {
             .add_observer(on_file_double_click)
             .add_observer(on_kind_filter_change)
             .add_observer(on_rename_commit)
-            .add_observer(on_context_action);
+            .add_observer(on_context_action)
+            .add_observer(build_columns_handle);
     }
 }
 
@@ -1964,7 +1969,6 @@ fn project_columns() -> impl Bundle {
     (
         EditorEntity,
         Node {
-            flex_direction: FlexDirection::Row,
             width: percent(100),
             flex_grow: 1.0,
             min_height: px(0.0),
@@ -1972,32 +1976,45 @@ fn project_columns() -> impl Bundle {
             ..default()
         },
         BorderColor::all(tokens::BORDER_SUBTLE),
-        panel_group(
-            0.12,
+        SplitPane {
+            orientation: ControlOrientation::Horizontal,
+        },
+        observe(split_pane_self_update),
+        children![
             (
-                Spawn((
-                    panel(0.28),
+                Pane {
+                    size: 0.28,
+                    min_size: 120.0,
+                },
+                column_node(),
+                children![(
                     ProjectFolderTree,
                     EditorEntity,
                     Node {
                         flex_direction: FlexDirection::Column,
-                        min_width: px(0.0),
+                        flex_grow: 1.0,
                         min_height: px(0.0),
                         overflow: Overflow::scroll_y(),
                         padding: UiRect::all(px(tokens::SPACING_SM)),
                         ..default()
                     },
-                )),
-                Spawn(panel_handle()),
-                Spawn((
-                    panel(0.72),
+                )],
+            ),
+            ProjectColumnsHandle,
+            (
+                Pane {
+                    size: 0.72,
+                    min_size: 160.0,
+                },
+                column_node(),
+                children![(
                     ProjectFileGrid,
                     EditorEntity,
                     Node {
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
                         align_content: AlignContent::FlexStart,
-                        min_width: px(0.0),
+                        flex_grow: 1.0,
                         min_height: px(0.0),
                         overflow: Overflow::scroll_y(),
                         padding: UiRect::all(px(tokens::SPACING_SM)),
@@ -2006,10 +2023,31 @@ fn project_columns() -> impl Bundle {
                         ..default()
                     },
                     BorderColor::all(tokens::BORDER_SUBTLE),
-                )),
+                )],
             ),
-        ),
+        ],
     )
+}
+
+/// One column of the split, without padding so its width is its share of the
+/// split.
+fn column_node() -> impl Bundle {
+    (
+        EditorEntity,
+        Node {
+            flex_direction: FlexDirection::Column,
+            min_height: px(0.0),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+    )
+}
+
+/// Gives the handle between the two columns its feathers look and drag.
+fn build_columns_handle(add: On<Add<ProjectColumnsHandle>>, mut commands: Commands) {
+    commands
+        .entity(add.event_target())
+        .queue(|mut handle: EntityWorldMut| handle.apply_scene(bsn! { @FeathersSplitPaneHandle }));
 }
 
 fn on_kind_filter_change(
