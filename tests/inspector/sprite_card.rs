@@ -4,6 +4,7 @@
 
 use crate::util;
 
+use bevy::ui_widgets::NumericValue;
 use bevy::{prelude::*, sprite::Anchor, ui_widgets::ValueChange};
 use jackdaw::commands::CommandHistory;
 use jackdaw::inspector::sprite_card::{
@@ -14,7 +15,6 @@ use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::button::ButtonClickEvent;
 use jackdaw_feathers::combobox::ComboBoxChangeEvent;
-use jackdaw_feathers::number_input::ScrubNumberInputValue;
 
 const SPRITE: &str = "bevy_sprite::sprite::Sprite";
 const ANCHOR: &str = "bevy_sprite::sprite::Anchor";
@@ -334,8 +334,8 @@ fn apply_ppu(app: &mut App, ppu: f64) {
 
 fn ppu_shown(app: &mut App) -> f64 {
     let input = one::<SpritePpuInput>(app);
-    match app.world().get::<ScrubNumberInputValue>(input) {
-        Some(ScrubNumberInputValue::F64(value)) => *value,
+    match app.world().get::<NumericValue>(input) {
+        Some(NumericValue::F64(value)) => *value,
         other => panic!("an f64 value, not {other:?}"),
     }
 }

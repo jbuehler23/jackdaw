@@ -7,15 +7,14 @@
 
 use std::ops::Range;
 
-use bevy::feathers::controls::FeathersCheckbox;
+use bevy::feathers::controls::{FeathersCheckbox, FeathersNumberInput, SoftLimit};
 use bevy::feathers::theme::ThemedText;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Checked;
+use bevy::ui_widgets::NumericValue;
 
-use crate::number_input::{
-    NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue, SoftLimit,
-};
+use crate::number_input::decimal_places;
 use crate::slider_row::FieldKind;
 use crate::tokens;
 use crate::tooltip::Tooltip;
@@ -25,15 +24,16 @@ use crate::tooltip::Tooltip;
 const SCRUB_CHIP_INPUT_WIDTH: f32 = 64.0;
 
 /// A compact inline label and value chip sized to its content: a
-/// `ScrubNumberInput` tagged with `field`, sitting beside sibling chips on one
-/// options-bar row. Same binding, tooltip and [`FieldKind`] contract as
+/// `FeathersNumberInput` tagged with `field`, sitting beside sibling chips on
+/// one options-bar row. Same binding, tooltip and [`FieldKind`] contract as
 /// [`crate::slider_row::spawn_slider_row`], different container: no `width: 100%`, so the bar's
 /// `FlexDirection::Row` lays chips out side by side rather than one full-width
 /// bar per field.
 ///
-/// `kind` reaches the widget as its `NumberInputPrecision`, the same number
-/// `FieldKind` gives a slider row's `SliderPrecision`, so a value shows the
-/// same digits in either shape.
+/// `kind` gives the chip its decimal places, the same number `FieldKind`
+/// gives a slider row's `SliderPrecision`, so a value shows the same digits in
+/// either shape. The chip emits `ValueChange<f32>`; read it with
+/// [`crate::number_input::NumberEdits`] to skip a blur that changed nothing.
 pub fn spawn_scrub_chip<C: Component>(
     commands: &mut Commands,
     parent: Entity,
@@ -71,7 +71,7 @@ pub fn spawn_scrub_chip<C: Component>(
 
     commands
         .spawn_scene(bsn! {
-            @ScrubNumberInput
+            @FeathersNumberInput
             Node {
                 width: px(SCRUB_CHIP_INPUT_WIDTH),
                 height: px(22.0),
@@ -79,9 +79,9 @@ pub fn spawn_scrub_chip<C: Component>(
             }
         })
         .insert((
-            ScrubNumberInputValue::F32(value),
-            SoftLimit::f32(soft_range),
-            NumberInputPrecision(kind.precision()),
+            NumericValue::F32(value),
+            SoftLimit::f32(soft_range.start..=soft_range.end),
+            decimal_places(kind.precision()),
             field,
             ChildOf(chip),
         ));

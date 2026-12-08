@@ -4,6 +4,7 @@
 use crate::util;
 
 use bevy::camera::RenderTarget;
+use bevy::feathers::controls::FeathersNumberInput;
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerClick},
@@ -11,6 +12,7 @@ use bevy::picking::{
 };
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
+use bevy::ui_widgets::NumericValue;
 use bevy::ui_widgets::ValueChange;
 use bevy::window::{PrimaryWindow, WindowRef};
 use jackdaw::inspector::node_card::NodeCardBody;
@@ -19,7 +21,6 @@ use jackdaw::selection::Selection;
 use jackdaw_bsn::{BsnValue, SceneBsnAst};
 use jackdaw_commands::CommandHistory;
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, EditorComboBox};
-use jackdaw_feathers::number_input::{ScrubNumberInput, ScrubNumberInputValue};
 use jackdaw_feathers::panel_card::PanelCardKey;
 use jackdaw_feathers::tokens;
 
@@ -71,7 +72,7 @@ fn widgets_with<C: Component>(world: &mut World, root: Entity) -> Vec<Entity> {
 }
 
 fn number_input(app: &mut App, root: Entity) -> Entity {
-    widgets_with::<ScrubNumberInput>(app.world_mut(), root)
+    widgets_with::<FeathersNumberInput>(app.world_mut(), root)
         .first()
         .copied()
         .expect("composite has a scrub number input")
@@ -387,8 +388,8 @@ fn a_unit_pick_after_undo_carries_the_restored_magnitude() {
         "undo restores the component",
     );
     assert_eq!(
-        app.world().get::<ScrubNumberInputValue>(number),
-        Some(&ScrubNumberInputValue::F64(100.0)),
+        app.world().get::<NumericValue>(number),
+        Some(&NumericValue::F64(100.0)),
         "and the number input follows it",
     );
 
@@ -551,7 +552,7 @@ fn a_ui_rect_edits_its_four_sides_independently() {
     });
     let root = spawn_rect(&mut app, entity, "margin", UiRect::all(Val::Px(4.0)));
 
-    let inputs = widgets_with::<ScrubNumberInput>(app.world_mut(), root);
+    let inputs = widgets_with::<FeathersNumberInput>(app.world_mut(), root);
     assert_eq!(inputs.len(), 4, "left, top, right, bottom");
 
     scrub(&mut app, inputs[0], 12.0, true);
@@ -606,7 +607,7 @@ fn a_ui_rect_is_one_row_not_a_column_of_five() {
         "a rect is one row; its four sides are cells inside that row",
     );
     assert_eq!(
-        widgets_with::<ScrubNumberInput>(app.world_mut(), root).len(),
+        widgets_with::<FeathersNumberInput>(app.world_mut(), root).len(),
         4,
         "all four sides are still editable",
     );
@@ -1508,7 +1509,7 @@ const NUMBER_CONTENT_WIDTHS: [f32; 2] = [45.0, 80.0];
 /// Give every number field in the row the content a real font would put in
 /// it, and lay the row out again.
 fn crowd_number_fields(app: &mut App, row: Entity, content: f32) {
-    for field in widgets_with::<ScrubNumberInput>(app.world_mut(), row) {
+    for field in widgets_with::<FeathersNumberInput>(app.world_mut(), row) {
         app.world_mut().spawn((
             Node {
                 width: Val::Px(content),
@@ -1525,7 +1526,7 @@ fn crowd_number_fields(app: &mut App, row: Entity, content: f32) {
 
 /// Every number field in the row, by laid-out width.
 fn number_widths(app: &mut App, row: Entity) -> Vec<f32> {
-    widgets_with::<ScrubNumberInput>(app.world_mut(), row)
+    widgets_with::<FeathersNumberInput>(app.world_mut(), row)
         .into_iter()
         .map(|field| {
             app.world()

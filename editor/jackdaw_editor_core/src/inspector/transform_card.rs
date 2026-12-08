@@ -3,14 +3,16 @@
 //! rotation and commits a single undo step on release.
 
 use bevy::{
-    ecs::system::SystemState, feathers::tokens as axis_colors, input_focus::InputFocus, prelude::*,
-    reflect::PartialReflect, ui_widgets::ValueChange,
+    ecs::system::SystemState,
+    feathers::{controls::FeathersNumberInput, tokens as axis_colors},
+    input_focus::InputFocus,
+    prelude::*,
+    reflect::PartialReflect,
+    ui_widgets::{NumericValue, ValueChange},
 };
 use jackdaw_feathers::{
     icons::{EditorFont, IconFont},
-    number_input::{
-        NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue, is_scrubbing_or_focused,
-    },
+    number_input::{NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused},
     tokens,
 };
 
@@ -127,13 +129,13 @@ fn spawn_euler_row(commands: &mut Commands, body: Entity, source: Entity, rotati
     for (axis, (label, color)) in axes.into_iter().enumerate() {
         commands
             .spawn_scene(bsn! {
-                @ScrubNumberInput { @sigil_color: {color}, @label_text: {label} }
+                @FeathersNumberInput { @sigil_color: {color}, @label_text: {label} }
             })
             .insert((
                 ChildOf(axes_row),
                 EulerAxisInput { source, axis },
-                NumberInputPrecision(2),
-                ScrubNumberInputValue::F64(f64::from(degrees[axis])),
+                decimal_places(2),
+                NumericValue::F64(f64::from(degrees[axis])),
             ));
     }
 }
@@ -142,12 +144,18 @@ pub(super) fn on_euler_change(
     event: On<ValueChange<f64>>,
     axes: Query<&EulerAxisInput>,
     transforms: Query<&Transform>,
+    edits: NumberEdits,
     mut drag_start: Local<Option<(Entity, Vec3)>>,
     mut commands: Commands,
 ) {
     let widget = event.source;
     let Ok(input) = axes.get(widget) else {
         return;
+    };
+    let is_final = match edits.read(widget, event.value, event.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
     };
     let Ok(transform) = transforms.get(input.source) else {
         return;
@@ -165,7 +173,6 @@ pub(super) fn on_euler_change(
         _ => euler_degrees(transform.rotation),
     };
 
-    let is_final = event.is_final;
     *drag_start = if is_final {
         None
     } else {
@@ -183,7 +190,7 @@ pub(super) fn on_euler_change(
 
     commands
         .entity(widget)
-        .insert(ScrubNumberInputValue::F64(event.value));
+        .insert(NumericValue::F64(event.value));
 
     commands.queue(move |world: &mut World| {
         let type_path = Transform::type_path();
@@ -197,7 +204,7 @@ pub(super) fn on_euler_change(
 
 pub(super) fn sync_euler_inputs(world: &mut World) {
     let focus = world.resource::<InputFocus>().get();
-    let mut query = world.query::<(Entity, &EulerAxisInput, &ScrubNumberInputValue)>();
+    let mut query = world.query::<(Entity, &EulerAxisInput, &NumericValue)>();
     let mut updates = Vec::new();
 
     for (widget, input, current) in query.iter(world) {
@@ -205,7 +212,7 @@ pub(super) fn sync_euler_inputs(world: &mut World) {
             continue;
         };
         let degrees = euler_degrees(transform.rotation);
-        let next = ScrubNumberInputValue::F64(f64::from(degrees[input.axis]));
+        let next = NumericValue::F64(f64::from(degrees[input.axis]));
 
         if *current != next && !is_scrubbing_or_focused(world, widget, focus) {
             updates.push((widget, next));

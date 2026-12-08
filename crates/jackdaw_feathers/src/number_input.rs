@@ -1,1693 +1,477 @@
-//! Drag-scrub number input widget.
+//! Editor behaviour on top of `bevy::feathers`' `FeathersNumberInput`.
 //!
-//! [`ScrubNumberInput`] adds an invisible scrubber overlay on top of a
-//! numeric text entry. Dragging the overlay emits [`ValueChange<T>`] with
-//! `is_final == false`, governed by [`SoftLimit`], [`HardLimit`],
-//! [`NumberInputPrecision`], and [`NumberInputStep`]. Releasing emits a
-//! final [`ValueChange<T>`] with `is_final == true`, and so do Enter and
-//! blur, on a field whose text has been typed in.
-//!
-//! The public types are prefixed `Scrub*`, and the value/format enums are
-//! named to avoid colliding with the names `bevy::feathers` exports when
-//! both are imported together.
+//! The widget emits `ValueChange<T>` with `is_final == false` on every drag
+//! tick and `is_final == true` on drag end, Enter and blur, whether or not the
+//! text was edited. [`NumberEdits`] tells a field's owner which of those to
+//! preview, commit or ignore, so a blur that changed nothing records nothing.
+//! Enter releases focus, Escape drops what was typed, a cancelled drag settles
+//! on the value it began from, and [`decimal_places`] shows a fixed number of
+//! decimals where that drops only float noise.
 
-use std::{f32::consts::PI, ops::Range};
-
-use bevy::app::{Plugin, PreUpdate, PropagateOver};
-use bevy::color::Color;
-use bevy::ecs::{
-    change_detection::DetectChanges,
-    component::Component,
-    entity::Entity,
-    event::EntityEvent,
-    hierarchy::{ChildOf, Children},
-    lifecycle::{Add, Insert, Remove},
-    observer::On,
-    query::{Has, With},
-    reflect::ReflectComponent,
-    schedule::IntoScheduleConfigs,
-    system::{Commands, Query, Res, ResMut},
-    world::World,
+use bevy::ecs::system::SystemParam;
+use bevy::feathers::controls::{
+    FeathersNumberInput, NumberInputPrecision, NumberInputUnits, UnitsFormat, UnitsRegistry,
 };
 use bevy::input::{
-    ButtonInput, ButtonState,
-    keyboard::{Key, KeyCode, KeyboardInput},
+    ButtonState,
+    keyboard::{KeyCode, KeyboardInput},
 };
-use bevy::input_focus::{
-    AcquireFocus, FocusCause, FocusGained, FocusLost, FocusedInput, InputFocus,
-};
-use bevy::log::{warn, warn_once};
-use bevy::math::ops;
-use bevy::picking::cursor::EntityCursor;
-use bevy::picking::{
-    PickingSystems,
-    events::{
-        PointerCancel, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress, PointerRelease,
+use bevy::input_focus::{FocusGained, FocusLost, FocusedInput, InputFocus};
+use bevy::picking::events::PointerCancel;
+use bevy::prelude::*;
+use bevy::text::{EditableText, EditableTextSystems, TextEdit};
+use bevy::ui::InteractionDisabled;
+use bevy::ui_widgets::{NumericFormat, NumericValue, ValueChange};
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(track_scrub::<f32>)
+        .add_observer(track_scrub::<f64>)
+        .add_observer(track_scrub::<i32>)
+        .add_observer(track_scrub::<i64>)
+        .add_observer(settle_on_key)
+        .add_observer(release_disabled_field)
+        .add_observer(forget_cancel_on_blur)
+        .add_observer(settle_cancelled_scrub)
+        .add_systems(PostUpdate, park_readout_caret.before(EditableTextSystems));
+}
+
+/// Registers the fixed-decimal readouts with the feathers units registry once
+/// every plugin has been built, so the registry the feathers plugin inserts is
+/// the one that holds them.
+pub struct NumberInputUnitsPlugin;
+
+impl Plugin for NumberInputUnitsPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        let mut registry = app.world_mut().get_resource_or_init::<UnitsRegistry>();
+        for format in &FIXED_PLACES {
+            registry.insert(format);
+        }
+    }
+}
+
+/// The most decimal places a readout shows.
+const MAX_PLACES: usize = 6;
+
+/// Difference below which two readings are the same number, relative to the
+/// larger of the value and one: the error an `f32` picks up on its way through
+/// an `f64`, or a rotation picks up near zero.
+const FLOAT_NOISE: f64 = 1e-6;
+
+/// A plain number shown with `places` decimals when rounding to them drops
+/// only float noise, and with all of its digits otherwise, so the text parses
+/// back to the value it shows give or take that noise.
+struct FixedPlaces {
+    id: &'static str,
+    places: usize,
+}
+
+static FIXED_PLACES: [FixedPlaces; MAX_PLACES + 1] = [
+    FixedPlaces {
+        id: "jackdaw_places_0",
+        places: 0,
     },
-    hover::Hovered,
-    pointer::PointerButton,
-};
-use bevy::reflect::Reflect;
-use bevy::reflect::std_traits::ReflectDefault;
-use bevy::scene::prelude::*;
-use bevy::text::{
-    EditableText, EditableTextFilter, FontSourceTemplate, Justify, LineHeight, TextEdit, TextFont,
-    TextLayout,
-};
-use bevy::ui::{
-    AlignItems, AlignSelf, BackgroundColor, BackgroundGradient, ColorStop, ComputedNode,
-    ComputedUiRenderTargetInfo, Display, Gradient, InteractionDisabled, InterpolationColorSpace,
-    JustifyContent, LinearGradient, Node, PositionType, UiGlobalTransform, UiRect, UiScale,
-    percent, px, widget::Text,
-};
-use bevy::ui_widgets::ValueChange;
+    FixedPlaces {
+        id: "jackdaw_places_1",
+        places: 1,
+    },
+    FixedPlaces {
+        id: "jackdaw_places_2",
+        places: 2,
+    },
+    FixedPlaces {
+        id: "jackdaw_places_3",
+        places: 3,
+    },
+    FixedPlaces {
+        id: "jackdaw_places_4",
+        places: 4,
+    },
+    FixedPlaces {
+        id: "jackdaw_places_5",
+        places: 5,
+    },
+    FixedPlaces {
+        id: "jackdaw_places_6",
+        places: 6,
+    },
+];
 
-use bevy::feathers::{
-    constants::{fonts, size},
-    controls::{FeathersTextInput, FeathersTextInputContainer},
-    rounded_corners::RoundedCorners,
-    theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeTextColor, ThemeToken, UiTheme},
-    tokens,
-};
+impl UnitsFormat for FixedPlaces {
+    fn id(&self) -> &'static str {
+        self.id
+    }
 
-/// Threshold used to distinguish between a "click" and a "drag" gesture.
-const DRAG_THRESHOLD_DISTANCE: f32 = 0.5;
-
-const BASE_DRAG_SPEED: f64 = 0.01f64;
-
-/// Widget that permits text entry of floating-point numbers. This widget implements two-way
-/// synchronization:
-/// * it emits values (via a [`ValueChange<T>`]) event as the user types or drags.
-///   The type of ``T`` will be ``f32``, ``f64``, ``i32``, or ``i64`` depending on the
-///   [`ScrubNumberInputValue`] component variant.
-/// * it listens for the insertion of the [`ScrubNumberInputValue`] component, and replaces
-///   the contents of the text buffer based on the value in that event.
-///
-/// This is spawnable by inheriting it as a "scene component" with optional [`ScrubNumberInputProps`].
-///
-/// To avoid excessive updating, you should only update the number value when there is an actual
-/// change, that is, when the new value is different from the current value.
-///
-/// In most cases, the actual source of truth for the numeric value will be external, that is,
-/// some property in an app-specific data structure. It's the responsibility of the app to
-/// synchronize this value with the [`ScrubNumberInput`] widget in both directions:
-/// * When a [`ValueChange`] event is received, update the app-specific property.
-/// * When the app-specific property changes - either in response to a [`ValueChange`] event, or
-///   because of some other action, insert a [`ScrubNumberInputValue`] component to update the
-///   displayed value.
-///
-/// The `is_final` boolean in [`ValueChange`] is set to false while dragging, however you should
-/// still update the widget in response to these events, as otherwise the user won't be able to
-/// see the updated value.
-///
-/// Additional components can be inserted into this widget to customize the behavior: see
-/// [`SoftLimit`], [`HardLimit`], [`NumberInputPrecision`], and [`NumberInputStep`].
-///
-/// Not built on `bevy::feathers`' own `FeathersNumberInput`: that widget is text-entry only
-/// (no drag-scrub, no range/limit components), and `FeathersSlider` is a click-anywhere track
-/// slider with no combined numeric text box, so neither covers this widget's contract.
-///
-/// Domain behavior riding on top (limits, precision, tooltips, field bindings) is attached as
-/// separate components plus observers at the widget's entity boundary rather than folded into
-/// its scene, so a native equivalent can replace the widget without disturbing them.
-#[derive(SceneComponent, Default, Clone, Reflect)]
-#[scene(ScrubNumberInputProps)]
-#[reflect(Component, Default, Clone)]
-#[require(ScrubNumberInputValue)]
-pub struct ScrubNumberInput;
-
-/// Props used to construct a [`ScrubNumberInput`] scene.
-pub struct ScrubNumberInputProps {
-    /// The "sigil" is a colored strip along the left edge of the input, which is used to
-    /// distinguish between different axes. The default is transparent (no sigil).
-    pub sigil_color: ThemeToken,
-    /// A caption to be placed on the left side of the input, next to the colored stripe.
-    /// Usually one of "X", "Y" or "Z".
-    pub label_text: Option<&'static str>,
-}
-
-impl Default for ScrubNumberInputProps {
-    fn default() -> Self {
-        Self {
-            sigil_color: tokens::TEXT_INPUT_BG,
-            label_text: None,
+    fn format(&self, display: f64, fmt: NumericFormat, _editing: bool) -> String {
+        let exact = NumericValue::from_f64(display, fmt);
+        if matches!(exact, NumericValue::I32(_) | NumericValue::I64(_)) {
+            return exact.to_string();
         }
-    }
-}
-
-impl ScrubNumberInput {
-    fn scene(props: ScrubNumberInputProps) -> impl Scene {
-        bsn! {
-            @FeathersTextInputContainer
-            Node {
-                column_gap: px(0),
-                border: UiRect {
-                    left: px(if props.label_text.is_some() { 3.0 } else { 0.0 }),
-                },
-                padding: UiRect {
-                    left: px(0.0),
-                    right: px(0.0),
-                },
-            }
-            ThemeBorderColor({props.sigil_color})
-            BackgroundColor({crate::tokens::ELEVATED_BG})
-            ScrubNumberInput
-            on(number_input_on_insert_value)
-            on(number_input_on_insert_disabled)
-            on(number_input_on_remove_disabled)
-            Children [
-                {
-                    // Label section
-                    props.label_text.map(|text| {
-                        bsn_list! {
-                            Node {
-                                display: Display::Flex,
-                                align_items: AlignItems::Center,
-                                align_self: AlignSelf::Stretch,
-                                justify_content: JustifyContent::Center,
-                                padding: UiRect::axes(px(6), px(0)),
-                            }
-                            ThemeBackgroundColor(tokens::TEXT_INPUT_LABEL_BG)
-                            Children [
-                                Text(text)
-                                TextFont {
-                                    font: FontSourceTemplate::Handle(fonts::REGULAR),
-                                    font_size: size::COMPACT_FONT,
-                                }
-                                PropagateOver<TextFont>
-                                ThemeTextColor(tokens::TEXT_INPUT_TEXT)
-                            ]
-                        }
-                    })
-                }
-                --
-                // The editable text entity
-                @FeathersTextInput {
-                    @max_characters: 20usize,
-                }
-                Node {
-                    flex_grow: 1.0,
-                    align_items: AlignItems::Center,
-                    align_self: AlignSelf::Stretch,
-                    border_radius: {
-                        if props.label_text.is_some() {
-                            RoundedCorners::Right.to_border_radius(4.0)
-                        } else {
-                            RoundedCorners::All.to_border_radius(4.0)
-                        }
-                    },
-                }
-                Hovered
-                EditableTextFilter::new(|c| {
-                    c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')
-                })
-                LineHeight::Px(24.0) // TODO: Make const for this
-                TextLayout {
-                    justify: Justify::Center,
-                }
-                ThemeTextColor(tokens::TEXT_INPUT_TEXT)
-                // Use a gradient to draw the moving bar, this lets us round corners
-                BackgroundGradient(vec![Gradient::Linear(LinearGradient {
-                    angle: PI * 0.5,
-                    stops: vec![
-                        ColorStop::new(Color::WHITE, percent(0)),
-                        ColorStop::new(Color::WHITE, percent(50)),
-                        ColorStop::new(Color::NONE, percent(50)),
-                        ColorStop::new(Color::NONE, percent(100)),
-                    ],
-                    color_space: InterpolationColorSpace::Srgba,
-                })])
-                EntityCursor::System(bevy::window::SystemCursorIcon::ColResize)
-                on(number_input_init)
-                on(number_input_on_enter_key)
-                on(number_input_on_focus_gained)
-                on(number_input_on_focus_lost)
-                on(number_input_hovered)
-                Children [
-                    // Invisible child on top of input field which intercepts drag
-                    // events (conditionally) and handles scrubbing gestures.
-                    ScrubberDragState
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(0),
-                        top: px(0),
-                        bottom: px(0),
-                        right: px(0),
-                    }
-                    on(scrubber_on_acquire_focus)
-                    on(scrubber_on_press)
-                    on(scrubber_on_release)
-                    on(scrubber_on_drag_start)
-                    on(scrubber_on_drag)
-                    on(scrubber_on_drag_end)
-                    on(scrubber_on_drag_cancel)
-                ]
-            ]
-        }
-    }
-}
-
-/// Used to indicate what format of numbers we are editing. This affects the type
-/// of [`ValueChange`] event that is emitted.
-#[derive(Default, Clone, Copy, Reflect)]
-pub enum ScrubNumberFormat {
-    /// A 32-bit float
-    #[default]
-    F32,
-    /// A 64-bit float
-    F64,
-    /// A 32-bit integer
-    I32,
-    /// A 64-bit integer
-    I64,
-}
-
-/// Represents numbers in different formats.
-#[derive(Component, Debug, PartialEq, Clone, Copy, Reflect)]
-#[component(immutable)]
-pub enum ScrubNumberInputValue {
-    /// An `f32` value
-    F32(f32),
-    /// An `f64` value
-    F64(f64),
-    /// An `i32` value
-    I32(i32),
-    /// An `i64` value
-    I64(i64),
-}
-
-impl core::fmt::Display for ScrubNumberInputValue {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            ScrubNumberInputValue::F32(v) => write!(f, "{}", v),
-            ScrubNumberInputValue::F64(v) => write!(f, "{}", v),
-            ScrubNumberInputValue::I32(v) => write!(f, "{}", v),
-            ScrubNumberInputValue::I64(v) => write!(f, "{}", v),
-        }
-    }
-}
-
-impl ScrubNumberInputValue {
-    fn format(&self) -> ScrubNumberFormat {
-        match self {
-            Self::F32(_) => ScrubNumberFormat::F32,
-            Self::F64(_) => ScrubNumberFormat::F64,
-            Self::I32(_) => ScrubNumberFormat::I32,
-            Self::I64(_) => ScrubNumberFormat::I64,
-        }
-    }
-
-    fn parse_from(value: String, fmt: ScrubNumberFormat) -> Result<Self, String> {
-        match fmt {
-            ScrubNumberFormat::F32 => value
-                .parse::<f32>()
-                .map(ScrubNumberInputValue::F32)
-                .map_err(|_| format!("Could not parse '{}' as f32", value)),
-            ScrubNumberFormat::F64 => value
-                .parse::<f64>()
-                .map(ScrubNumberInputValue::F64)
-                .map_err(|_| format!("Could not parse '{}' as f64", value)),
-            ScrubNumberFormat::I32 => value
-                .parse::<i32>()
-                .map(ScrubNumberInputValue::I32)
-                .map_err(|_| format!("Could not parse '{}' as i32", value)),
-            ScrubNumberFormat::I64 => value
-                .parse::<i64>()
-                .map(ScrubNumberInputValue::I64)
-                .map_err(|_| format!("Could not parse '{}' as i64", value)),
-        }
-    }
-
-    /// Offset this value by `delta` (in value units), preserving the variant.
-    fn offset_by(self, delta: f64) -> Self {
-        match self {
-            ScrubNumberInputValue::F32(v) => ScrubNumberInputValue::F32(v + delta as f32),
-            ScrubNumberInputValue::F64(v) => ScrubNumberInputValue::F64(v + delta),
-            ScrubNumberInputValue::I32(v) => {
-                ScrubNumberInputValue::I32(v.saturating_add(delta.round() as i32))
-            }
-            ScrubNumberInputValue::I64(v) => {
-                ScrubNumberInputValue::I64(v.saturating_add(delta.round() as i64))
-            }
-        }
-    }
-
-    fn as_f64(&self) -> f64 {
-        match *self {
-            ScrubNumberInputValue::F32(v) => v as f64,
-            ScrubNumberInputValue::F64(v) => v,
-            ScrubNumberInputValue::I32(v) => v as f64,
-            ScrubNumberInputValue::I64(v) => v as f64,
-        }
-    }
-}
-
-impl Default for ScrubNumberInputValue {
-    fn default() -> Self {
-        Self::F32(0.0)
-    }
-}
-
-/// Represents numeric limits in different number formats.
-#[derive(Debug, PartialEq, Clone, Reflect)]
-pub enum NumberInputRange {
-    /// An 'f32' range.
-    F32(Range<f32>),
-    /// An 'f64' range.
-    F64(Range<f64>),
-    /// An 'i32' range.
-    I32(Range<i32>),
-    /// An 'i64' range.
-    I64(Range<i64>),
-}
-
-impl NumberInputRange {
-    /// Clamp a numeric value of varying type to be within this range.
-    pub fn clamp(&self, n: ScrubNumberInputValue) -> ScrubNumberInputValue {
-        match (self, n) {
-            (Self::F32(r), ScrubNumberInputValue::F32(v)) => {
-                ScrubNumberInputValue::F32(v.clamp(r.start, r.end))
-            }
-            (Self::F64(r), ScrubNumberInputValue::F64(v)) => {
-                ScrubNumberInputValue::F64(v.clamp(r.start, r.end))
-            }
-            (Self::I32(r), ScrubNumberInputValue::I32(v)) => {
-                ScrubNumberInputValue::I32(v.clamp(r.start, r.end))
-            }
-            (Self::I64(r), ScrubNumberInputValue::I64(v)) => {
-                ScrubNumberInputValue::I64(v.clamp(r.start, r.end))
-            }
-            (range, value) => {
-                warn_once!("Number input range type mismatch: {range:?} {value:?}");
-                n
-            }
-        }
-    }
-
-    /// Compute the position of the thumb on the slide bar, as a value between 0 and 1, taking
-    /// into account the proportion of the value between the minimum and maximum limits.
-    pub fn thumb_position(&self, value: ScrubNumberInputValue) -> f32 {
-        match (self, value) {
-            (Self::F32(range), ScrubNumberInputValue::F32(n)) => {
-                if range.end > range.start {
-                    (n - range.start) / (range.end - range.start)
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::F64(range), ScrubNumberInputValue::F64(n)) => {
-                if range.end > range.start {
-                    ((n - range.start) / (range.end - range.start)) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::I32(range), ScrubNumberInputValue::I32(n)) => {
-                if range.end > range.start {
-                    (n - range.start) as f32 / (range.end - range.start) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::I64(range), ScrubNumberInputValue::I64(n)) => {
-                if range.end > range.start {
-                    (n - range.start) as f32 / (range.end - range.start) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (range, value) => {
-                warn_once!("Number input range type mismatch: {range:?} {value:?}");
-                0.5
-            }
-        }
-    }
-}
-
-impl Default for NumberInputRange {
-    fn default() -> Self {
-        Self::F32(0.0..0.0)
-    }
-}
-
-/// A soft limit represents the range of values that can be reached via dragging. Values outside
-/// this range can still be entered by typing.
-#[derive(Component, Default, Clone, Reflect)]
-pub struct SoftLimit(pub NumberInputRange);
-
-impl SoftLimit {
-    /// Create a [`SoftLimit`] for `f32` values.
-    pub fn f32(range: Range<f32>) -> Self {
-        Self(NumberInputRange::F32(range))
-    }
-
-    /// Create a [`SoftLimit`] for `f64` values.
-    pub fn f64(range: Range<f64>) -> Self {
-        Self(NumberInputRange::F64(range))
-    }
-
-    /// Create a [`SoftLimit`] for `i32` values.
-    pub fn i32(range: Range<i32>) -> Self {
-        Self(NumberInputRange::I32(range))
-    }
-
-    /// Create a [`SoftLimit`] for `i64` values.
-    pub fn i64(range: Range<i64>) -> Self {
-        Self(NumberInputRange::I64(range))
-    }
-}
-
-/// A hard limit represents an absolute constraint on the value. Values outside this range will
-/// be clamped within the range.
-// Note: Similar in concept to `SliderRange`, but the latter only handles f32s.
-#[derive(Component, Default, Clone, Reflect)]
-pub struct HardLimit(pub NumberInputRange);
-
-impl HardLimit {
-    /// Create a [`HardLimit`] for `f32` values.
-    pub fn f32(range: Range<f32>) -> Self {
-        Self(NumberInputRange::F32(range))
-    }
-
-    /// Create a [`HardLimit`] for `f64` values.
-    pub fn f64(range: Range<f64>) -> Self {
-        Self(NumberInputRange::F64(range))
-    }
-
-    /// Create a [`HardLimit`] for `i32` values.
-    pub fn i32(range: Range<i32>) -> Self {
-        Self(NumberInputRange::I32(range))
-    }
-
-    /// Create a [`HardLimit`] for `i64` values.
-    pub fn i64(range: Range<i64>) -> Self {
-        Self(NumberInputRange::I64(range))
-    }
-}
-
-/// A component which controls the rounding of the number value during dragging. This is also used
-/// as a heuristic to determine drag speed when there is no soft limit or step size specified.
-///
-/// Stepping is not affected, although presumably the step size will be an integer multiple of the
-/// rounding factor. This also doesn't prevent the edited value from being set to non-rounded values
-/// by other means, such as manually entering digits via a numeric input field.
-///
-/// The value in this component represents the number of decimal places of desired precision, so a
-/// value of 2 would round to the nearest 1/100th. A value of -3 would round to the nearest
-/// thousand.
-#[derive(Component, Debug, Clone, Copy, Reflect)]
-#[reflect(Component, Default)]
-pub struct NumberInputPrecision(pub i32);
-
-impl NumberInputPrecision {
-    fn round_f32(&self, value: f32) -> f32 {
-        let factor = ops::powf(10.0_f32, self.0 as f32);
-        (value * factor).round() / factor
-    }
-
-    fn round_f64(&self, value: f64) -> f64 {
-        let factor = f64::powf(10.0_f64, self.0 as f64);
-        (value * factor).round() / factor
-    }
-
-    fn round(&self, value: ScrubNumberInputValue) -> ScrubNumberInputValue {
-        match value {
-            ScrubNumberInputValue::F32(v) => ScrubNumberInputValue::F32(self.round_f32(v)),
-            ScrubNumberInputValue::F64(v) => ScrubNumberInputValue::F64(self.round_f64(v)),
-            // Decimal-place rounding only affects integers at negative precision
-            // (round to 10/100/...); left as identity for now.
-            other => other,
-        }
-    }
-}
-
-/// The digits a field shows for `value`.
-///
-/// A fractional value is shown to its field's own precision rather than to
-/// whatever `f32`'s full decimal expansion happens to be: a value arriving from a
-/// scaled drag is float noise several places down (`1.889105`). Whole-number
-/// kinds pass a precision of 0 and show no decimal point.
-///
-/// Shared by the initial spawn and every later re-insert.
-pub(crate) fn display_digits(
-    value: &ScrubNumberInputValue,
-    precision: Option<&NumberInputPrecision>,
-) -> String {
-    let Some(NumberInputPrecision(places)) = precision else {
-        return value.to_string();
-    };
-    let places = (*places).max(0) as usize;
-    match value {
-        ScrubNumberInputValue::F32(v) => format!("{v:.places$}"),
-        ScrubNumberInputValue::F64(v) => format!("{v:.places$}"),
-        // Integer kinds have no decimals to trim either way.
-        other => other.to_string(),
-    }
-}
-
-impl Default for NumberInputPrecision {
-    fn default() -> Self {
-        Self(2)
-    }
-}
-
-/// A component which controls the step size when incrementing or decrementing the value.
-/// This also is used as a heuristic to determine drag speed when there is no soft limit present.
-#[derive(Component, Debug, Clone, Copy, Reflect)]
-#[reflect(Component, Default)]
-pub struct NumberInputStep(pub f64);
-
-impl Default for NumberInputStep {
-    fn default() -> Self {
-        Self(1.0f64)
-    }
-}
-
-/// Component used to manage the state of a number during dragging ("scrubbing").
-#[derive(Component, Default, Clone, Reflect)]
-#[reflect(Component)]
-struct ScrubberDragState {
-    /// Whether the input is currently being dragged.
-    dragging: bool,
-
-    /// Conversion factor from pixels dragged to value
-    drag_speed: f64,
-
-    /// Similar to drag distance in the drag event, but includes scaling caused by modifier keys.
-    value_offset: f64,
-
-    /// The maximum absolute distance during the drag - used to detect click vs drag gesture.
-    max_distance: f32,
-
-    /// The value of the input when dragging started.
-    base_value: ScrubNumberInputValue,
-}
-
-/// Observer which sets the text content of the field when the number value component changes.
-fn number_input_on_insert_value(
-    update: On<Insert<ScrubNumberInputValue>>,
-    q_children: Query<&Children>,
-    q_number_input: Query<
-        (
-            &ScrubNumberInputValue,
-            Option<&SoftLimit>,
-            Option<&HardLimit>,
-            Option<&NumberInputPrecision>,
-        ),
-        With<ScrubNumberInput>,
-    >,
-    mut q_text_input: Query<(&mut EditableText, &mut BackgroundGradient)>,
-    input_focus: Res<InputFocus>,
-) {
-    let text_input_id = q_children
-        .iter_descendants(update.event_target())
-        .find(|e| q_text_input.contains(*e));
-
-    if let Ok((&input_value, soft_limit, hard_limit, precision)) =
-        q_number_input.get(update.event_target())
-        && let Some(text_id) = text_input_id
-        // Never overwrite the field while it is focused, since a focused
-        // field owns its own text and the user may be typing or selecting.
-        // An external value re-insert, such as an inspector refresh where
-        // f32->f64 formatting makes the value's `to_string` differ from the
-        // shown text, must not run SelectAll+Insert and clobber the
-        // selection. Scrub drags operate only on an unfocused field; see
-        // `scrubber_on_drag_start`.
-        && input_focus.get() != Some(text_id)
-    {
-        let clamped_value = match hard_limit {
-            Some(limit) => limit.0.clamp(input_value),
-            None => input_value,
+        let places = self.places;
+        let fixed = format!("{display:.places$}");
+        let Ok(rounded) = fixed.parse::<f64>() else {
+            return exact.to_string();
         };
-        let (mut editable_text, mut gradient) = q_text_input.get_mut(text_id).unwrap();
-        let new_digits = display_digits(&clamped_value, precision);
-        if editable_text.value() != new_digits {
-            editable_text.queue_edit(TextEdit::SelectAll);
-            editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
-            // Insert leaves the caret after the last digit, and an unfocused
-            // field is scrolled to wherever its caret is, so a value too long for
-            // the field would show its tail and cut the LEADING digits. Parked at
-            // the start, the cut lands on the trailing decimals. `justify` cannot
-            // do this: parley start-aligns any line wider than its bounds.
-            editable_text.queue_edit(TextEdit::TextStart(false));
+        if (rounded - display).abs() > display.abs().max(1.0) * FLOAT_NOISE {
+            return exact.to_string();
         }
-
-        update_slider_pos(&clamped_value, soft_limit, &mut gradient);
-    }
-}
-
-/// Observer changes the colors based on disabled status.
-fn number_input_on_insert_disabled(
-    insert: On<Insert<InteractionDisabled>>,
-    q_children: Query<&Children>,
-    q_number_input: Query<Has<InteractionDisabled>, With<ScrubNumberInput>>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    let text_input_id = q_children
-        .iter_descendants(insert.event_target())
-        .find(|e| q_text_input.contains(*e));
-
-    if let Some(text_id) = text_input_id
-        && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok(is_disabled) = q_number_input.get(insert.event_target())
-    {
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            is_disabled,
-            false,
-            hovered,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
-    }
-}
-
-/// Observer changes the colors based on disabled status.
-fn number_input_on_remove_disabled(
-    remove: On<Remove<InteractionDisabled>>,
-    q_children: Query<&Children>,
-    q_number_input: Query<Has<InteractionDisabled>, With<ScrubNumberInput>>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    let text_input_id = q_children
-        .iter_descendants(remove.event_target())
-        .find(|e| q_text_input.contains(*e));
-
-    if let Some(text_id) = text_input_id
-        && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok(is_disabled) = q_number_input.get(remove.event_target())
-    {
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            is_disabled,
-            false,
-            hovered,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
-    }
-}
-
-/// Observer which initializes the text edit once it has completed spawning.
-fn number_input_init(
-    insert: On<Add<EditableText>>,
-    q_parent: Query<&ChildOf>,
-    q_number_input: Query<
-        (
-            &ScrubNumberInputValue,
-            Option<&SoftLimit>,
-            Option<&NumberInputPrecision>,
-            Has<InteractionDisabled>,
-        ),
-        With<ScrubNumberInput>,
-    >,
-    mut q_text_input: Query<(&mut EditableText, &Hovered, &mut BackgroundGradient)>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    let text_id = insert.event_target();
-    if let Ok((mut editable_text, &Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((input_value, limit, precision, is_disabled)) = q_number_input.get(root_id)
-    {
-        let new_digits = display_digits(input_value, precision);
-        let old_digits = editable_text.value().to_string();
-        if old_digits != new_digits {
-            editable_text.queue_edit(TextEdit::SelectAll);
-            editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
-            // Parked at the first digit, as on every other write of the readout:
-            // otherwise a field spawned holding a value too long for it opens
-            // showing its tail with the leading digits cut.
-            editable_text.queue_edit(TextEdit::TextStart(false));
+        if rounded == 0.0 {
+            return format!("{:.places$}", 0.0);
         }
+        fixed
+    }
 
-        update_slider_pos(input_value, limit, &mut gradient);
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            is_disabled,
-            false,
-            hovered,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
+    fn parse(&self, text: &str) -> Result<f64, String> {
+        text.trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Could not parse '{text}' as a number"))
     }
 }
 
-/// Observer which looks for changes in the hover state.
-fn number_input_hovered(
-    insert: On<Insert<Hovered>>,
-    q_parent: Query<&ChildOf>,
-    q_number_input: Query<Has<InteractionDisabled>, With<ScrubNumberInput>>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    let text_id = insert.event_target();
-    if let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok(is_disabled) = q_number_input.get(root_id)
-    {
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            is_disabled,
-            false,
-            hovered,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
-
-        if input_focus.get() == Some(text_id) {
-            commands
-                .entity(text_id)
-                .insert(EntityCursor::System(bevy::window::SystemCursorIcon::Text));
-        }
-    }
+fn fixed_places(places: i32) -> &'static FixedPlaces {
+    let index = usize::try_from(places.max(0)).unwrap_or(0).min(MAX_PLACES);
+    &FIXED_PLACES[index]
 }
 
-/// Marks a field whose edit Enter or Escape has just settled, so the focus
-/// release that follows commits nothing more.
+/// Drag rounding and the readout for a float field: `places` decimals, so a
+/// value does not jump between `4` and `4.25` mid-drag and an `f32` read as an
+/// `f64` shows `0.10` rather than `0.10000000149011612`.
+pub fn decimal_places(places: i32) -> (NumberInputPrecision, NumberInputUnits) {
+    (
+        NumberInputPrecision(places),
+        NumberInputUnits::new_static(fixed_places(places).id),
+    )
+}
+
+/// The value a field showed when a drag over it began. Present from the first
+/// drag tick until the drag's final change.
+#[derive(Component, Clone, Copy)]
+struct Scrubbing(NumericValue);
+
+/// Escape was pressed in the field, so the blur that follows commits nothing.
 #[derive(Component)]
-struct EditSettled;
+struct EditCancelled;
 
-/// Enter commits what was typed and Escape puts back the value the field was
-/// showing; either way the field lets go of focus, as an inspector field does
-/// in other editors, so one Enter is one commit.
-fn number_input_on_enter_key(
-    key_input: On<FocusedInput<KeyboardInput>>,
-    q_parent: Query<&ChildOf>,
-    q_number_input: Query<
-        (
-            &ScrubNumberInputValue,
-            Option<&HardLimit>,
-            Option<&NumberInputPrecision>,
-        ),
-        With<ScrubNumberInput>,
-    >,
-    mut q_text_input: Query<&mut EditableText>,
+/// Marks a drag from its first tick to its final change. The press that starts
+/// a drag also focuses the field's text; a finished drag lets go of it, so the
+/// editor's shortcuts work again and outside updates reach the field.
+fn track_scrub<T: Send + Sync + 'static>(
+    change: On<ValueChange<T>>,
+    fields: Query<(&NumericValue, Has<Scrubbing>), With<FeathersNumberInput>>,
+    parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
-    let key = key_input.input.key_code;
-    if key_input.input.state != ButtonState::Pressed
-        || (key != KeyCode::Enter && key != KeyCode::Escape)
-    {
-        return;
-    }
-    let text_id = key_input.event_target();
-    let Ok(&ChildOf(root)) = q_parent.get(text_id) else {
+    let field = change.source;
+    let Ok((shown, scrubbing)) = fields.get(field) else {
         return;
     };
-    let Ok((input_value, hard_limit, precision)) = q_number_input.get(root) else {
-        return;
-    };
-    let Ok(mut editable_text) = q_text_input.get_mut(text_id) else {
-        return;
-    };
-    if key == KeyCode::Enter {
-        if let Some(text_value) = typed_text(&editable_text, input_value, precision) {
-            emit_value_change(
-                text_value,
-                input_value.format(),
-                root,
-                hard_limit,
-                &mut commands,
-                true,
-            );
+    if change.is_final {
+        commands
+            .entity(field)
+            .try_remove::<(Scrubbing, EditCancelled)>();
+        if scrubbing
+            && let Some(focused) = focus.get()
+            && parents.get(focused).is_ok_and(|parent| parent.0 == field)
+        {
+            focus.clear();
         }
-    } else {
-        editable_text.queue_edit(TextEdit::SelectAll);
-        editable_text.queue_edit(TextEdit::Insert(
-            display_digits(input_value, precision).into(),
-        ));
+    } else if !scrubbing {
+        commands.entity(field).try_insert(Scrubbing(*shown));
     }
-    commands.entity(text_id).insert(EditSettled);
-    if focus.get() == Some(text_id) {
+}
+
+/// Enter releases focus, so one Enter is one commit and the field takes
+/// outside updates again. Escape marks the edit as cancelled; the text input
+/// itself releases focus.
+fn settle_on_key(
+    key: On<FocusedInput<KeyboardInput>>,
+    fields: Query<(), With<FeathersNumberInput>>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    let field = key.event_target();
+    if key.input.state != ButtonState::Pressed || !fields.contains(field) {
+        return;
+    }
+    match key.input.key_code {
+        KeyCode::Escape => {
+            commands.entity(field).try_insert(EditCancelled);
+        }
+        KeyCode::Enter | KeyCode::NumpadEnter => focus.clear(),
+        _ => {}
+    }
+}
+
+/// A readout wider than its field shows its leading digits: a rewrite nobody is
+/// typing into leaves the caret at the start, which the field scrolls to.
+fn park_readout_caret(
+    mut texts: Query<(Entity, &mut EditableText, &ChildOf), Changed<EditableText>>,
+    fields: Query<Has<Scrubbing>, With<FeathersNumberInput>>,
+    focus: Res<InputFocus>,
+) {
+    for (text, mut editable, parent) in &mut texts {
+        let Ok(scrubbing) = fields.get(parent.parent()) else {
+            continue;
+        };
+        let typing = focus.get() == Some(text) && !scrubbing;
+        if typing
+            || editable.pending_edits.is_empty()
+            || editable.pending_edits.last() == Some(&TextEdit::TextStart(false))
+        {
+            continue;
+        }
+        editable.queue_edit(TextEdit::TextStart(false));
+    }
+}
+
+/// A press on a disabled field still focuses its text; give the keyboard back.
+fn release_disabled_field(
+    gained: On<FocusGained>,
+    fields: Query<(), (With<FeathersNumberInput>, With<InteractionDisabled>)>,
+    mut focus: ResMut<InputFocus>,
+) {
+    if fields.contains(gained.event_target()) {
         focus.clear();
     }
 }
 
-/// The field's text when the user has changed it, and `None` when it still reads
-/// as the value the field was given.
-///
-/// The text is drawn to the field's own precision, so it stands for the value
-/// rather than being it. A field is focused by a click alone, so an Enter or a
-/// blur reaches one nobody typed in, and committing its text would author that
-/// rounding over a value the user never touched.
-fn typed_text(
-    editable_text: &EditableText,
-    value: &ScrubNumberInputValue,
-    precision: Option<&NumberInputPrecision>,
-) -> Option<String> {
-    let text = editable_text.value().to_string();
-    (text != display_digits(value, precision)).then_some(text)
-}
-
-fn number_input_on_focus_gained(focus_gained: On<FocusGained>, mut commands: Commands) {
-    // Change cursor to I-Beam.
-    let editable_text_id = focus_gained.event_target();
-    commands
-        .entity(editable_text_id)
-        .insert(EntityCursor::System(bevy::window::SystemCursorIcon::Text));
-}
-
-fn number_input_on_focus_lost(
-    focus_lost: On<FocusLost>,
-    q_parent: Query<&ChildOf>,
-    q_number_input: Query<
-        (
-            &ScrubNumberInputValue,
-            Option<&HardLimit>,
-            Option<&NumberInputPrecision>,
-        ),
-        With<ScrubNumberInput>,
-    >,
-    mut q_text_input: Query<&mut EditableText>,
-    q_settled: Query<(), With<EditSettled>>,
+fn forget_cancel_on_blur(
+    lost: On<FocusLost>,
+    fields: Query<(), (With<FeathersNumberInput>, With<EditCancelled>)>,
     mut commands: Commands,
 ) {
-    let editable_text_id = focus_lost.event_target();
-    let settled = q_settled.contains(editable_text_id);
-    if settled {
-        commands.entity(editable_text_id).remove::<EditSettled>();
-    }
-
-    if let Ok(&ChildOf(root)) = q_parent.get(editable_text_id)
-        && let Ok((input_value, hard_limit, precision)) = q_number_input.get(root)
-        && let Ok(editable_text) = q_text_input.get_mut(editable_text_id)
-    {
-        if !settled && let Some(text_value) = typed_text(&editable_text, input_value, precision) {
-            emit_value_change(
-                text_value,
-                input_value.format(),
-                root,
-                hard_limit,
-                &mut commands,
-                true,
-            );
-        }
-
-        // Restore cursor back to normal.
-        commands
-            .entity(editable_text_id)
-            .insert(EntityCursor::System(
-                bevy::window::SystemCursorIcon::ColResize,
-            ));
+    let field = lost.event_target();
+    if fields.contains(field) {
+        commands.entity(field).try_remove::<EditCancelled>();
     }
 }
 
-/// Suppress the standard "click to focus" behavior, we want to handle this ourselves (focus
-/// happens on release rather than press so we can detect drags).
-fn scrubber_on_acquire_focus(mut acquire_focus: On<AcquireFocus>) {
-    acquire_focus.propagate(false);
-}
-
-fn scrubber_on_press(
-    mut press: On<PointerPress>,
-    mut q_scrubber: Query<&mut ScrubberDragState>,
-    q_parent: Query<&ChildOf>,
-    mut focus: ResMut<InputFocus>,
-) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(press.event_target())
-        && let Ok(mut drag_state) = q_scrubber.get_mut(press.entity)
-    {
-        drag_state.max_distance = 0.0;
-        // If the text input has focus, then allow the press event to go through
-        if focus.get() != Some(text_id) {
-            // If some other widget has focus, clear it.
-            focus.clear();
-            press.propagate(false);
-        }
-    }
-}
-
-fn scrubber_on_release(
-    mut release: On<PointerRelease>,
-    mut q_text: Query<(
-        &mut EditableText,
-        &ComputedNode,
-        &ComputedUiRenderTargetInfo,
-        &UiGlobalTransform,
-    )>,
-    q_scrubber: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrubberDragState)>,
-    q_root: Query<Has<InteractionDisabled>>,
-    q_parent: Query<&ChildOf>,
-    mut input_focus: ResMut<InputFocus>,
-    ui_scale: Res<UiScale>,
-) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(release.event_target())
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((mut editable_text, node, target, transform)) = q_text.get_mut(text_id)
-        && let Ok((_, _, drag_state)) = q_scrubber.get(release.entity)
-        && let Ok(disabled) = q_root.get(root_id)
-    {
-        // If editable text has focus, then pass the event through.
-        if input_focus.get() == Some(text_id) {
-            return;
-        }
-
-        release.propagate(false);
-
-        // Copy of logic from EditableText / text_input, but done on pointer up instead of down.
-        if !disabled && drag_state.max_distance <= DRAG_THRESHOLD_DISTANCE {
-            if release.button != PointerButton::Primary {
-                return;
-            }
-
-            if editable_text.is_composing() {
-                // The IME is active; all input needs to be routed there, including pointer presses.
-                return;
-            }
-
-            let Some(local_pos) = transform.try_inverse().map(|inverse| {
-                inverse
-                    .transform_point2(release.pointer.position * target.scale_factor() / ui_scale.0)
-                    - node.content_box().min
-                    + editable_text.viewport.offset
-            }) else {
-                return;
-            };
-
-            editable_text.queue_edit(TextEdit::MoveToPoint(local_pos));
-            input_focus.set(text_id, FocusCause::Pressed);
-        }
-    }
-}
-
-/// Conversion factor from pixels dragged to value change, in priority order: a
-/// [`SoftLimit`] maps the full slider width to the full range; failing that,
-/// [`NumberInputStep`] or integer formatting give a step-sized nudge per pixel;
-/// failing that, [`NumberInputPrecision`] or the value's own magnitude.
-fn compute_drag_speed(
-    soft_limit: Option<&SoftLimit>,
-    step: Option<&NumberInputStep>,
-    precision: Option<&NumberInputPrecision>,
-    input_value: &ScrubNumberInputValue,
-    slider_size: f64,
-) -> f64 {
-    if let Some(SoftLimit(nrange)) = soft_limit {
-        match nrange {
-            NumberInputRange::F32(range) => (range.end - range.start) as f64 / slider_size,
-            NumberInputRange::F64(range) => (range.end - range.start) / slider_size,
-            NumberInputRange::I32(range) => (range.end - range.start) as f64 / slider_size,
-            NumberInputRange::I64(range) => (range.end - range.start) as f64 / slider_size,
-        }
-    } else if let Some(NumberInputStep(step)) = step {
-        *step * BASE_DRAG_SPEED
-    } else if matches!(
-        input_value.format(),
-        ScrubNumberFormat::I32 | ScrubNumberFormat::I64
-    ) {
-        // Treat integers as having a step size of 1
-        BASE_DRAG_SPEED
-    } else if let Some(prec) = precision {
-        // Derive from precision
-        10.0_f64.powf(-(prec.0 as f64))
-    } else {
-        // No clues present. Fall back to the nearest power of 10 to the
-        // current magnitude.
-        let m = input_value.as_f64().abs();
-        let decade = if m >= 1.0 { m.log10().floor() } else { 0.0 };
-        BASE_DRAG_SPEED * 10f64.powf(decade)
-    }
-}
-
-fn scrubber_on_drag_start(
-    mut drag_start: On<PointerDragStart>,
-    q_root: Query<(
-        &ScrubNumberInputValue,
-        Option<&SoftLimit>,
-        Option<&NumberInputPrecision>,
-        Option<&NumberInputStep>,
-        Has<InteractionDisabled>,
-    )>,
-    mut q_text_input: Query<&mut BackgroundGradient>,
-    mut q_scrubber: Query<(&ComputedNode, &mut ScrubberDragState)>,
-    q_parent: Query<&ChildOf>,
-    input_focus: Res<InputFocus>,
-    theme: Res<UiTheme>,
+/// The widget drops a cancelled drag without a final change; send one holding
+/// the value the drag began from, so the owner puts its preview back.
+fn settle_cancelled_scrub(
+    cancel: On<PointerCancel>,
+    parents: Query<&ChildOf>,
+    fields: Query<&Scrubbing, With<FeathersNumberInput>>,
     mut commands: Commands,
 ) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(drag_start.event_target())
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((input_value, soft_limit, precision, step, disabled)) = q_root.get(root_id)
-        && let Ok(mut gradient) = q_text_input.get_mut(text_id)
-        && !disabled
-        && input_focus.get() != Some(text_id)
-        && let Ok((node, mut drag)) = q_scrubber.get_mut(drag_start.event_target())
-    {
-        let slider_size = (node.size().x * node.inverse_scale_factor).max(1.0) as f64;
-        drag_start.propagate(false);
-        drag.dragging = true;
-        drag.base_value = *input_value;
-        drag.max_distance = 0.0;
-        drag.value_offset = 0.0f64;
-        drag.drag_speed = compute_drag_speed(soft_limit, step, precision, input_value, slider_size);
-
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            disabled,
-            true,
-            false,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
-    }
-}
-
-fn scrubber_on_drag(
-    mut drag: On<PointerDrag>,
-    q_root: Query<(
-        Option<&SoftLimit>,
-        Option<&HardLimit>,
-        Option<&NumberInputPrecision>,
-        Has<InteractionDisabled>,
-    )>,
-    mut q_scrubber: Query<(&UiGlobalTransform, &mut ScrubberDragState)>,
-    q_parent: Query<&ChildOf>,
-    focus: Res<InputFocus>,
-    mut commands: Commands,
-    ui_scale: Res<UiScale>,
-    keys: Res<ButtonInput<Key>>,
-) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(drag.event_target())
-        && focus.get() != Some(text_id)
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((soft_limit, hard_limit, precision, disabled)) = q_root.get(root_id)
-        && let Ok((transform, mut drag_state)) = q_scrubber.get_mut(drag.entity)
-    {
-        drag_state.max_distance = drag_state.max_distance.max(drag.distance.length());
-        drag.propagate(false);
-        if drag_state.dragging && !disabled && drag_state.max_distance > DRAG_THRESHOLD_DISTANCE {
-            let drag_delta = transform.transform_vector2(drag.delta / ui_scale.0).x;
-            let mut delta = drag_delta as f64 * drag_state.drag_speed;
-            if keys.pressed(Key::Shift) {
-                delta *= 0.1;
-            }
-            drag_state.value_offset += delta;
-            emit_drag_value_change(
-                &mut commands,
-                root_id,
-                soft_limit,
-                hard_limit,
-                precision,
-                &mut drag_state,
-                false,
-            );
-        }
-    }
-}
-
-fn scrubber_on_drag_end(
-    mut drag_end: On<PointerDragEnd>,
-    q_root: Query<(
-        Option<&SoftLimit>,
-        Option<&HardLimit>,
-        Option<&NumberInputPrecision>,
-        Has<InteractionDisabled>,
-    )>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    mut q_scrubber: Query<&mut ScrubberDragState>,
-    q_parent: Query<&ChildOf>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-    theme: Res<UiTheme>,
-) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(drag_end.event_target())
-        && input_focus.get() != Some(text_id)
-        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((soft_limit, hard_limit, precision, disabled)) = q_root.get(root_id)
-        && let Ok(mut drag_state) = q_scrubber.get_mut(drag_end.entity)
-        && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-    {
-        drag_end.propagate(false);
-        if drag_state.dragging {
-            if !disabled {
-                emit_drag_value_change(
-                    &mut commands,
-                    root_id,
-                    soft_limit,
-                    hard_limit,
-                    precision,
-                    &mut drag_state,
-                    true,
-                );
-            }
-            set_slidebar_styles(
-                text_id,
-                &theme,
-                disabled,
-                false,
-                hovered,
-                false,
-                &mut gradient,
-                &mut commands,
-            );
-            drag_state.dragging = false;
-        }
-    }
-}
-
-fn scrubber_on_drag_cancel(
-    mut drag_cancel: On<PointerCancel>,
-    q_root: Query<(
-        Option<&SoftLimit>,
-        Option<&HardLimit>,
-        Option<&NumberInputPrecision>,
-        Has<InteractionDisabled>,
-    )>,
-    q_parent: Query<&ChildOf>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    mut q_scrubber: Query<&mut ScrubberDragState>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    if let Ok(&ChildOf(text_id)) = q_parent.get(drag_cancel.event_target())
-        && let Ok(mut drag_state) = q_scrubber.get_mut(drag_cancel.entity)
-        && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-    {
-        set_slidebar_styles(
-            text_id,
-            &theme,
-            false,
-            false,
-            hovered,
-            input_focus.get() == Some(text_id),
-            &mut gradient,
-            &mut commands,
-        );
-        drag_cancel.propagate(false);
-        // A cancelled scrub settles on the value it began from.
-        if drag_state.dragging
-            && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-            && let Ok((soft_limit, hard_limit, precision, false)) = q_root.get(root_id)
-        {
-            drag_state.value_offset = 0.0;
-            emit_drag_value_change(
-                &mut commands,
-                root_id,
-                soft_limit,
-                hard_limit,
-                precision,
-                &mut drag_state,
-                true,
-            );
-        }
-        drag_state.dragging = false;
-    }
-}
-
-fn update_slider_pos(
-    input_value: &ScrubNumberInputValue,
-    limit: Option<&SoftLimit>,
-    gradient: &mut BackgroundGradient,
-) {
-    if let [Gradient::Linear(linear_gradient)] = &mut gradient.0[..] {
-        let percent_value = if let Some(SoftLimit(range)) = limit {
-            (range.thumb_position(*input_value) * 100.0).clamp(0.0, 100.0)
-        } else {
-            // If there's no soft limit, then don't show the slide bar.
-            0.0
-        };
-        linear_gradient.stops[1].point = percent(percent_value);
-        linear_gradient.stops[2].point = percent(percent_value);
-    }
-}
-
-/// Colour, cursor and gradient for one slidebar, which a removal observer also
-/// reaches for one already despawned.
-fn set_slidebar_styles(
-    slidebar_id: Entity,
-    theme: &UiTheme,
-    disabled: bool,
-    pressed: bool,
-    hovered: bool,
-    focused: bool,
-    gradient: &mut BackgroundGradient,
-    commands: &mut Commands,
-) {
-    let bar_color = theme.color(&if disabled {
-        tokens::SLIDER_BAR_DISABLED
-    } else if pressed {
-        tokens::SLIDER_BAR_PRESSED
-    } else if hovered {
-        tokens::SLIDER_BAR_HOVER
-    } else {
-        tokens::SLIDER_BAR
-    });
-
-    let bg_color = theme.color(&if focused {
-        tokens::TEXT_INPUT_BG
-    } else if disabled {
-        tokens::SLIDER_BG_DISABLED
-    } else if pressed {
-        tokens::SLIDER_BG_PRESSED
-    } else if hovered {
-        tokens::SLIDER_BG_HOVER
-    } else {
-        tokens::SLIDER_BG
-    });
-
-    let font_color_token = match disabled {
-        true => tokens::TEXT_INPUT_TEXT_DISABLED,
-        false => tokens::TEXT_INPUT_TEXT,
-    };
-
-    let cursor_shape = match disabled {
-        true => bevy::window::SystemCursorIcon::NotAllowed,
-        false => bevy::window::SystemCursorIcon::EwResize,
-    };
-
-    if let [Gradient::Linear(linear_gradient)] = &mut gradient.0[..] {
-        linear_gradient.stops[0].color = bar_color;
-        linear_gradient.stops[1].color = bar_color;
-        linear_gradient.stops[2].color = bg_color;
-        linear_gradient.stops[3].color = bg_color;
-    }
-
-    // Change cursor shape and text color
-    commands
-        .entity(slidebar_id)
-        .try_insert(EntityCursor::System(cursor_shape))
-        .try_insert(ThemeTextColor(font_color_token));
-}
-
-fn emit_drag_value_change(
-    commands: &mut Commands,
-    source: Entity,
-    soft_limit: Option<&SoftLimit>,
-    hard_limit: Option<&HardLimit>,
-    precision: Option<&NumberInputPrecision>,
-    drag_state: &mut ScrubberDragState,
-    is_final: bool,
-) {
-    // Relative scrub: always measured from the value at drag start.
-    let mut value = drag_state.base_value.offset_by(drag_state.value_offset);
-
-    // Dragging is confined to the soft range; typing can still exceed it.
-    if let Some(SoftLimit(range)) = soft_limit {
-        value = range.clamp(value);
-    }
-    if let Some(precision) = precision {
-        value = precision.round(value);
-    }
-    // Hard limit is absolute and always applied last.
-    if let Some(HardLimit(range)) = hard_limit {
-        value = range.clamp(value);
-    }
-
-    trigger_value_change(commands, value, source, is_final);
-}
-
-fn emit_value_change(
-    text_value: String,
-    format: ScrubNumberFormat,
-    source: Entity,
-    hard_limit: Option<&HardLimit>,
-    commands: &mut Commands,
-    is_final: bool,
-) {
-    let text_value = text_value.trim();
-    if text_value.is_empty() {
-        return;
-    }
-
-    let Ok(new_value) = ScrubNumberInputValue::parse_from(text_value.to_owned(), format) else {
-        // TODO: should handle errors better than this
-        warn!("number input parsing failed, invalid format");
+    let Ok(&ChildOf(text)) = parents.get(cancel.event_target()) else {
         return;
     };
-
-    let clamped_value = match hard_limit {
-        Some(limit) => limit.0.clamp(new_value),
-        None => new_value,
+    let Ok(&ChildOf(field)) = parents.get(text) else {
+        return;
     };
-
-    trigger_value_change(commands, clamped_value, source, is_final);
+    let Ok(&Scrubbing(began)) = fields.get(field) else {
+        return;
+    };
+    trigger_final(&mut commands, field, began);
 }
 
-/// Decompose the input value enum and trigger a [`ValueChange`] with the appropriate generic
-/// parameter type based on the enum variant.
-fn trigger_value_change(
-    commands: &mut Commands,
-    value: ScrubNumberInputValue,
-    source: Entity,
-    is_final: bool,
-) {
+fn trigger_final(commands: &mut Commands, source: Entity, value: NumericValue) {
     match value {
-        ScrubNumberInputValue::F32(value) => commands.trigger(ValueChange {
+        NumericValue::F32(value) => commands.trigger(ValueChange {
             source,
             value,
-            is_final,
+            is_final: true,
         }),
-        ScrubNumberInputValue::F64(value) => commands.trigger(ValueChange {
+        NumericValue::F64(value) => commands.trigger(ValueChange {
             source,
             value,
-            is_final,
+            is_final: true,
         }),
-        ScrubNumberInputValue::I32(value) => commands.trigger(ValueChange {
+        NumericValue::I32(value) => commands.trigger(ValueChange {
             source,
             value,
-            is_final,
+            is_final: true,
         }),
-        ScrubNumberInputValue::I64(value) => commands.trigger(ValueChange {
+        NumericValue::I64(value) => commands.trigger(ValueChange {
             source,
             value,
-            is_final,
+            is_final: true,
         }),
     }
 }
 
-/// Re-apply the slidebar gradient colors for every number input when the theme changes.
-fn update_slidebar_styles_theme(
-    q_children: Query<&Children>,
-    q_number_input: Query<(Entity, Has<InteractionDisabled>), With<ScrubNumberInput>>,
-    mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
-    theme: Res<UiTheme>,
-    input_focus: Res<InputFocus>,
-    mut commands: Commands,
-) {
-    if !theme.is_changed() {
-        return;
-    }
-    for (root_entity, is_disabled) in q_number_input.iter() {
-        let Some(text_entity) = q_children
-            .iter_descendants(root_entity)
-            .find(|e| q_text_input.contains(*e))
-        else {
-            continue;
-        };
-        if let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_entity) {
-            set_slidebar_styles(
-                text_entity,
-                &theme,
-                is_disabled,
-                false,
-                hovered,
-                input_focus.get() == Some(text_entity),
-                &mut gradient,
-                &mut commands,
-            );
+/// What a `ValueChange` from a number field asks of the field's owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberEdit {
+    /// A drag tick: show it live, record nothing.
+    Preview,
+    /// A finished drag, or a typed or stepped value: record it.
+    Commit,
+    /// A blur or Enter that changed nothing, or an edit Escape dropped.
+    Ignore,
+}
+
+/// Reads number field changes for their owners. See [`NumberEdit`].
+#[derive(SystemParam)]
+pub struct NumberEdits<'w, 's> {
+    fields: Query<
+        'w,
+        's,
+        (
+            &'static NumericValue,
+            Option<&'static NumberInputUnits>,
+            Has<Scrubbing>,
+            Has<EditCancelled>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    units: Option<Res<'w, UnitsRegistry>>,
+}
+
+impl NumberEdits<'_, '_> {
+    /// `value` is the change's value as an `f64`. A field this does not know
+    /// commits every final change.
+    pub fn read(&self, field: Entity, value: f64, is_final: bool) -> NumberEdit {
+        if !is_final {
+            return NumberEdit::Preview;
         }
+        let Ok((shown, units, scrubbing, cancelled)) = self.fields.get(field) else {
+            return NumberEdit::Commit;
+        };
+        if cancelled {
+            return NumberEdit::Ignore;
+        }
+        if scrubbing || !self.reads_as(shown, units, value) {
+            return NumberEdit::Commit;
+        }
+        NumberEdit::Ignore
+    }
+
+    /// Whether `value` is what the field shows, either exactly or as its
+    /// readout parses back.
+    fn reads_as(&self, shown: &NumericValue, units: Option<&NumberInputUnits>, value: f64) -> bool {
+        if shown.as_f64() == value {
+            return true;
+        }
+        let Some(registry) = self.units.as_deref() else {
+            return false;
+        };
+        let format = registry.resolve(units);
+        let readout = format.format(
+            format.canonical_to_display(shown.as_f64()),
+            shown.format(),
+            false,
+        );
+        format.parse(&readout).is_ok_and(|display| {
+            NumericValue::from_f64(format.display_to_canonical(display), shown.format()).as_f64()
+                == value
+        })
     }
 }
 
-/// Returns `true` while the [`ScrubNumberInput`] rooted at `root` is being
-/// actively edited, either drag-scrubbed with the internal scrubber's drag
-/// flag set or focused for keyboard entry. Callers that push external value
-/// updates back into the widget, such as an inspector refresh, use this to
-/// avoid clobbering an in-progress edit. The drag flag lives on a private
-/// child entity, so this accessor exists rather than exposing
-/// `ScrubberDragState`.
+/// Whether the field rooted at `root` is being dragged or typed in. Code that
+/// pushes outside values into a field checks this first, since the widget
+/// rewrites its text on every value insert.
 pub fn is_scrubbing_or_focused(world: &World, root: Entity, focus: Option<Entity>) -> bool {
-    fn walk(world: &World, entity: Entity, focus: Option<Entity>) -> bool {
-        if world
-            .get::<ScrubberDragState>(entity)
-            .is_some_and(|state| state.dragging)
-        {
-            return true;
-        }
-        if focus == Some(entity) && world.get::<EditableText>(entity).is_some() {
-            return true;
-        }
-        let Some(children) = world.get::<Children>(entity) else {
-            return false;
-        };
-        children.iter().any(|&child| walk(world, child, focus))
-    }
-    walk(world, root, focus)
+    world.get::<Scrubbing>(root).is_some() || is_focused_for_editing(world, root, focus)
 }
 
-/// Returns `true` while `root`'s editable-text descendant holds keyboard focus.
-///
-/// Unlike [`is_scrubbing_or_focused`], this does not also guard an in-progress
-/// drag: the caller's re-inserted value and the drag's own relative math never
-/// read from each other, so there is nothing to clobber. For callers where the
-/// drag gesture itself is the source of the resync.
+/// Whether the text entry under `root` holds keyboard focus.
 pub fn is_focused_for_editing(world: &World, root: Entity, focus: Option<Entity>) -> bool {
-    fn walk(world: &World, entity: Entity, focus: Option<Entity>) -> bool {
-        if focus == Some(entity) && world.get::<EditableText>(entity).is_some() {
+    let Some(focus) = focus else {
+        return false;
+    };
+    if world.get::<bevy::text::EditableText>(focus).is_none() {
+        return false;
+    }
+    let mut entity = focus;
+    while let Some(&ChildOf(parent)) = world.get::<ChildOf>(entity) {
+        if parent == root {
             return true;
         }
-        let Some(children) = world.get::<Children>(entity) else {
-            return false;
-        };
-        children.iter().any(|&child| walk(world, child, focus))
+        entity = parent;
     }
-    walk(world, root, focus)
+    false
 }
 
 #[cfg(test)]
-mod cancel_tests {
-    use bevy::camera::NormalizedRenderTarget;
-    use bevy::picking::backend::HitData;
-    use bevy::picking::events::Pointer;
-    use bevy::picking::pointer::{Location, PointerId};
-    use bevy::prelude::*;
-
+mod tests {
     use super::*;
+
+    #[test]
+    fn a_float_readout_shows_its_places() {
+        let format = fixed_places(2);
+        assert_eq!(format.format(4.0, NumericFormat::F64, false), "4.00");
+        assert_eq!(
+            format.format(f64::from(0.1_f32), NumericFormat::F64, false),
+            "0.10"
+        );
+        assert_eq!(
+            fixed_places(0).format(42.0, NumericFormat::F32, false),
+            "42"
+        );
+    }
+
+    #[test]
+    fn a_readout_keeps_digits_its_places_would_drop() {
+        assert_eq!(
+            fixed_places(2).format(1.4999, NumericFormat::F64, false),
+            "1.4999"
+        );
+    }
+
+    #[test]
+    fn a_readout_of_zero_or_noise_around_it_has_no_sign() {
+        let format = fixed_places(2);
+        assert_eq!(format.format(-0.0, NumericFormat::F64, false), "0.00");
+        assert_eq!(format.format(-1e-9, NumericFormat::F64, false), "0.00");
+        assert_eq!(format.format(0.001, NumericFormat::F64, false), "0.001");
+    }
+
+    #[test]
+    fn an_integer_readout_has_no_decimals() {
+        assert_eq!(
+            fixed_places(2).format(42.0, NumericFormat::I64, false),
+            "42"
+        );
+    }
+
+    #[test]
+    fn places_outside_the_table_clamp() {
+        assert_eq!(fixed_places(-3).places, 0);
+        assert_eq!(fixed_places(40).places, MAX_PLACES);
+    }
 
     #[derive(Resource, Default)]
     struct Settled(Vec<(f64, bool)>);
 
-    /// A cancelled scrub settles on the value it began from, so whoever took its
-    /// ticks can put them back.
     #[test]
     fn a_cancelled_scrub_settles_on_the_value_it_began_from() {
         let mut world = World::new();
-        world.init_resource::<UiTheme>();
-        world.init_resource::<InputFocus>();
         world.init_resource::<Settled>();
-        world.add_observer(scrubber_on_drag_cancel);
+        world.add_observer(settle_cancelled_scrub);
         world.add_observer(
             |change: On<ValueChange<f64>>, mut settled: ResMut<Settled>| {
                 settled.0.push((change.value, change.is_final));
             },
         );
-        let root = world.spawn_empty().id();
-        let text = world
-            .spawn((Hovered(false), BackgroundGradient::default(), ChildOf(root)))
-            .id();
-        let scrubber = world
+        let field = world
             .spawn((
-                ScrubberDragState {
-                    dragging: true,
-                    drag_speed: 1.0,
-                    value_offset: 3.0,
-                    max_distance: 3.0,
-                    base_value: ScrubNumberInputValue::F64(0.25),
-                },
-                ChildOf(text),
+                FeathersNumberInput,
+                NumericValue::F64(3.25),
+                Scrubbing(NumericValue::F64(0.25)),
             ))
             .id();
+        let text = world.spawn(ChildOf(field)).id();
+        let scrubber = world.spawn(ChildOf(text)).id();
 
         let camera = world.spawn_empty().id();
         world.trigger(PointerCancel {
             entity: scrubber,
-            pointer: Pointer::new(
-                PointerId::Mouse,
-                Location {
-                    target: NormalizedRenderTarget::Image(Handle::default().into()),
+            pointer: bevy::picking::events::Pointer::new(
+                bevy::picking::pointer::PointerId::Mouse,
+                bevy::picking::pointer::Location {
+                    target: bevy::camera::NormalizedRenderTarget::Image(Handle::default().into()),
                     position: Vec2::ZERO,
                 },
             ),
-            hit: HitData::new(camera, 0.0, None, None),
+            hit: bevy::picking::backend::HitData::new(camera, 0.0, None, None),
         });
         world.flush();
 
         assert_eq!(world.resource::<Settled>().0, vec![(0.25, true)]);
-        let state = world.get::<ScrubberDragState>(scrubber).expect("the state");
-        assert!(!state.dragging);
-    }
-}
-
-#[cfg(test)]
-mod display_tests {
-    use super::*;
-
-    /// A brush radius arriving from a scroll-wheel resize is a scaled
-    /// `f32`, and printing it raw puts `1.889105` in a field whose kind
-    /// asks for two places.
-    #[test]
-    fn a_fractional_value_shows_its_fields_precision_not_float_noise() {
-        let noisy = ScrubNumberInputValue::F32(1.889105);
-        assert_eq!(
-            display_digits(&noisy, Some(&NumberInputPrecision(2))),
-            "1.89",
-        );
-        assert_eq!(display_digits(&noisy, Some(&NumberInputPrecision(0))), "2");
-    }
-
-    /// A count field shows no decimal point at all, so Seed/Octaves stop
-    /// reading as `42.00`.
-    #[test]
-    fn a_count_precision_shows_whole_numbers() {
-        assert_eq!(
-            display_digits(
-                &ScrubNumberInputValue::F32(42.0),
-                Some(&NumberInputPrecision(0))
-            ),
-            "42",
-        );
-        assert_eq!(
-            display_digits(
-                &ScrubNumberInputValue::I32(42),
-                Some(&NumberInputPrecision(2))
-            ),
-            "42",
-            "an integer kind has no decimals to pad",
-        );
-    }
-
-    /// Precision is what a field asks for; without one there is nothing to
-    /// round to and the value keeps its own spelling.
-    #[test]
-    fn a_field_with_no_precision_keeps_the_values_own_digits() {
-        assert_eq!(
-            display_digits(&ScrubNumberInputValue::F32(1.889105), None),
-            "1.889105"
-        );
-    }
-
-    /// Padding is part of it: a value that lands exactly on a whole number
-    /// mid-drag must not make the digits jump between `4` and `4.25`.
-    #[test]
-    fn a_whole_value_still_shows_its_fields_places() {
-        assert_eq!(
-            display_digits(
-                &ScrubNumberInputValue::F32(4.0),
-                Some(&NumberInputPrecision(2))
-            ),
-            "4.00",
-        );
-    }
-}
-
-#[cfg(test)]
-mod drag_speed_tests {
-    use super::*;
-
-    /// A generic wider box, to cross-check sensitivity scales with width
-    /// rather than being pinned to one field size.
-    const ROW_WIDTH: f64 = 88.0;
-    /// The options-bar chip's own scrub box (`SCRUB_CHIP_INPUT_WIDTH` in
-    /// `src/terrain/ui_fields.rs`); panel rows use `FeathersSlider`.
-    const CHIP_WIDTH: f64 = 64.0;
-
-    /// A bounded 0-1 field (Persistence, Inertia, Deposition, Evaporation)
-    /// must map the field's own width to the full range: dragging clear
-    /// across a panel row moves 0 -> 1 exactly, not some coarse fraction
-    /// of it and not nothing.
-    #[test]
-    fn zero_to_one_range_spans_its_own_field_width() {
-        let limit = SoftLimit::f32(0.0..1.0);
-        let speed = compute_drag_speed(
-            Some(&limit),
-            None,
-            None,
-            &ScrubNumberInputValue::F32(0.45),
-            ROW_WIDTH,
-        );
-        assert_eq!(speed * ROW_WIDTH, 1.0, "edge-to-edge drag covers the range");
-        // A single pixel is a small, but non-zero and non-coarse, nudge.
-        assert!(
-            (0.005..0.05).contains(&speed),
-            "1px nudge should be a fine adjustment, got {speed}",
-        );
-    }
-
-    /// Same range, narrower chip: sensitivity scales with the box the
-    /// user is actually dragging across, not a fixed pixel count.
-    #[test]
-    fn zero_to_one_range_scales_with_chip_width() {
-        let limit = SoftLimit::f32(0.0..1.0);
-        let speed = compute_drag_speed(
-            Some(&limit),
-            None,
-            None,
-            &ScrubNumberInputValue::F32(0.45),
-            CHIP_WIDTH,
-        );
-        assert_eq!(speed * CHIP_WIDTH, 1.0);
-    }
-
-    /// A wide range (Amplitude, 0..200) still resolves edge-to-edge, so a
-    /// full-width drag is never a no-op even though each pixel moves the
-    /// value further.
-    #[test]
-    fn wide_range_still_spans_full_drag_without_going_dead() {
-        let limit = SoftLimit::f32(0.0..200.0);
-        let speed = compute_drag_speed(
-            Some(&limit),
-            None,
-            None,
-            &ScrubNumberInputValue::F32(50.0),
-            ROW_WIDTH,
-        );
-        assert!(speed > 0.0, "must move the value on any drag distance");
-        assert!(
-            (speed * ROW_WIDTH - 200.0).abs() < 1e-9,
-            "edge-to-edge drag should cover the range, got {}",
-            speed * ROW_WIDTH
-        );
-    }
-
-    /// A whole-frame relative-scrub simulation: starting at 0.45 and
-    /// dragging the full row width right-to-left (negative delta) must
-    /// land exactly on the bottom of the soft range, not stay put.
-    #[test]
-    fn full_width_drag_right_to_left_reaches_the_bottom_of_the_range() {
-        let limit = SoftLimit::f32(0.0..1.0);
-        let base = ScrubNumberInputValue::F32(0.45);
-        let speed = compute_drag_speed(Some(&limit), None, None, &base, ROW_WIDTH);
-
-        let mut drag_state = ScrubberDragState {
-            dragging: true,
-            drag_speed: speed,
-            value_offset: 0.0,
-            max_distance: 0.0,
-            base_value: base,
-        };
-        // Drag the full field width leftward, in one step (matches the
-        // math `scrubber_on_drag` does per pointer-move event).
-        drag_state.value_offset += -ROW_WIDTH * speed;
-
-        let mut value = drag_state.base_value.offset_by(drag_state.value_offset);
-        value = limit.0.clamp(value);
-        assert_eq!(value, ScrubNumberInputValue::F32(0.0));
-    }
-}
-
-/// Plugin which keeps number-input slidebar colors in sync with the theme.
-pub struct ScrubNumberInputPlugin;
-
-impl Plugin for ScrubNumberInputPlugin {
-    fn build(&self, app: &mut bevy::app::App) {
-        app.add_systems(
-            PreUpdate,
-            update_slidebar_styles_theme.in_set(PickingSystems::Last),
-        );
     }
 }

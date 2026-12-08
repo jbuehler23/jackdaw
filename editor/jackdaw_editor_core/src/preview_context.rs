@@ -20,7 +20,7 @@
 use std::any::TypeId;
 
 use bevy::ecs::reflect::ReflectComponent;
-use bevy::feathers::controls::FeathersCheckbox;
+use bevy::feathers::controls::{FeathersCheckbox, FeathersNumberInput};
 use bevy::feathers::theme::ThemedText;
 use bevy::feathers::tokens as feathers_tokens;
 use bevy::picking::hover::Hovered;
@@ -29,12 +29,10 @@ use bevy::reflect::{
     GetPath, PartialReflect, ReflectRef, TypeInfo, TypeRegistration, TypeRegistry,
 };
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::ValueChange;
+use bevy::ui_widgets::{NumericValue, ValueChange};
 use jackdaw_bind::{BindContext, BindPath, Binding, Bindings, ParsedPath, ResolvedBindings};
 use jackdaw_feathers::field_row::{FieldRowProps, spawn_field_row};
-use jackdaw_feathers::number_input::{
-    NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue,
-};
+use jackdaw_feathers::number_input::decimal_places;
 use jackdaw_feathers::text_edit::{TextEditCommitEvent, TextEditProps, text_edit};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
@@ -1618,12 +1616,12 @@ fn spawn_axes_row(
         };
         queue
             .spawn_scene(bsn! {
-                @ScrubNumberInput { @sigil_color: {sigil}, @label_text: {label} }
+                @FeathersNumberInput { @sigil_color: {sigil}, @label_text: {label} }
                 Node { flex_grow: 1.0, height: px(22.0) }
             })
             .insert((
-                ScrubNumberInputValue::F64(value),
-                NumberInputPrecision(2),
+                NumericValue::F64(value),
+                decimal_places(2),
                 binding,
                 EditorEntity,
                 ChildOf(axes_row),
@@ -1654,12 +1652,12 @@ fn spawn_scrub_row(
             };
             queue
                 .spawn_scene(bsn! {
-                    @ScrubNumberInput
+                    @FeathersNumberInput
                     Node { width: percent(100.0), height: px(22.0) }
                 })
                 .insert((
-                    ScrubNumberInputValue::F64(number),
-                    NumberInputPrecision(2),
+                    NumericValue::F64(number),
+                    decimal_places(2),
                     binding,
                     EditorEntity,
                     ChildOf(row.control),

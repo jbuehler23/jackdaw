@@ -2,7 +2,14 @@
 //! root as they change, then its calls under a collapsed Steps section, where
 //! a literal parameter can be promoted to a new input.
 
-use bevy::{ecs::system::SystemState, prelude::*, ui::Checked, ui_widgets::ValueChange};
+use bevy::{
+    ecs::system::SystemState,
+    feathers::controls::{FeathersNumberInput, HardLimit},
+    input_focus::InputFocus,
+    prelude::*,
+    ui::Checked,
+    ui_widgets::{NumericValue, ValueChange},
+};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{BatchTransaction, HistoryHold};
 use jackdaw_feathers::{
@@ -10,7 +17,7 @@ use jackdaw_feathers::{
     combobox::{ComboBoxChangeEvent, combobox_with_selected},
     field_row::{FieldRowProps, spawn_field_row},
     icons::{Icon, IconFont},
-    number_input::{HardLimit, NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue},
+    number_input::{NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused},
     panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card},
     text_edit::{
         TextEditCommitEvent, TextEditProps, TextEditWrapper, set_text_input_value, text_edit,
@@ -229,16 +236,16 @@ fn spawn_number(
         _ => 3,
     };
     let input = commands
-        .spawn_scene(bsn! { @ScrubNumberInput })
+        .spawn_scene(bsn! { @FeathersNumberInput })
         .insert((
-            ScrubNumberInputValue::F64(value),
-            NumberInputPrecision(precision),
+            NumericValue::F64(value),
+            decimal_places(precision),
             field,
             ChildOf(parent),
         ))
         .id();
     if let Some((min, max)) = spec.range {
-        commands.entity(input).insert(HardLimit::f64(min..max));
+        commands.entity(input).insert(HardLimit::f64(min..=max));
     }
 }
 
@@ -386,15 +393,21 @@ fn spawn_promote_form(
 fn on_input_number(
     change: On<ValueChange<f64>>,
     fields: Query<&RecipeInputField>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let Ok(field) = fields.get(change.source).cloned() else {
         return;
     };
+    let is_final = match edits.read(change.source, change.value, change.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
+    };
     commands
         .entity(change.source)
-        .insert(ScrubNumberInputValue::F64(change.value));
-    let (value, is_final) = (change.value, change.is_final);
+        .insert(NumericValue::F64(change.value));
+    let value = change.value;
     commands.queue(move |world: &mut World| edit_input(world, &field, json!(value), is_final));
 }
 
@@ -629,8 +642,10 @@ fn refresh_inputs(world: &mut World, root: Entity) {
                 let Some(&number) = parts.get(field.component.unwrap_or(0)) else {
                     continue;
                 };
-                let shown = ScrubNumberInputValue::F64(number);
-                if world.get::<ScrubNumberInputValue>(entity) != Some(&shown)
+                let shown = NumericValue::F64(number);
+                let focus = world.get_resource::<InputFocus>().and_then(InputFocus::get);
+                if world.get::<NumericValue>(entity) != Some(&shown)
+                    && !is_scrubbing_or_focused(world, entity, focus)
                     && let Ok(mut input) = world.get_entity_mut(entity)
                 {
                     input.insert(shown);

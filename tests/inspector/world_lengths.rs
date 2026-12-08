@@ -4,11 +4,11 @@
 
 use crate::util;
 
+use bevy::ui_widgets::NumericValue;
 use bevy::{prelude::*, ui_widgets::ValueChange};
 use jackdaw::commands::CommandHistory;
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::number_input::ScrubNumberInputValue;
 use jackdaw_scene_types::PropertyValue;
 
 const TRANSFORM: &str = "bevy_transform::components::transform::Transform";
@@ -77,8 +77,8 @@ fn input(app: &mut App, type_path: &str, field_path: &str) -> Entity {
 
 fn shown_in(app: &mut App, type_path: &str, field_path: &str) -> f64 {
     let input = input(app, type_path, field_path);
-    match app.world().get::<ScrubNumberInputValue>(input) {
-        Some(ScrubNumberInputValue::F64(value)) => *value,
+    match app.world().get::<NumericValue>(input) {
+        Some(NumericValue::F64(value)) => *value,
         other => panic!("an f64 value, not {other:?}"),
     }
 }

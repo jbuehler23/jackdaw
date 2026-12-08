@@ -8,14 +8,14 @@ use bevy::feathers::controls::{FeathersCheckbox, FeathersSlider};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::{SliderPrecision, SliderValue, ValueChange};
+use bevy::ui_widgets::{NumericValue, SliderPrecision, SliderValue, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{self, ButtonOperatorCall, ButtonProps, ButtonVariant},
     combobox::{self, ComboBoxChangeEvent},
     field_row::{FieldRow, FieldRowProps, spawn_field_row},
     icons::{EditorFontItalic, Icon, IconFont},
-    number_input::ScrubNumberInputValue,
+    number_input::{NumberEdit, NumberEdits},
     panel_card::PanelCardCollapseState,
     text_edit::{TextEditCommitEvent, TextEditProps, text_edit},
     tokens,
@@ -1383,15 +1383,19 @@ fn set_variety_field(commands: &mut Commands, variety: usize, field: &str, value
 fn on_variety_chip_change(
     event: On<ValueChange<f32>>,
     chips: Query<&VarietyChip>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let source = event.event_target();
     let Ok(&chip) = chips.get(source) else {
         return;
     };
+    if edits.read(source, f64::from(event.value), event.is_final) == NumberEdit::Ignore {
+        return;
+    }
     commands
         .entity(source)
-        .insert(ScrubNumberInputValue::F32(event.value));
+        .insert(NumericValue::F32(event.value));
     set_variety_field(
         &mut commands,
         chip.variety,
@@ -2786,9 +2790,7 @@ fn on_import_scrub_change(
     } else {
         0.0
     };
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::F32(value));
+    commands.entity(source).insert(NumericValue::F32(value));
     match field {
         ImportField::Min => import_state.min = value,
         ImportField::Max => import_state.max = value,
@@ -2838,7 +2840,7 @@ fn on_gen_value_change(
 /// (`on_gen_value_change` marks the resource changed on each one), so the fill
 /// and digits track the gesture rather than snapping into place on release.
 ///
-/// No focus guard: unlike `ScrubNumberInput`, `FeathersSlider` has no
+/// No focus guard: unlike `FeathersNumberInput`, `FeathersSlider` has no
 /// editable-text descendant a resync could clobber mid-type.
 fn sync_gen_fields(
     gen_state: Res<TerrainGenerateState>,
@@ -2877,8 +2879,8 @@ fn sync_gen_fields(
 
 /// Write path for the Shape section's extent chips.
 ///
-/// Two cadences on one gesture. The widget does not self-update (see
-/// `ScrubNumberInput`), so the chip is re-inserted on every tick or the digits
+/// Two cadences on one gesture. The widget does not self-update, so the chip
+/// is re-inserted on every tick or the digits
 /// freeze at their pre-drag value while the pointer moves. The document write
 /// is gated on `is_final`: a commit syncs the scene document, flags a full
 /// rebuild and leaves a history entry, none of which belongs on a drag frame.
@@ -2886,18 +2888,21 @@ fn on_shape_scrub_change(
     event: On<ValueChange<f32>>,
     shape_bindings: Query<&ShapeField>,
     selection: Res<Selection>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let source = event.event_target();
     let Ok(&field) = shape_bindings.get(source) else {
         return;
     };
+    let edit = edits.read(source, f64::from(event.value), event.is_final);
+    if edit == NumberEdit::Ignore {
+        return;
+    }
     let value = clamp_cell_size(event.value);
     // Every tick, final or not: this is what the user reads while dragging.
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::F32(value));
-    if !event.is_final {
+    commands.entity(source).insert(NumericValue::F32(value));
+    if edit != NumberEdit::Commit {
         return;
     }
     let Some(entity) = selection.primary() else {
@@ -2925,9 +2930,7 @@ fn sync_shape_fields(
     for (entity, field) in &shape_fields {
         let ShapeField::CellSize = field;
         let value = terrain.cell_size;
-        commands
-            .entity(entity)
-            .insert(ScrubNumberInputValue::F32(value));
+        commands.entity(entity).insert(NumericValue::F32(value));
     }
 }
 
@@ -3437,7 +3440,7 @@ mod tests {
             entities: vec![terrain],
         });
         let chip = world
-            .spawn((ShapeField::CellSize, ScrubNumberInputValue::F32(1.0)))
+            .spawn((ShapeField::CellSize, NumericValue::F32(1.0)))
             .id();
         app.add_observer(on_shape_scrub_change);
         (app, chip, terrain)
@@ -3476,9 +3479,9 @@ mod tests {
         });
         app.update();
 
-        let synced = app.world().get::<ScrubNumberInputValue>(chip).unwrap();
+        let synced = app.world().get::<NumericValue>(chip).unwrap();
         assert!(
-            matches!(synced, ScrubNumberInputValue::F32(v) if (v - 3.0).abs() < 1e-3),
+            matches!(synced, NumericValue::F32(v) if (v - 3.0).abs() < 1e-3),
             "the chip must show the value being dragged, got {synced:?}"
         );
         assert_eq!(
@@ -3534,7 +3537,7 @@ mod tests {
         app.add_observer(on_shape_scrub_change);
         let entity = app
             .world_mut()
-            .spawn((ShapeField::CellSize, ScrubNumberInputValue::F32(1.0)))
+            .spawn((ShapeField::CellSize, NumericValue::F32(1.0)))
             .id();
 
         for value in [3.0, 2.5] {
@@ -3546,9 +3549,9 @@ mod tests {
             app.update();
         }
 
-        let synced = app.world().get::<ScrubNumberInputValue>(entity).unwrap();
+        let synced = app.world().get::<NumericValue>(entity).unwrap();
         assert!(
-            matches!(synced, ScrubNumberInputValue::F32(v) if (v - 2.5).abs() < 1e-3),
+            matches!(synced, NumericValue::F32(v) if (v - 2.5).abs() < 1e-3),
             "every tick moves the chip, got {synced:?}"
         );
     }
@@ -3562,7 +3565,7 @@ mod tests {
         app.add_observer(on_shape_scrub_change);
         let entity = app
             .world_mut()
-            .spawn((ShapeField::CellSize, ScrubNumberInputValue::F32(1.0)))
+            .spawn((ShapeField::CellSize, NumericValue::F32(1.0)))
             .id();
 
         app.world_mut().trigger(ValueChange::<f32> {
@@ -3572,9 +3575,9 @@ mod tests {
         });
         app.update();
 
-        let synced = app.world().get::<ScrubNumberInputValue>(entity).unwrap();
+        let synced = app.world().get::<NumericValue>(entity).unwrap();
         assert!(
-            matches!(synced, ScrubNumberInputValue::F32(v) if (v - MIN_CELL_SIZE).abs() < 1e-3),
+            matches!(synced, NumericValue::F32(v) if (v - MIN_CELL_SIZE).abs() < 1e-3),
             "a drag below the floor shows the floor, got {synced:?}"
         );
     }

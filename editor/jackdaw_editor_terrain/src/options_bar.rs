@@ -8,12 +8,12 @@ use bevy::input_focus::InputFocus;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Checked;
-use bevy::ui_widgets::ValueChange;
+use bevy::ui_widgets::{NumericValue, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{self, ButtonProps, ButtonVariant},
     combobox::{self, ComboBoxChangeEvent},
-    number_input::is_focused_for_editing,
+    number_input::{NumberEdit, NumberEdits, is_focused_for_editing},
     tokens,
     tooltip::Tooltip,
 };
@@ -1019,9 +1019,14 @@ fn on_scrub_value_change(
     mut brush_settings: ResMut<TerrainBrushSettings>,
     mut paint_state: ResMut<TerrainPaintState>,
     selection: Res<Selection>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let source = event.event_target();
+    let edit = edits.read(source, f64::from(event.value), event.is_final);
+    if edit == NumberEdit::Ignore {
+        return;
+    }
     if let Ok(&field) = brush_bindings.get(source) {
         match field {
             BrushField::Radius => brush_settings.radius = event.value,
@@ -1055,7 +1060,7 @@ fn on_scrub_value_change(
         return;
     }
     if let Ok(&field) = quant_bindings.get(source) {
-        if !event.is_final {
+        if edit != NumberEdit::Commit {
             return;
         }
         let Some(entity) = selection.primary() else {
@@ -1144,9 +1149,7 @@ fn sync_brush_fields(
             if is_focused_for_editing(world, entity, focus) {
                 continue;
             }
-            world.entity_mut(entity).insert(
-                jackdaw_feathers::number_input::ScrubNumberInputValue::F32(value),
-            );
+            world.entity_mut(entity).insert(NumericValue::F32(value));
         }
     });
 }
@@ -1186,9 +1189,7 @@ fn sync_texture_opacity_field(
             if is_focused_for_editing(world, entity, focus) {
                 continue;
             }
-            world.entity_mut(entity).insert(
-                jackdaw_feathers::number_input::ScrubNumberInputValue::F32(value),
-            );
+            world.entity_mut(entity).insert(NumericValue::F32(value));
         }
     });
 }

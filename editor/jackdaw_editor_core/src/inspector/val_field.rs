@@ -3,17 +3,19 @@
 
 use bevy::{
     ecs::reflect::AppTypeRegistry,
+    feathers::controls::FeathersNumberInput,
+    input_focus::InputFocus,
     prelude::*,
     reflect::GetPath,
     ui::{CalcId, InteractionDisabled},
-    ui_widgets::ValueChange,
+    ui_widgets::{NumericValue, ValueChange},
 };
 use jackdaw_feathers::{
     combobox::{
         ComboBoxChangeEvent, ComboBoxOptionData, ComboBoxSelectedIndex, combobox_with_selected,
     },
     field_row::{FieldRowProps, spawn_field_row},
-    number_input::{NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue},
+    number_input::{NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused},
     tokens,
 };
 
@@ -385,10 +387,10 @@ fn spawn_val_cell(
     }
 
     let number = commands
-        .spawn_scene(bsn! { @ScrubNumberInput })
+        .spawn_scene(bsn! { @FeathersNumberInput })
         .insert((
-            ScrubNumberInputValue::F64(magnitude as f64),
-            NumberInputPrecision(VAL_PRECISION),
+            NumericValue::F64(magnitude as f64),
+            decimal_places(VAL_PRECISION),
             ValNumberInput { root },
             ChildOf(root),
         ))
@@ -509,11 +511,15 @@ fn sync_val_widgets(world: &mut World, root: Entity) {
         .filter(|(_, input)| input.root == root)
         .map(|(entity, _)| entity)
         .collect();
+    let focus = world.get_resource::<InputFocus>().and_then(InputFocus::get);
     for input in inputs {
+        let editing = is_scrubbing_or_focused(world, input, focus);
         let Ok(mut entity) = world.get_entity_mut(input) else {
             continue;
         };
-        entity.insert(ScrubNumberInputValue::F64(magnitude));
+        if !editing {
+            entity.insert(NumericValue::F64(magnitude));
+        }
         if takes_number {
             entity.remove::<InteractionDisabled>();
         } else {
@@ -561,6 +567,7 @@ pub(crate) fn on_val_number_change(
     inputs: Query<&ValNumberInput>,
     bindings: Query<&ValFieldBinding>,
     remote_proxies: Query<(), With<crate::remote_mode::RemoteEntityProxy>>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let source = event.source;
@@ -572,11 +579,13 @@ pub(crate) fn on_val_number_change(
         return;
     }
     let value = event.value;
-    let is_final = event.is_final;
+    let is_final = match edits.read(source, value, event.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
+    };
 
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::F64(value));
+    commands.entity(source).insert(NumericValue::F64(value));
     commands.queue(move |world: &mut World| {
         let Some(mut state) = world.get_mut::<ValFieldState>(root) else {
             return;

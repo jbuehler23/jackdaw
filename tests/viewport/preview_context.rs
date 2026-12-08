@@ -7,6 +7,7 @@ use crate::util;
 
 use std::path::Path;
 
+use bevy::feathers::controls::FeathersNumberInput;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::ValueChange;
@@ -18,7 +19,6 @@ use jackdaw::project_types::ProjectTypes;
 use jackdaw::selection::Selection;
 use jackdaw_bind::{BindContext, BindFailures, BindPath, Binding, Bindings};
 use jackdaw_commands::CommandHistory;
-use jackdaw_feathers::number_input::ScrubNumberInput;
 use jackdaw_panels::registry::WindowRegistry;
 use jackdaw_scene_types::UiSceneRoot;
 use jackdaw_schema::{FieldSchema, ProjectSchema, TypeKind, TypeSchema};
@@ -1023,7 +1023,7 @@ fn spawn_width_field(app: &mut App, entity: Entity) -> Entity {
 fn scrub_number(app: &mut App, row: Entity, value: f64) {
     let input = descendants(app.world_mut(), row)
         .into_iter()
-        .find(|entity| app.world().get::<ScrubNumberInput>(*entity).is_some())
+        .find(|entity| app.world().get::<FeathersNumberInput>(*entity).is_some())
         .expect("the val row has a number input");
     app.world_mut().trigger(ValueChange {
         source: input,
