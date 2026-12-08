@@ -15,7 +15,7 @@ use jackdaw::pie::InstanceKey;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{CallOperatorSettings, ExecutionContext};
 use jackdaw_feathers::button::ButtonOperatorCall;
-use jackdaw_panels::tree::{DockTree, NodeId};
+use jackdaw_panels::{DockView, PanelTab};
 
 fn settings() -> CallOperatorSettings {
     CallOperatorSettings {
@@ -68,7 +68,7 @@ pub(super) fn key(config: &str) -> InstanceKey {
 
 /// An editor on a project with a Client and a Server run configuration, the
 /// Build panel in front of the dock it shares with the Game panel.
-pub(super) fn editor_on_a_project() -> (App, NodeId, tempfile::TempDir) {
+pub(super) fn editor_on_a_project() -> (App, PanelTab, tempfile::TempDir) {
     let project = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         project.path().join("jackdaw.toml"),
@@ -88,35 +88,25 @@ pub(super) fn editor_on_a_project() -> (App, NodeId, tempfile::TempDir) {
         app.update();
     }
     let leaf = {
-        let mut tree = app.world_mut().resource_mut::<DockTree>();
-        let leaf = tree
-            .find_leaf_with_window("jackdaw.build")
-            .expect("a Build panel");
-        assert_eq!(
-            tree.find_leaf_with_window(GAME_WINDOW_ID),
-            Some(leaf),
+        let dock = DockView::of(app.world()).expect("a dock");
+        let build_tab = dock.window_tab("jackdaw.build").expect("a Build panel");
+        let game_tab = dock.window_tab(GAME_WINDOW_ID).expect("a Game panel");
+        assert!(
+            dock.group_tabs(build_tab).contains(&game_tab),
             "the Game panel shares the Build panel's dock"
         );
-        let build_tab = tree
-            .get(leaf)
-            .and_then(|node| node.as_leaf())
-            .and_then(|dock| dock.tabs().find(|(window, _)| *window == "jackdaw.build"))
-            .map(|(_, tab)| tab)
-            .expect("a Build tab");
-        tree.set_active(leaf, build_tab);
-        leaf
+        jackdaw_panels::dock::activate(app.world_mut(), build_tab);
+        build_tab
     };
     app.update();
     assert_eq!(front_window(&app, leaf).as_deref(), Some("jackdaw.build"));
     (app, leaf, project)
 }
 
-pub(super) fn front_window(app: &App, leaf: NodeId) -> Option<String> {
-    let tree = app.world().resource::<DockTree>();
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+/// The window in front of the group holding `tab`.
+pub(super) fn front_window(app: &App, tab: PanelTab) -> Option<String> {
+    let dock = DockView::of(app.world())?;
+    dock.window_of(dock.group_front(tab)?).map(str::to_string)
 }
 
 pub(super) fn label(app: &mut App) -> String {

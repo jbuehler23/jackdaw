@@ -4000,47 +4000,38 @@ mod tests {
 
     /// The Terrain panel auto-focuses only on a document's first terrain.
     mod terrain_focus_guard {
-        use jackdaw_panels::DockAreaStyle;
-        use jackdaw_panels::tree::{DockLeaf, DockNode, DockTree};
+        use jackdaw_panels::{DockView, LayoutGroup};
 
         use super::*;
 
-        /// Mirrors `build_default_tree`'s `right_sidebar` leaf, Components active.
+        /// Mirrors the default layout's `right_sidebar` group, Components in front.
         fn world_with_right_sidebar_seeded() -> World {
             let mut world = World::new();
             world.insert_resource(CommandHistory::default());
             world.insert_resource(Selection::default());
-            let mut tree = DockTree::new();
-            tree.set_root_leaf(
-                DockLeaf::new("right_sidebar", DockAreaStyle::TabBar).with_windows(vec![
-                    "jackdaw.inspector".to_string(),
-                    "jackdaw.inspector.terrain".to_string(),
-                    "jackdaw.inspector.materials".to_string(),
-                ]),
+            let layout = LayoutGroup::new(
+                "right_sidebar",
+                [
+                    "jackdaw.inspector",
+                    "jackdaw.inspector.terrain",
+                    "jackdaw.inspector.materials",
+                ],
             );
-            world.insert_resource(tree);
+            jackdaw_panels::dock::set_layout(&mut world, &layout.into());
             world
         }
 
         fn active_window(world: &World) -> Option<String> {
-            let tree = world.resource::<DockTree>();
-            let leaf = tree.get(tree.root?).and_then(DockNode::as_leaf)?;
-            leaf.windows
-                .iter()
-                .find(|t| Some(t.id) == leaf.active)
-                .map(|t| t.window_id.clone())
+            let view = DockView::of(world)?;
+            let front = view.group_front(view.window_tab("jackdaw.inspector")?)?;
+            view.window_of(front).map(str::to_string)
         }
 
         fn focus_window(world: &mut World, window_id: &str) {
-            let mut tree = world.resource_mut::<DockTree>();
-            let leaf_id = tree.root.expect("seeded tree has a root");
-            let tab_id = tree
-                .get(leaf_id)
-                .and_then(DockNode::as_leaf)
-                .and_then(|l| l.tabs().find(|(id, _)| *id == window_id))
-                .map(|(_, tab)| tab)
-                .expect("window is present as a seeded tab");
-            tree.set_active(leaf_id, tab_id);
+            assert!(
+                jackdaw_panels::dock::front_window(world, window_id),
+                "window is present as a seeded tab"
+            );
         }
 
         #[test]
@@ -4110,7 +4101,7 @@ mod tests {
             writer.register::<jackdaw_scene_types::SceneNodeId>();
         }
         world.init_resource::<jackdaw_bsn::SceneBsnAst>();
-        world.init_resource::<jackdaw_panels::tree::DockTree>();
+        jackdaw_panels::dock::clear(&mut world);
         world.init_resource::<jackdaw_panels::registry::WindowRegistry>();
 
         let result = world

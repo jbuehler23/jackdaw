@@ -16,7 +16,7 @@ use jackdaw_editor_core::project_window::{IMPORT_TILESET_ACTION, MenuTarget, con
 use jackdaw_editor_core::texture_files::{AssetPreviewState, FlatSheets};
 use jackdaw_editor_tile::tileset_dock::TILESET_WINDOW_ID;
 use jackdaw_feathers::tooltip::Tooltip;
-use jackdaw_panels::tree::DockTree;
+use jackdaw_panels::DockView;
 use jackdaw_scene_types::PropertyValue;
 use jackdaw_widgets::context_menu::ContextMenuAction;
 use jackdaw_widgets::file_browser::FileItemDoubleClicked;
@@ -30,9 +30,9 @@ fn settle(app: &mut App) {
 }
 
 fn tileset_tabs(app: &App) -> Vec<String> {
-    (app.world().resource::<DockTree>().tabs())
-        .filter(|(_, t)| t.window_id == TILESET_WINDOW_ID)
-        .filter_map(|(_, t)| t.payload.clone())
+    let dock = DockView::of(app.world()).expect("a dock");
+    (dock.tabs_of(TILESET_WINDOW_ID))
+        .filter_map(|tab| dock.payload_of(tab).map(str::to_string))
         .collect()
 }
 

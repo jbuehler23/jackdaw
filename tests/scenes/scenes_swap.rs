@@ -1885,29 +1885,19 @@ fn viewport_mode(app: &bevy::app::App) -> Option<jackdaw::viewport_host::Viewpor
 }
 
 /// A dock holding the viewport behind another tab, so a focus change is
-/// visible as a change rather than as the starting state.
-fn dock_tree_with_a_viewport(app: &mut bevy::app::App) -> jackdaw_panels::tree::NodeId {
-    use jackdaw_panels::{
-        area::DockAreaStyle,
-        tree::{DockLeaf, DockTree},
-    };
-
-    app.init_resource::<DockTree>();
-    let mut tree = app.world_mut().resource_mut::<DockTree>();
-    tree.set_root_leaf(
-        DockLeaf::new("center", DockAreaStyle::default()).with_windows(vec![
-            "jackdaw.outliner".to_string(),
-            jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string(),
-        ]),
-    )
+/// visible as a change rather than as the starting state. Returns the first
+/// tab, which names the group.
+fn dock_tree_with_a_viewport(app: &mut bevy::app::App) -> jackdaw_panels::PanelTab {
+    let layout = jackdaw_panels::LayoutGroup::new(
+        "center",
+        ["jackdaw.outliner", jackdaw::viewport::VIEWPORT_WINDOW_ID],
+    );
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0]
 }
 
-fn active_window(app: &bevy::app::App, leaf: jackdaw_panels::tree::NodeId) -> Option<String> {
-    let tree = app.world().resource::<jackdaw_panels::tree::DockTree>();
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+fn active_window(app: &bevy::app::App, tab: jackdaw_panels::PanelTab) -> Option<String> {
+    let dock = jackdaw_panels::DockView::of(app.world())?;
+    dock.window_of(dock.group_front(tab)?).map(str::to_string)
 }
 
 /// The editor seeds a default `Sun` on entering the editor, after the project's

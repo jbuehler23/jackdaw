@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use jackdaw::game_output::{GameOutput, OutputStream};
 use jackdaw::game_output_window::{GAME_OUTPUT_WINDOW_ID, GameOutputRow};
 use jackdaw::game_panel::GameIdlePart;
-use jackdaw_panels::tree::DockTree;
+use jackdaw_panels::DockView;
 
 use super::game_panel_states::{
     editor_on_a_project, key, press, recorded_exit, shown, update_until,
@@ -42,15 +42,15 @@ fn rows(app: &mut App) -> Vec<(OutputStream, String)> {
 }
 
 fn window_is_front(app: &App) -> bool {
-    let tree = app.world().resource::<DockTree>();
-    let Some(leaf) = tree.find_leaf_with_window(GAME_OUTPUT_WINDOW_ID) else {
+    let Some(dock) = DockView::of(app.world()) else {
         return false;
     };
-    let Some(dock) = tree.get(leaf).and_then(|node| node.as_leaf()) else {
+    let Some(tab) = dock.window_tab(GAME_OUTPUT_WINDOW_ID) else {
         return false;
     };
-    dock.tabs()
-        .any(|(window, tab)| window == GAME_OUTPUT_WINDOW_ID && dock.active == Some(tab))
+    dock.group_tabs(tab)
+        .into_iter()
+        .any(|tab| dock.window_of(tab) == Some(GAME_OUTPUT_WINDOW_ID) && dock.is_in_front(tab))
 }
 
 /// Hold `script` as the project's built game.

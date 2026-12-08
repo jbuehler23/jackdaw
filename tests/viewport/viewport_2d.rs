@@ -523,12 +523,10 @@ fn the_old_2d_window_id_docks_the_viewport_panel_when_none_is_open() {
     app.update();
 
     let windows: Vec<String> = {
-        let tree = app.world().resource::<jackdaw_panels::tree::DockTree>();
-        tree.get(leaf)
-            .and_then(jackdaw_panels::tree::DockNode::as_leaf)
-            .expect("the dock still has its one leaf")
-            .tabs()
-            .map(|(window, _)| window.to_string())
+        let dock = jackdaw_panels::DockView::of(app.world()).expect("a dock");
+        assert_eq!(dock.groups().len(), 1, "the dock still has its one group");
+        (dock.group_tabs(leaf).into_iter())
+            .filter_map(|tab| dock.window_of(tab).map(str::to_string))
             .collect()
     };
     assert_eq!(
@@ -2817,33 +2815,29 @@ fn fit_panel(app: &mut App) -> Entity {
 /// `mode`. The editor has one viewport window with two modes: the tab says a
 /// viewport is fronted, and a `ViewportHost` says which of the two it shows.
 fn fronted_viewport(app: &mut App, mode: jackdaw::viewport_host::ViewportMode) {
-    let leaf = dock_leaf(app, &[jackdaw::viewport::VIEWPORT_WINDOW_ID]);
-    let tab = tab_ids(app, leaf)[0];
+    let tab = dock_leaf(app, &[jackdaw::viewport::VIEWPORT_WINDOW_ID]);
     spawn_viewport_panel(app, tab, mode);
     app.update();
 }
 
-/// The tab ids `leaf` holds, in the order it holds them.
-fn tab_ids(app: &App, leaf: jackdaw_panels::tree::NodeId) -> Vec<jackdaw_panels::tree::TabId> {
-    app.world()
-        .resource::<jackdaw_panels::tree::DockTree>()
-        .get(leaf)
-        .and_then(|node| node.as_leaf())
-        .expect("a leaf")
-        .windows
-        .iter()
-        .map(|tab| tab.id)
-        .collect()
+/// The tabs in the group holding `tab`, in the order it holds them.
+fn tab_ids(app: &App, tab: jackdaw_panels::PanelTab) -> Vec<jackdaw_panels::PanelTab> {
+    jackdaw_panels::DockView::of(app.world())
+        .expect("a dock")
+        .group_tabs(tab)
 }
 
 /// A viewport panel's content entity, bound to the dock tab it is drawn
 /// in. The binding is what says which panel a fronted tab is.
 fn spawn_viewport_panel(
     app: &mut App,
-    tab: jackdaw_panels::tree::TabId,
+    tab: jackdaw_panels::PanelTab,
     mode: jackdaw::viewport_host::ViewportMode,
 ) -> Entity {
     use jackdaw::viewport_host::ViewportHost;
+    let marker = jackdaw_panels::DockView::of(app.world())
+        .and_then(|dock| dock.content_marker(tab))
+        .expect("the tab is docked");
     let three_d = app.world_mut().spawn_empty().id();
     let two_d = app.world_mut().spawn_empty().id();
     app.world_mut()
@@ -2854,10 +2848,7 @@ fn spawn_viewport_panel(
                 three_d,
                 two_d,
             },
-            jackdaw_panels::area::DockTabContent {
-                window_id: jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string(),
-                tab_id: tab,
-            },
+            marker,
         ))
         .id()
 }
@@ -2880,13 +2871,7 @@ fn a_buried_canvas_does_not_answer_home_for_the_panel_in_front() {
     spawn_viewport_panel(&mut app, tabs[0], ViewportMode::TwoD);
     spawn_viewport_panel(&mut app, tabs[1], ViewportMode::ThreeD);
     // The second tab is the one in front.
-    {
-        let mut tree = app
-            .world_mut()
-            .resource_mut::<jackdaw_panels::tree::DockTree>();
-        let leaf = tree.get_mut(leaf).and_then(|node| node.as_leaf_mut());
-        leaf.expect("a leaf").active = Some(tabs[1]);
-    }
+    jackdaw_panels::dock::activate(app.world_mut(), tabs[1]);
     app.update();
 
     assert!(
@@ -2903,29 +2888,25 @@ fn a_buried_canvas_does_not_answer_home_for_the_panel_in_front() {
 /// separately whether a fronted viewport is showing it answered yes twice.
 #[test]
 fn two_fronted_viewports_in_different_modes_do_not_both_answer_home() {
+    use jackdaw::viewport::VIEWPORT_WINDOW_ID;
     use jackdaw::viewport_host::ViewportMode;
-    use jackdaw_panels::tree::{DockTree, Edge};
+    use jackdaw_panels::{DockLayout, LayoutGroup};
 
     let mut app = util::editor_test_app();
     fit_panel(&mut app);
     world_camera(&mut app);
-    let left = dock_leaf(app_mut(&mut app), &[jackdaw::viewport::VIEWPORT_WINDOW_ID]);
-    let (right, right_tab) = app
-        .world_mut()
-        .resource_mut::<DockTree>()
-        .split(
-            left,
-            Edge::Right,
-            jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string(),
-        )
-        .expect("the leaf splits");
-    let left_tab = tab_ids(&app, left)[0];
+    let layout = DockLayout::row([
+        (0.5, LayoutGroup::new("center", [VIEWPORT_WINDOW_ID]).into()),
+        (0.5, LayoutGroup::new("right", [VIEWPORT_WINDOW_ID]).into()),
+    ]);
+    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout);
+    let (left_tab, right_tab) = (tabs[0], tabs[1]);
     spawn_viewport_panel(&mut app, left_tab, ViewportMode::TwoD);
     spawn_viewport_panel(&mut app, right_tab, ViewportMode::ThreeD);
     assert_eq!(
-        tab_ids(&app, right),
+        tab_ids(&app, right_tab),
         vec![right_tab],
-        "precondition: the split put the second viewport in its own leaf",
+        "precondition: the second viewport is in a group of its own",
     );
     app.update();
 
@@ -2945,29 +2926,18 @@ fn app_mut(app: &mut App) -> &mut App {
     app
 }
 
-/// A dock whose one leaf holds `windows`, in that order, so a focus
-/// change is visible as a change rather than as the starting state.
-fn dock_leaf(app: &mut App, windows: &[&str]) -> jackdaw_panels::tree::NodeId {
-    use jackdaw_panels::{
-        area::DockAreaStyle,
-        tree::{DockLeaf, DockTree},
-    };
-
-    app.init_resource::<DockTree>();
-    let mut tree = app.world_mut().resource_mut::<DockTree>();
-    tree.set_root_leaf(
-        DockLeaf::new("center", DockAreaStyle::default())
-            .with_windows(windows.iter().copied().map(String::from).collect()),
-    )
+/// A dock whose one group holds `windows`, in that order, so a focus
+/// change is visible as a change rather than as the starting state. Returns
+/// the first tab, which names the group.
+fn dock_leaf(app: &mut App, windows: &[&str]) -> jackdaw_panels::PanelTab {
+    let layout = jackdaw_panels::LayoutGroup::new("center", windows.iter().copied());
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0]
 }
 
-/// The window whose tab is in front of `leaf`.
-fn active_window(app: &App, leaf: jackdaw_panels::tree::NodeId) -> Option<String> {
-    let tree = app.world().resource::<jackdaw_panels::tree::DockTree>();
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+/// The window whose tab is in front of the group holding `tab`.
+fn active_window(app: &App, tab: jackdaw_panels::PanelTab) -> Option<String> {
+    let dock = jackdaw_panels::DockView::of(app.world())?;
+    dock.window_of(dock.group_front(tab)?).map(str::to_string)
 }
 
 /// What the renderer would have handed back: a small solid frame, in a

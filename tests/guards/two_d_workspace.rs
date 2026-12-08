@@ -3,7 +3,7 @@
 
 use crate::util;
 
-use jackdaw_panels::WorkspaceRegistry;
+use jackdaw_panels::{DockView, WorkspaceRegistry};
 
 #[test]
 fn the_2d_workspace_docks_the_tile_palette() {
@@ -17,10 +17,9 @@ fn the_2d_workspace_docks_the_tile_palette() {
         .get("2d")
         .expect("the 2D workspace is registered");
     assert_eq!(workspace.name, "2D");
-    let windows: Vec<String> = workspace
-        .tree
-        .leaves()
-        .flat_map(|(_, leaf)| leaf.tabs().map(|(window, _)| window.to_string()))
+    let dock = DockView::of_workspace(workspace);
+    let windows: Vec<String> = (dock.groups().into_iter().flatten())
+        .filter_map(|tab| dock.window_of(tab).map(str::to_string))
         .collect();
     for id in [
         jackdaw::viewport::VIEWPORT_WINDOW_ID,

@@ -489,29 +489,11 @@ fn a_tab_that_was_never_switched_follows_its_scenes_kind() {
     );
 }
 
-/// The dock as a saved layout describes it: one leaf holding `windows`,
+/// The dock as a saved layout describes it: one group holding `windows`,
 /// with `fronted`'s tab in front.
-fn saved_tree(windows: &[&str], fronted: &str) -> jackdaw_panels::tree::DockTree {
-    use jackdaw_panels::{
-        area::DockAreaStyle,
-        tree::{DockLeaf, DockNode, DockTree},
-    };
-
-    let mut tree = DockTree::default();
-    let leaf = tree.set_root_leaf(
-        DockLeaf::new("center", DockAreaStyle::default())
-            .with_windows(windows.iter().copied().map(String::from).collect()),
-    );
-    let tab = tree
-        .get(leaf)
-        .and_then(DockNode::as_leaf)
-        .and_then(|leaf| {
-            leaf.tabs()
-                .find_map(|(window, tab)| (window == fronted).then_some(tab))
-        })
-        .expect("the saved layout holds the window it fronts");
-    tree.set_active(leaf, tab);
-    tree
+fn saved_layout(windows: &[&str], fronted: &str) -> jackdaw_panels::DockLayout {
+    let group = jackdaw_panels::LayoutGroup::new("center", windows.iter().copied());
+    group.fronting(fronted).into()
 }
 
 /// Load `layout` the way opening a project does.
@@ -527,22 +509,20 @@ fn load_layout(app: &mut App, layout: serde_json::Value) {
     jackdaw::init_layout(app.world_mut());
 }
 
-/// The windows the live tree's one leaf holds, and the one in front.
+/// The windows the live dock's one group holds, and the one in front.
 fn loaded_leaf(app: &App) -> (Vec<String>, Option<String>) {
-    use jackdaw_panels::tree::{DockNode, DockTree};
-
-    let tree = app.world().resource::<DockTree>();
-    let leaf = tree
-        .root
-        .and_then(|root| tree.get(root))
-        .and_then(DockNode::as_leaf)
-        .expect("the loaded tree is a single leaf");
-    let windows = leaf.tabs().map(|(window, _)| window.to_string()).collect();
-    let active = leaf.active.and_then(|active| {
-        leaf.tabs()
-            .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
-    });
-    (windows, active)
+    let dock = jackdaw_panels::DockView::of(app.world()).expect("a dock");
+    let groups = dock.groups();
+    let [group] = groups.as_slice() else {
+        panic!("the loaded dock is a single group, got {}", groups.len());
+    };
+    let window = |tab| dock.window_of(tab).map(str::to_string);
+    let windows = group.iter().copied().filter_map(window).collect();
+    let front = group
+        .first()
+        .and_then(|tab| dock.group_front(*tab))
+        .and_then(window);
+    (windows, front)
 }
 
 /// A layout saved while the canvas was a panel of its own docked both in one
@@ -557,10 +537,11 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
             name: "Authoring".to_string(),
             icon: None,
             accent_color: [0.0, 0.0, 0.0, 1.0],
-            tree: saved_tree(
+            tree: saved_layout(
                 &["jackdaw.viewport", "jackdaw.viewport_2d"],
                 "jackdaw.viewport_2d",
-            ),
+            )
+            .build(),
         }],
     };
     load_layout(
@@ -581,7 +562,7 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
 #[test]
 fn a_saved_layout_holding_only_the_canvas_loads_the_viewport() {
     let mut app = util::editor_test_app();
-    let tree = saved_tree(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d");
+    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d").build();
     load_layout(
         &mut app,
         serde_json::to_value(&tree).expect("the tree serialises"),
@@ -759,7 +740,7 @@ fn a_panel_built_while_the_canvas_is_showing_opens_on_the_canvas() {
 #[test]
 fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
     use jackdaw_api::prelude::JackdawExtension as _;
-    use jackdaw_panels::tree::{DockLeaf, DockNode, DockTree};
+    use jackdaw_panels::{DockView, LayoutGroup};
 
     let mut app = util::editor_test_app();
     jackdaw_api_internal::lifecycle::enable_extension(
@@ -772,30 +753,22 @@ fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
         jackdaw_panels::reconcile::DockTreeHost::default(),
         Node::default(),
     ));
-    let leaf = app.world_mut().resource_mut::<DockTree>().set_root_leaf(
-        DockLeaf::new("center", jackdaw_panels::DockAreaStyle::TabBar)
-            .with_windows(vec![jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string()]),
-    );
+    let layout = LayoutGroup::new("center", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
+    let viewport_tab = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0];
     app.update();
     let before = only_panel(&mut app);
 
     switch_mode(&mut app, "2d");
     assert_showing(&app, before, ViewportMode::TwoD);
 
-    app.world_mut()
-        .resource_mut::<DockTree>()
-        .add_tab(leaf, "jackdaw.outliner")
-        .expect("the viewport's leaf takes a second tab");
+    jackdaw_panels::dock::open_in_group(app.world_mut(), viewport_tab, "jackdaw.outliner")
+        .expect("the viewport's group takes a second tab");
     app.update();
 
     assert_eq!(
-        app.world()
-            .resource::<DockTree>()
-            .get(leaf)
-            .and_then(DockNode::as_leaf)
-            .map(|leaf| leaf.windows.len()),
+        DockView::of(app.world()).map(|dock| dock.group_tabs(viewport_tab).len()),
         Some(2),
-        "the leaf really did change, or the rebuild never happened",
+        "the group really did change, or the rebuild never happened",
     );
     let rebuilt = only_panel(&mut app);
     assert_ne!(rebuilt, before, "the reconciler built a fresh panel");
