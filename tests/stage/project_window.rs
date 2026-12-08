@@ -63,14 +63,15 @@ fn editor_with_a_project() -> (App, tempfile::TempDir) {
     app.update();
     app.world_mut()
         .spawn(jackdaw::layout::inspector_components_content());
-    let icon_font = app
-        .world()
-        .resource::<jackdaw_feathers::icons::IconFont>()
-        .0
-        .clone();
-    app.world_mut()
-        .spawn(jackdaw::project_window::project_panel_content(icon_font));
     settle(&mut app);
+    let mut trees = app
+        .world_mut()
+        .query_filtered::<(), With<ProjectFolderTree>>();
+    assert_eq!(
+        trees.iter(app.world()).count(),
+        1,
+        "the dock builds one Project window"
+    );
     (app, tmp)
 }
 

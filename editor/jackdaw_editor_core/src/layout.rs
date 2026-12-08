@@ -117,10 +117,10 @@ pub struct Toolbar;
 fn spawn_editor_main_area(parent: &mut ChildSpawnerCommands) {
     // Scene document (visible by default).
     //
-    // The dock tree is materialised by `jackdaw_panels`' reconciler
-    // under this single host. The default tree (left | (center over
-    // bottom) | right) is built in `init_layout` from registered
-    // windows; the user can drag panels anywhere within it.
+    // Bevy's dock shows the editor dock under this single host. The
+    // default layout (left | (center over bottom) | right) is built in
+    // `init_layout` from registered windows; the user can drag panels
+    // anywhere within it.
     parent.spawn((
         DocumentRoot(TabKind::Scene),
         EditorEntity,
@@ -133,7 +133,7 @@ fn spawn_editor_main_area(parent: &mut ChildSpawnerCommands) {
             ..Default::default()
         },
         children![(
-            jackdaw_panels::reconcile::DockTreeHost::default(),
+            jackdaw_panels::EditorDock,
             EditorEntity,
             Node {
                 width: percent(100),
@@ -167,6 +167,7 @@ pub fn spawn_editor(
         });
     commands.entity(body).insert((
         EditorEntity,
+        bevy::ui_widgets::DragOverlayRoot,
         Node {
             width: percent(100),
             height: percent(100),

@@ -1,7 +1,7 @@
 //! Conversions between [`DockLayout`], the dock tree the editor runs on and
 //! Bevy's dock tree, and the panel keys Bevy's dock tabs carry.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
 use bevy::prelude::*;
@@ -94,6 +94,18 @@ impl DockAreas {
     pub fn get(&self, area: &str) -> Option<DockNodeId> {
         self.0.get(area).copied()
     }
+
+    /// The area name of the group `leaf`, if it has one.
+    pub fn name_of(&self, leaf: DockNodeId) -> Option<&str> {
+        (self.0.iter())
+            .find(|(_, node)| **node == leaf)
+            .map(|(area, _)| area.as_str())
+    }
+
+    /// Forget the names of groups `tree` no longer holds.
+    pub fn retain_held(&mut self, tree: &BevyDockTree) {
+        self.0.retain(|_, node| tree.leaf(*node).is_some());
+    }
 }
 
 impl LayoutTab {
@@ -123,6 +135,7 @@ impl DockLayout {
         let mut builder = BevyBuilder {
             tree: BevyDockTree::new(),
             areas: DockAreas::default(),
+            reusable: HashMap::new(),
         };
         if let Some(layout) = normalize(self, false) {
             check_shares(&layout)?;
@@ -130,6 +143,48 @@ impl DockLayout {
             let placeholder = builder.tree.add_tab(root, SLOT_KEY)?;
             builder.realize(&layout, root, placeholder)?;
         }
+        Ok((builder.tree, builder.areas))
+    }
+
+    /// Bevy's dock tree for this layout made from `live` by moving its tabs,
+    /// so a tab of `live` showing a panel the layout holds keeps its id, and
+    /// with it its content. Tabs the layout has no place for are removed.
+    pub fn build_bevy_from(
+        &self,
+        live: &BevyDockTree,
+    ) -> Result<(BevyDockTree, DockAreas), LayoutError> {
+        self.validate()?;
+        let mut builder = BevyBuilder {
+            tree: live.clone(),
+            areas: DockAreas::default(),
+            reusable: HashMap::new(),
+        };
+        let leaves: Vec<DockNodeId> = live.leaves().map(|(id, _)| id).collect();
+        for leaf in leaves {
+            builder.tree.set_persistent(leaf, false)?;
+        }
+        for (_, tab) in live.tabs() {
+            (builder.reusable.entry(tab.panel.clone()).or_default()).push_back(tab.id);
+        }
+        if let Some(layout) = normalize(self, false) {
+            check_shares(&layout)?;
+            // The new layout grows beside the live one, across the axis of
+            // its own top split, so neither merges into the other.
+            let edge = match &layout {
+                DockLayout::Split(split) if split.orientation == ControlOrientation::Horizontal => {
+                    DockEdge::Top
+                }
+                _ => DockEdge::Left,
+            };
+            let root = builder.tree.root();
+            let (slot, placeholder) = builder.tree.split(root, edge, SLOT_KEY)?;
+            builder.realize(&layout, slot, placeholder)?;
+        }
+        let unplaced: Vec<DockTabId> = builder.reusable.into_values().flatten().collect();
+        for tab in unplaced {
+            builder.tree.remove_tab(tab)?;
+        }
+        builder.tree.simplify();
         Ok((builder.tree, builder.areas))
     }
 
@@ -177,6 +232,9 @@ const SLOT_KEY: &str = "";
 struct BevyBuilder {
     tree: BevyDockTree,
     areas: DockAreas,
+    /// Tabs of the tree a layout is built from, by panel, to move into the
+    /// layout's groups before any new tab is made.
+    reusable: HashMap<DockPanelKey, VecDeque<DockTabId>>,
 }
 
 impl BevyBuilder {
@@ -223,7 +281,16 @@ impl BevyBuilder {
         self.tree.set_persistent(leaf, group.persistent)?;
         let mut tabs = Vec::with_capacity(group.tabs.len());
         for tab in &group.tabs {
-            tabs.push(self.tree.add_tab(leaf, tab.panel_key()?)?);
+            let key = tab.panel_key()?;
+            let reused = self.reusable.get_mut(&key).and_then(VecDeque::pop_front);
+            let id = match reused {
+                Some(id) => {
+                    self.tree.move_tab(id, leaf, None)?;
+                    id
+                }
+                None => self.tree.add_tab(leaf, key)?,
+            };
+            tabs.push(id);
         }
         self.tree.remove_tab(placeholder)?;
         if let Some(front) = tabs.get(group.front) {

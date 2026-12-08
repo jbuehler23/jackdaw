@@ -11,8 +11,7 @@ use jackdaw_feathers::text_edit::{
 use jackdaw_feathers::tokens::{TEXT_SIZE, TEXT_SIZE_SM, TEXT_SIZE_XS};
 use lucide_icons::Icon;
 
-use crate::dock::DockView;
-use crate::tree::DockTree;
+use crate::dock::{Dock, DockView};
 use crate::workspace::WorkspaceDescriptor;
 use crate::{
     IconFontHandle,
@@ -338,11 +337,11 @@ pub fn on_add_workspace_activated(
     activate: On<Activate>,
     buttons: Query<(), With<AddWorkspaceButton>>,
     mut registry: ResMut<WorkspaceRegistry>,
-    tree: Res<DockTree>,
+    dock: Dock,
     mut commands: Commands,
 ) {
     if buttons.contains(activate.entity) {
-        add_workspace(&mut registry, DockView::new(&tree), &mut commands);
+        add_workspace(&mut registry, dock.view(), &mut commands);
     }
 }
 
@@ -350,7 +349,13 @@ pub fn on_add_workspace_activated(
 /// and switch to it. Shared by the dock's own `+` tab and the title
 /// bar's workspace dropdown, which reach it from different click paths.
 pub fn add_workspace(registry: &mut WorkspaceRegistry, dock: DockView, commands: &mut Commands) {
-    let tree = dock.tree();
+    let tree = match dock.saved_tree() {
+        Ok(tree) => tree,
+        Err(error) => {
+            error!("the dock layout cannot be copied into a workspace: {error}");
+            return;
+        }
+    };
     let next_index = registry.workspaces.len() + 1;
     let new_id = format!("workspace_{next_index}");
     let new_name = format!("Workspace {next_index}");
@@ -382,7 +387,6 @@ pub fn on_workspace_close_click(
     mut trigger: On<PointerClick>,
     close_buttons: Query<&WorkspaceTabCloseButton>,
     mut registry: ResMut<WorkspaceRegistry>,
-    tree: Res<DockTree>,
     mut commands: Commands,
 ) {
     let Ok(close_btn) = close_buttons.get(trigger.event_target()) else {
@@ -397,10 +401,6 @@ pub fn on_workspace_close_click(
 
     let target = close_btn.workspace_id.clone();
     let was_active = registry.active.as_deref() == Some(&target);
-
-    if was_active && let Some(ws) = registry.get_mut(&target) {
-        ws.tree = tree.clone();
-    }
 
     registry.workspaces.retain(|w| w.id != target);
 
@@ -579,39 +579,35 @@ pub fn handle_workspace_rename_commit(
     commands.entity(rename_entity).despawn();
 }
 
-/// Swap the live `DockTree` resource on workspace switch. Saves the
-/// outgoing workspace's tree, loads the incoming, then promotes the
-/// incoming to active. Owning `registry.active` here (instead of in the
-/// click handler) ensures auto-save can never see "active is the new
-/// workspace" while the live tree still belongs to the outgoing one.
-pub fn on_workspace_changed_swap_tree(
-    trigger: On<WorkspaceChanged>,
-    mut tree: ResMut<DockTree>,
-    mut registry: ResMut<WorkspaceRegistry>,
-) {
-    let event = trigger.event();
+/// Switch the dock to the incoming workspace's layout, saving the outgoing
+/// one's, then make the incoming workspace active. Owning `registry.active`
+/// here (instead of in the click handler) ensures auto-save can never see
+/// "active is the new workspace" while the dock still shows the outgoing one.
+pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut commands: Commands) {
+    let event = trigger.event().clone();
+    commands
+        .queue(move |world: &mut World| switch_workspace(world, event.old.as_deref(), &event.new));
+}
 
-    if let Some(old_id) = &event.old
-        && let Some(ws) = registry.get_mut(old_id)
-    {
-        ws.tree = tree.clone();
+/// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
+/// show keeps its content. A workspace with no layout of its own takes
+/// the one on screen.
+fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
+    let live = crate::dock::saved_tree(world)?;
+    let mut registry = world.resource_mut::<WorkspaceRegistry>();
+    if let Some(ws) = old.and_then(|old| registry.get_mut(old)) {
+        ws.tree = live.clone();
     }
-
-    // If the incoming workspace has a populated tree, switch to it.
-    // Otherwise inherit the current tree so the new workspace at least
-    // has a valid layout to start with (caller will reseed defaults if
-    // the workspace was registered with an empty tree).
-    let target_tree = match registry.get(&event.new) {
-        Some(ws) if ws.tree.root.is_some() => ws.tree.clone(),
-        Some(_) => tree.clone(),
-        None => return,
+    let Some(ws) = registry.get_mut(new) else {
+        return Ok(());
     };
-
-    if let Some(ws) = registry.get_mut(&event.new) {
-        ws.tree = target_tree.clone();
+    if ws.tree.root.is_none() {
+        ws.tree = live;
     }
-    *tree = target_tree;
-    registry.active = Some(event.new.clone());
+    let target = ws.tree.clone();
+    crate::dock::set_saved_tree(world, &target)?;
+    world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
+    Ok(())
 }
 
 pub fn update_workspace_tab_visuals(

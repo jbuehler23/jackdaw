@@ -58,7 +58,7 @@ pub fn capture_layout_state(world: &mut World) -> LayoutState {
         .collect();
 
     let mut content_query = world.query::<(&DockTabContent, &ChildOf)>();
-    let all_content: Vec<(String, crate::tree::TabId, Entity)> = content_query
+    let all_content: Vec<(String, bevy::ui_widgets::DockTabId, Entity)> = content_query
         .iter(world)
         .map(|(c, co)| (c.window_id.clone(), c.tab_id, co.parent()))
         .collect();
@@ -71,7 +71,7 @@ pub fn capture_layout_state(world: &mut World) -> LayoutState {
             .collect();
         // Resolve the active tab id back to a window id by matching
         // against the area's content children.
-        let active = active_tab.and_then(|tid| {
+        let active = (active_tab.and_then(crate::tree::TabId::to_dock_tab)).and_then(|tid| {
             all_content
                 .iter()
                 .find(|(_, t, p)| *t == tid && *p == area_entity)

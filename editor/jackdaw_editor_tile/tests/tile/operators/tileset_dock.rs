@@ -262,7 +262,7 @@ fn tileset_edit_opens_focuses_adds_and_closes_tabs() {
 
     app.world_mut()
         .operator("dock.close_tab")
-        .param("tab_id", second.to_int())
+        .param("tab_id", second.to_int().expect("an integer id"))
         .call()
         .expect("dispatches")
         .assert_finished();
@@ -306,6 +306,7 @@ fn a_restored_tab_shows_its_tileset_once_it_loads() {
 
     jackdaw_panels::dock::clear(app.world_mut());
     jackdaw_editor_core::init_layout(app.world_mut());
+    app.update();
     let tab = tabs(&app)[0].0;
     let root = root(&mut app, tab);
     assert_eq!(texts(&mut app, root), ["loading..."]);
@@ -335,7 +336,7 @@ fn a_moved_tab_keeps_its_view_and_a_closed_one_drops_it() {
 
     app.world_mut()
         .operator("dock.close_tab")
-        .param("tab_id", moved.to_int())
+        .param("tab_id", moved.to_int().expect("an integer id"))
         .call()
         .expect("dispatches")
         .assert_finished();

@@ -3,12 +3,9 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use jackdaw_feathers::tokens;
 
-use crate::{
-    DockTabBar, DockTabContent, DockWindow, WindowRegistry,
-    reconcile::LeafBinding,
-    tabs::{DockTabAddButton, DockTabRow},
-    tree::DockTree,
-};
+use bevy::ui_widgets::DockNodeBinding;
+
+use crate::{WindowRegistry, chrome::AddWindowButton};
 
 #[derive(Component)]
 pub struct AddWindowPopup {
@@ -37,7 +34,7 @@ impl Plugin for AddWindowPopupPlugin {
 
 fn on_add_button_click(
     trigger: On<PointerClick>,
-    buttons: Query<(&DockTabAddButton, &UiGlobalTransform, &ComputedNode)>,
+    buttons: Query<(&AddWindowButton, &UiGlobalTransform, &ComputedNode)>,
     existing_popups: Query<Entity, With<AddWindowPopup>>,
     registry: Res<WindowRegistry>,
     mut commands: Commands,
@@ -51,14 +48,10 @@ fn on_add_button_click(
         commands.entity(popup).despawn();
     }
 
-    let area_entity = button.area_entity;
+    let area_entity = button.group;
 
-    // Show every registered window, even ones already in this leaf.
-    // `add_window_to_area` handles the already-in-leaf case by
-    // splitting a sibling so each click reliably produces a fresh
-    // panel instance. Filtering the menu instead would force the
-    // user to drag panels around just to keep more than one of any
-    // given kind on screen.
+    // Every listed window, including ones the group already holds: a pick
+    // always adds a fresh tab.
     let available: Vec<(String, String)> = registry
         .iter()
         .filter(|w| !w.unlisted)
@@ -192,63 +185,8 @@ fn hover_popup_items(
 }
 
 fn add_window_to_area(world: &mut World, window_id: &str, area_entity: Entity) {
-    let (name, build) = {
-        let registry = world.resource::<WindowRegistry>();
-        let Some(descriptor) = registry.get(window_id) else {
-            return;
-        };
-        (descriptor.name.clone(), descriptor.build.clone())
-    };
-
-    let Some(binding) = world.entity(area_entity).get::<LeafBinding>().copied() else {
+    let Some(binding) = world.get::<DockNodeBinding>(area_entity).copied() else {
         return;
     };
-
-    // Allocate a fresh TabId in the tree; the reconciler keys both
-    // the tab button and content entity by this id, so duplicates of
-    // the same window kind stay distinguishable.
-    let Some(tab_id) = world
-        .resource_mut::<DockTree>()
-        .add_tab(binding.0, window_id)
-    else {
-        return;
-    };
-
-    // Walk: area -> DockTabBar -> DockTabRow.
-    let tab_row = world
-        .entity(area_entity)
-        .get::<Children>()
-        .and_then(|children| {
-            children
-                .iter()
-                .find(|&e| world.entity(e).contains::<DockTabBar>())
-        })
-        .and_then(|tab_bar| {
-            world
-                .entity(tab_bar)
-                .get::<Children>()
-                .and_then(|c| c.iter().find(|&e| world.entity(e).contains::<DockTabRow>()))
-        });
-
-    if let Some(tab_row) = tab_row {
-        crate::tabs::spawn_tab_in_world(world, tab_row, tab_id, window_id, &name, false);
-    }
-
-    let content_entity = world
-        .spawn((
-            DockWindow {
-                descriptor_id: window_id.to_string(),
-                tab_id,
-            },
-            DockTabContent {
-                window_id: window_id.to_string(),
-                tab_id,
-            },
-            crate::reconcile::tab_body(Display::None),
-            crate::reconcile::DockTabBuild(build.clone()),
-            ChildOf(area_entity),
-        ))
-        .id();
-
-    (build)(&mut ChildSpawner::new(world, content_entity));
+    crate::dock::open_in_leaf(world, binding.node, window_id);
 }
