@@ -99,7 +99,7 @@ pub fn pin_project(root: &Path) -> Result<Option<String>, String> {
 }
 
 /// The lockfile of the workspace `root` belongs to.
-fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
     let output = user_toolchain_command("cargo")
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .current_dir(root)

@@ -152,6 +152,11 @@ pub fn build_project_binary_cancellable(
         Ok(None) => {}
         Err(error) => report(BuildEvent::Log(format!("warning: {error}"))),
     }
+    match crate::windows_crate::align_project(&spec.project_root) {
+        Ok(Some(aligned)) => report(BuildEvent::Log(aligned)),
+        Ok(None) => {}
+        Err(error) => report(BuildEvent::Log(format!("warning: {error}"))),
+    }
 
     let mut command = game_build_command(spec, &target_dir, load);
     let mut child = command.spawn()?;
