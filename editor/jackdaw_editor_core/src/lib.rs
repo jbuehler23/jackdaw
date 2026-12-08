@@ -2680,6 +2680,129 @@ mod preset_tree_tests {
             assert_eq!(built, expected[name], "{name}");
         }
     }
+
+    fn built_in_layouts() -> Vec<(&'static str, DockLayout)> {
+        let world = world_with_windows(&[
+            ("jackdaw.hierarchy", "left", false),
+            (VIEWPORT_WINDOW_ID, "center", false),
+            ("jackdaw.timeline", "bottom_dock", false),
+            ("jackdaw.inspector.components", "right_sidebar", false),
+        ]);
+        vec![
+            ("default", default_layout(&world)),
+            (
+                "default, no windows",
+                default_layout(&world_with_windows(&[])),
+            ),
+            ("level_design", level_design_layout()),
+            ("animation", animation_layout()),
+            ("2d", two_d_layout()),
+            ("debug", debug_layout()),
+        ]
+    }
+
+    /// Each group's area and its left, top, width and height in a 1280 by 720
+    /// window, from the split shares alone.
+    fn group_rects(layout: &DockLayout, rect: Vec4, rects: &mut Vec<(String, Vec4)>) {
+        match layout {
+            DockLayout::Group(group) => rects.push((group.area.clone(), rect)),
+            DockLayout::Split(split) => {
+                let total: f32 = split.children.iter().map(|(share, _)| share).sum();
+                let mut start = 0.0;
+                for (share, child) in &split.children {
+                    let part = share / total;
+                    let child_rect = match split.orientation {
+                        ControlOrientation::Horizontal => {
+                            Vec4::new(rect.x + start * rect.z, rect.y, part * rect.z, rect.w)
+                        }
+                        ControlOrientation::Vertical => {
+                            Vec4::new(rect.x, rect.y + start * rect.w, rect.z, part * rect.w)
+                        }
+                    };
+                    start += part;
+                    group_rects(child, child_rect, rects);
+                }
+            }
+        }
+    }
+
+    fn assert_same_group_rects(actual: &DockLayout, expected: &DockLayout, name: &str) {
+        let window = Vec4::new(0.0, 0.0, 1280.0, 720.0);
+        let (mut actual_rects, mut expected_rects) = (Vec::new(), Vec::new());
+        group_rects(actual, window, &mut actual_rects);
+        group_rects(expected, window, &mut expected_rects);
+        assert_eq!(actual_rects.len(), expected_rects.len(), "{name}");
+        for ((area, rect), (expected_area, expected_rect)) in
+            actual_rects.iter().zip(&expected_rects)
+        {
+            assert_eq!(area, expected_area, "{name}");
+            assert!(
+                rect.abs_diff_eq(*expected_rect, 1e-2),
+                "{name}: `{area}` at {rect} against {expected_rect}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_built_in_layouts_read_back_from_the_trees_they_build() {
+        for (name, layout) in built_in_layouts() {
+            let tree = layout.build().expect("a valid layout");
+            let read = DockLayout::from_tree(&tree).expect("a readable tree");
+            assert_eq!(read.groups(), layout.groups(), "{name}");
+            assert_same_group_rects(&read, &layout, name);
+        }
+    }
+
+    /// Every built-in layout builds a Bevy dock that Bevy keeps as it is, with
+    /// each group in the order, place and size the layout gives it, holding its
+    /// tabs and front tab.
+    #[test]
+    fn the_built_in_layouts_build_bevy_docks_keeping_every_group_in_place() {
+        for (name, layout) in built_in_layouts() {
+            let (tree, areas) = layout.build_bevy().expect("a valid layout");
+            let json = serde_json::to_string(&tree).expect("the tree serializes");
+            let reread: bevy::ui_widgets::DockTree =
+                serde_json::from_str(&json).expect("the tree deserializes");
+            assert_eq!(reread, tree, "{name}");
+            let mut simplified = tree.clone();
+            simplified.simplify();
+            assert_eq!(simplified, tree, "{name}: in Bevy's simplified form");
+            assert_eq!(areas.0.len(), layout.groups().len(), "{name}");
+
+            let read = DockLayout::from_bevy(&tree, &areas).expect("a readable tree");
+            assert_eq!(read.groups(), layout.groups(), "{name}");
+            assert_same_group_rects(&read, &layout, name);
+            for group in layout.groups() {
+                let leaf = areas.get(&group.area).and_then(|leaf| tree.leaf(leaf));
+                let leaf = leaf.expect("a leaf for every group");
+                assert_eq!(leaf.is_persistent(), group.persistent, "{name}");
+                let keys: Vec<&str> = leaf.tabs().iter().map(|tab| tab.panel.as_str()).collect();
+                let windows: Vec<&str> = group
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.window_id.as_str())
+                    .collect();
+                assert_eq!(keys, windows, "{name}");
+            }
+        }
+    }
+
+    /// A row nested in a row merges into it, so the default layout's sidebars
+    /// and middle column share one row.
+    #[test]
+    fn the_default_layout_builds_a_bevy_dock_with_one_row_of_three() {
+        let (_, layout) = &built_in_layouts()[0];
+        let (tree, _) = layout.build_bevy().expect("a valid layout");
+        let root = tree.node(tree.root()).and_then(|node| node.as_split());
+        let root = root.expect("a split at the root");
+        assert_eq!(root.orientation(), ControlOrientation::Horizontal);
+        let sizes: Vec<f32> = root.children().iter().map(|child| child.size).collect();
+        let expected = [0.15, 0.85 * 0.71, 0.85 * 0.29];
+        for (size, expected) in sizes.iter().zip(expected) {
+            assert!((size - expected).abs() < 1e-5, "{sizes:?}");
+        }
+        assert_eq!(sizes.len(), 3);
+    }
 }
 
 #[cfg(test)]

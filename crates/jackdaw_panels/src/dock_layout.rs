@@ -1,7 +1,7 @@
 //! A dock layout described by its tab groups and the splits that place them,
 //! independent of the tree the dock keeps at run time.
 
-use bevy::ui_widgets::ControlOrientation;
+use bevy::ui_widgets::{ControlOrientation, DockError};
 
 use crate::area::DockAreaStyle;
 use crate::tree::{DockLeaf, DockNode, DockSplit, DockTree, NodeId, SplitAxis};
@@ -82,7 +82,7 @@ impl DockLayout {
         Ok(tree)
     }
 
-    fn validate(&self) -> Result<(), LayoutError> {
+    pub(crate) fn validate(&self) -> Result<(), LayoutError> {
         match self {
             Self::Group(group) => {
                 let in_range =
@@ -123,6 +123,18 @@ pub enum LayoutError {
     FrontOutOfRange { area: String, front: usize },
     /// A group was asked to front a window it does not hold.
     MissingFrontWindow { area: String, window_id: String },
+    /// A window id is empty or holds the panel key separator `?`.
+    InvalidWindowId(String),
+    /// Two groups name the same area.
+    DuplicateArea(String),
+    /// The tree has no root.
+    EmptyTree,
+    /// A split names a node the tree does not hold.
+    MissingNode,
+    /// A node is reached twice from the root.
+    NodeReachedTwice,
+    /// Bevy's dock refused an edit.
+    Dock(DockError),
 }
 
 impl std::fmt::Display for LayoutError {
@@ -138,11 +150,25 @@ impl std::fmt::Display for LayoutError {
             Self::MissingFrontWindow { area, window_id } => {
                 write!(f, "group `{area}` has no `{window_id}` tab to put in front")
             }
+            Self::InvalidWindowId(window_id) => {
+                write!(f, "window id `{window_id}` is empty or holds a `?`")
+            }
+            Self::DuplicateArea(area) => write!(f, "two groups name the area `{area}`"),
+            Self::EmptyTree => write!(f, "the dock tree has no root"),
+            Self::MissingNode => write!(f, "a split names a node the dock tree does not hold"),
+            Self::NodeReachedTwice => write!(f, "a dock tree node is reached twice from the root"),
+            Self::Dock(error) => write!(f, "the dock refused an edit: {error}"),
         }
     }
 }
 
 impl std::error::Error for LayoutError {}
+
+impl From<DockError> for LayoutError {
+    fn from(error: DockError) -> Self {
+        Self::Dock(error)
+    }
+}
 
 impl From<LayoutGroup> for DockLayout {
     fn from(group: LayoutGroup) -> Self {
