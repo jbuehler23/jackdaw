@@ -246,8 +246,7 @@ fn the_node_card_is_on_the_tab_the_inspector_opens_on() {
 #[test]
 fn a_dock_panel_takes_the_width_the_resize_operator_asks_for() {
     use jackdaw_api::prelude::*;
-    use jackdaw_panels::DockAreaStyle;
-    use jackdaw_panels::tree::{DockLeaf, DockNode, DockSplit, DockTree, SplitAxis};
+    use jackdaw_panels::{DockLayout, DockView, LayoutGroup};
 
     let mut app = util::editor_test_app();
     let window_width = app
@@ -257,24 +256,17 @@ fn a_dock_panel_takes_the_width_the_resize_operator_asks_for() {
         .expect("the app has a primary window")
         .width();
 
-    {
-        let mut tree = app.world_mut().resource_mut::<DockTree>();
-        *tree = DockTree::new();
-        let center = tree.insert(DockNode::Leaf(
-            DockLeaf::new("center", DockAreaStyle::TabBar).with_windows(vec!["viewport".into()]),
-        ));
-        let sidebar = tree.insert(DockNode::Leaf(
-            DockLeaf::new("right_sidebar", DockAreaStyle::TabBar)
-                .with_windows(vec!["inspector".into()]),
-        ));
-        let root = tree.insert(DockNode::Split(DockSplit {
-            axis: SplitAxis::Horizontal,
-            fraction: 0.9,
-            a: center,
-            b: sidebar,
-        }));
-        tree.root = Some(root);
-    }
+    let layout = DockLayout::row([
+        (0.9, LayoutGroup::new("center", ["viewport"]).into()),
+        (0.1, LayoutGroup::new("right_sidebar", ["inspector"]).into()),
+    ]);
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout).expect("a valid layout");
+    let sidebar_share = |app: &App| {
+        let dock = DockView::of(app.world()).expect("a dock");
+        let inspector = dock.window_tab("inspector").expect("the sidebar");
+        dock.group_share(inspector)
+            .expect("the sidebar shares a split")
+    };
 
     let result = app
         .world_mut()
@@ -285,19 +277,10 @@ fn a_dock_panel_takes_the_width_the_resize_operator_asks_for() {
         .expect("window.resize_panel dispatches");
     assert_eq!(result, OperatorResult::Finished);
 
-    let tree = app.world().resource::<DockTree>();
-    let split = tree
-        .parent_of(
-            tree.find_leaf_with_window("inspector")
-                .expect("the sidebar"),
-        )
-        .and_then(|id| tree.get(id))
-        .and_then(DockNode::as_split)
-        .expect("the sidebar shares a split");
+    let share = sidebar_share(&app);
     assert!(
-        (split.fraction - 0.75).abs() < 0.01,
-        "the sidebar took {} of the split rather than a quarter",
-        1.0 - split.fraction
+        (share - 0.25).abs() < 0.01,
+        "the sidebar took {share} of the split rather than a quarter",
     );
 
     // A caller reading a saved layout knows the dock areas before it knows
@@ -311,19 +294,10 @@ fn a_dock_panel_takes_the_width_the_resize_operator_asks_for() {
         .expect("window.resize_panel dispatches");
     assert_eq!(result, OperatorResult::Finished);
 
-    let tree = app.world().resource::<DockTree>();
-    let split = tree
-        .parent_of(
-            tree.find_leaf_with_window("inspector")
-                .expect("the sidebar"),
-        )
-        .and_then(|id| tree.get(id))
-        .and_then(DockNode::as_split)
-        .expect("the sidebar shares a split");
+    let share = sidebar_share(&app);
     assert!(
-        (split.fraction - 0.5).abs() < 0.01,
-        "naming the area did not size the panel: {}",
-        split.fraction
+        (share - 0.5).abs() < 0.01,
+        "naming the area did not size the panel: {share}",
     );
 }
 

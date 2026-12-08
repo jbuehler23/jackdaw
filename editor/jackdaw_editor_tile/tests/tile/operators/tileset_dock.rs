@@ -13,6 +13,7 @@ use std::time::Duration;
 use bevy::feathers::controls::ColorInputValue;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
+use bevy::ui_widgets::DockEdge;
 use jackdaw_api::prelude::*;
 use jackdaw_editor_core::asset_index::AssetIndex;
 use jackdaw_editor_tile::tileset_bits::MissingGlyph;
@@ -27,7 +28,7 @@ use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::color_picker::{ColorEdit, ColorPickerEdit};
 use jackdaw_feathers::menu_bar::DynamicMenuRows;
 use jackdaw_feathers::tooltip::Tooltip;
-use jackdaw_panels::tree::{DockTree, Edge, TabId};
+use jackdaw_panels::PanelTab;
 use jackdaw_scene_types::PropertyValue;
 use jackdaw_scene_types::tilemap::{Tilemap, TilemapLayer};
 use jackdaw_tileset::Tileset;
@@ -72,22 +73,21 @@ fn open(app: &mut App, path: &str) {
 }
 
 /// Tileset tabs as id, title and payload.
-fn tabs(app: &App) -> Vec<(TabId, Option<String>, Option<String>)> {
-    (app.world().resource::<DockTree>().tabs())
-        .filter(|(_, t)| t.window_id == TILESET_WINDOW_ID)
-        .map(|(_, t)| (t.id, t.title.clone(), t.payload.clone()))
+fn tabs(app: &App) -> Vec<(PanelTab, Option<String>, Option<String>)> {
+    let dock = jackdaw_panels::DockView::of(app.world()).expect("a dock");
+    (dock.tabs_of(TILESET_WINDOW_ID))
+        .map(|tab| {
+            let title = dock.title_of(tab).map(str::to_string);
+            (tab, title, dock.payload_of(tab).map(str::to_string))
+        })
         .collect()
 }
 
-fn in_front(app: &App, tab: TabId) -> bool {
-    let tree = app.world().resource::<DockTree>();
-    (tree.find_leaf_for_tab(tab))
-        .and_then(|leaf| tree.get(leaf))
-        .and_then(|node| node.as_leaf())
-        .is_some_and(|leaf| leaf.active == Some(tab))
+fn in_front(app: &App, tab: PanelTab) -> bool {
+    jackdaw_panels::DockView::of(app.world()).is_some_and(|dock| dock.is_in_front(tab))
 }
 
-fn root(app: &mut App, tab: TabId) -> Entity {
+fn root(app: &mut App, tab: PanelTab) -> Entity {
     let found: Vec<Entity> = app
         .world_mut()
         .query::<(Entity, &TilesetDock)>()
@@ -220,7 +220,7 @@ pub(crate) fn texts(app: &mut App, root: Entity) -> Vec<String> {
     found
 }
 
-pub(crate) fn opened(app: &mut App) -> (TabId, Entity) {
+pub(crate) fn opened(app: &mut App) -> (PanelTab, Entity) {
     open(app, FILE);
     let tab = tabs(app)[0].0;
     let root = root(app, tab);
@@ -262,7 +262,7 @@ fn tileset_edit_opens_focuses_adds_and_closes_tabs() {
 
     app.world_mut()
         .operator("dock.close_tab")
-        .param("tab_id", second.0 as i64)
+        .param("tab_id", second.to_int())
         .call()
         .expect("dispatches")
         .assert_finished();
@@ -278,7 +278,7 @@ fn the_open_tabs_survive_the_saved_layout() {
     let before = tabs(&app);
     jackdaw_editor_core::scene_io::save_layout_to_project(app.world_mut());
 
-    *app.world_mut().resource_mut::<DockTree>() = DockTree::default();
+    jackdaw_panels::dock::clear(app.world_mut());
     app.world_mut().resource_mut::<TilesetDockViews>().0.clear();
     jackdaw_editor_core::init_layout(app.world_mut());
     settle(&mut app);
@@ -298,13 +298,13 @@ fn a_restored_tab_shows_its_tileset_once_it_loads() {
     jackdaw_editor_core::scene_io::save_layout_to_project(app.world_mut());
     let id = app.world().get::<TilesetDock>(first).and_then(|d| d.asset);
     let id = id.expect("the dock knows its asset");
-    app.world_mut().resource_mut::<DockTree>().remove_tab(tab);
+    jackdaw_panels::dock::close(app.world_mut(), tab);
     settle(&mut app);
     let value = (app.world_mut().resource_mut::<Assets<Tileset>>())
         .remove(id)
         .expect("loaded");
 
-    *app.world_mut().resource_mut::<DockTree>() = DockTree::default();
+    jackdaw_panels::dock::clear(app.world_mut());
     jackdaw_editor_core::init_layout(app.world_mut());
     let tab = tabs(&app)[0].0;
     let root = root(&mut app, tab);
@@ -318,23 +318,16 @@ fn a_restored_tab_shows_its_tileset_once_it_loads() {
     assert!(texts(&mut app, root).iter().any(|t| t == "Terrains"));
 }
 
-/// A tab dragged to an edge is a new tab, and keeps what it showed.
+/// A tab dragged to an edge keeps what it showed.
 #[test]
 fn a_moved_tab_keeps_its_view_and_a_closed_one_drops_it() {
     let (mut app, _dir) = handmade();
-    let (tab, dock) = opened(&mut app);
+    let (moved, dock) = opened(&mut app);
     press(&mut app, dock, DockAction::Tile(0, 100));
-    let moved = {
-        let mut tree = app.world_mut().resource_mut::<DockTree>();
-        let entry = tree.tab(tab).cloned().expect("the tab");
-        let leaf = tree.find_leaf_for_tab(tab).expect("docked");
-        tree.remove_tab(tab);
-        let (_, moved) = (tree.split(leaf, Edge::Right, entry.window_id)).expect("split");
-        let moved_entry = tree.tab_mut(moved).expect("moved");
-        moved_entry.title = entry.title;
-        moved_entry.payload = entry.payload;
-        moved
-    };
+    assert!(
+        jackdaw_panels::dock::move_to_edge(app.world_mut(), moved, DockEdge::Right),
+        "the tab moves to the edge"
+    );
     settle(&mut app);
     let dock = root(&mut app, moved);
     assert_eq!(view(&app).selected, Some((0, 100)));
@@ -342,7 +335,7 @@ fn a_moved_tab_keeps_its_view_and_a_closed_one_drops_it() {
 
     app.world_mut()
         .operator("dock.close_tab")
-        .param("tab_id", moved.0 as i64)
+        .param("tab_id", moved.to_int())
         .call()
         .expect("dispatches")
         .assert_finished();
@@ -563,7 +556,7 @@ fn a_restored_tab_clears_untouched_auto_setup_when_it_first_fills() {
     app.world_mut()
         .resource_mut::<jackdaw_editor_core::project::ProjectRoot>()
         .config = saved;
-    *app.world_mut().resource_mut::<DockTree>() = DockTree::default();
+    jackdaw_panels::dock::clear(app.world_mut());
     jackdaw_editor_core::init_layout(app.world_mut());
     settle(&mut app);
     assert_eq!(tabs(&app).len(), 1);

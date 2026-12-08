@@ -379,23 +379,15 @@ impl JackdawExtension for BuildPanelExtension {
 mod tests {
     use std::time::Instant;
 
-    use jackdaw_panels::DockAreaStyle;
-    use jackdaw_panels::DockView;
-    use jackdaw_panels::tree::{DockLeaf, DockTree};
+    use jackdaw_panels::{DockView, LayoutGroup};
 
     use super::*;
 
     fn app_with_build_behind_project(state: BuildState) -> App {
-        let mut tree = DockTree::new();
-        tree.set_root_leaf(
-            DockLeaf::new("bottom_dock", DockAreaStyle::TabBar).with_windows(vec![
-                "jackdaw.project".to_string(),
-                BUILD_WINDOW_ID.to_string(),
-            ]),
-        );
         let mut app = App::new();
-        app.insert_resource(tree)
-            .insert_resource(BuildStatus { state, ..default() })
+        let layout = LayoutGroup::new("bottom_dock", ["jackdaw.project", BUILD_WINDOW_ID]);
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
+        app.insert_resource(BuildStatus { state, ..default() })
             .init_resource::<BuildPanelFocus>()
             .add_systems(Update, auto_focus_build_panel);
         app.update();

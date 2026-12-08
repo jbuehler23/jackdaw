@@ -4,13 +4,17 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::ui_widgets::DockEdge;
 
 use crate::area::{DockAreaStyle, DockTabContent};
+use crate::dock_layout::{DockLayout, LayoutError};
 use crate::registry::WindowRegistry;
-use crate::tree::{DockNode, DockTree, NodeId, TabId};
+use crate::tree::{DockNode, DockTree, Edge, NodeId, TabId};
+use crate::workspace::WorkspaceDescriptor;
 
-/// A tab in one dock layout. Stable while the tab exists and never reused
-/// within that layout; another workspace's layout may use the same id.
+/// A tab in one dock layout. Stable while the tab exists and unique within
+/// that layout. Ids start again when a layout is set, and another
+/// workspace's layout may use the same id.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PanelTab(TabId);
 
@@ -48,6 +52,11 @@ impl<'a> DockView<'a> {
     /// The dock of `world`, if it has one.
     pub fn of(world: &'a World) -> Option<Self> {
         world.get_resource::<DockTree>().map(Self::new)
+    }
+
+    /// The dock `workspace` shows when it is switched to.
+    pub fn of_workspace(workspace: &'a WorkspaceDescriptor) -> Self {
+        Self::new(&workspace.tree)
     }
 
     /// Every tab showing `window_id`, in dock order.
@@ -102,6 +111,54 @@ impl<'a> DockView<'a> {
     pub fn front_beside(self, window_id: &str) -> Option<PanelTab> {
         let front = self.group_front(self.window_tab(window_id)?)?;
         (self.window_of(front) != Some(window_id)).then_some(front)
+    }
+
+    /// The label `tab` shows in place of its window's name.
+    pub fn title_of(self, tab: PanelTab) -> Option<&'a str> {
+        self.tree
+            .tab(tab.0)
+            .and_then(|entry| entry.title.as_deref())
+    }
+
+    /// Every tab in the group holding `tab`, in tab order.
+    pub fn group_tabs(self, tab: PanelTab) -> Vec<PanelTab> {
+        self.tree
+            .find_leaf_for_tab(tab.0)
+            .and_then(|leaf| self.tree.get(leaf))
+            .and_then(DockNode::as_leaf)
+            .map(|leaf| leaf.tabs().map(|(_, tab)| PanelTab(tab)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Every group's tabs, groups in layout order.
+    pub fn groups(self) -> Vec<Vec<PanelTab>> {
+        self.tree
+            .iter_dfs()
+            .into_iter()
+            .filter_map(|(node, _)| self.tree.get(node)?.as_leaf())
+            .map(|leaf| leaf.tabs().map(|(_, tab)| PanelTab(tab)).collect())
+            .collect()
+    }
+
+    /// The share of its split that the group holding `tab` takes, or `None`
+    /// when the group fills the dock.
+    pub fn group_share(self, tab: PanelTab) -> Option<f32> {
+        let leaf = self.tree.find_leaf_for_tab(tab.0)?;
+        let split = self.tree.parent_of(leaf)?;
+        let split = self.tree.get(split)?.as_split()?;
+        Some(if split.a == leaf {
+            split.fraction
+        } else {
+            1.0 - split.fraction
+        })
+    }
+
+    /// The marker the content entity showing `tab` carries.
+    pub fn content_marker(self, tab: PanelTab) -> Option<DockTabContent> {
+        Some(DockTabContent {
+            window_id: self.window_of(tab)?.to_string(),
+            tab_id: tab.0,
+        })
     }
 }
 
@@ -224,11 +281,66 @@ pub fn open_document(world: &mut World, window_id: &str, payload: &str) -> Optio
     let tab = open_window(world, window_id)?;
     let mut tree = world.get_resource_mut::<DockTree>()?;
     let entry = tree.tab_mut(tab.0)?;
-    entry.title = std::path::Path::new(payload)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
+    entry.title = document_title(payload);
     entry.payload = Some(payload.to_string());
     Some(tab)
+}
+
+/// The label of a tab showing the document `payload`: its file name.
+pub(crate) fn document_title(payload: &str) -> Option<String> {
+    std::path::Path::new(payload)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+/// Open a new tab of `window_id` in the group holding `beside`, in front.
+pub fn open_in_group(world: &mut World, beside: PanelTab, window_id: &str) -> Option<PanelTab> {
+    let mut tree = world.get_resource_mut::<DockTree>()?;
+    let leaf = tree.find_leaf_for_tab(beside.0)?;
+    tree.add_tab(leaf, window_id).map(PanelTab)
+}
+
+/// Move `tab` into a new group at `edge` of the group holding it, as a drop
+/// on that edge does. The tab keeps its id. False when it is not docked.
+pub fn move_to_edge(world: &mut World, tab: PanelTab, edge: DockEdge) -> bool {
+    let Some(mut tree) = world.get_resource_mut::<DockTree>() else {
+        return false;
+    };
+    let Some(leaf) = tree.find_leaf_for_tab(tab.0) else {
+        return false;
+    };
+    let edge = match edge {
+        DockEdge::Top => Edge::Top,
+        DockEdge::Bottom => Edge::Bottom,
+        DockEdge::Left => Edge::Left,
+        DockEdge::Right => Edge::Right,
+    };
+    tree.move_tab_to_edge(tab.0, leaf, edge).is_some()
+}
+
+/// Replace the dock's layout with `layout`. Returns its tabs in layout order.
+/// The dock is left as it was when `layout` cannot be built.
+pub fn set_layout(world: &mut World, layout: &DockLayout) -> Result<Vec<PanelTab>, LayoutError> {
+    let tree = layout.build()?;
+    let tabs = DockView::new(&tree)
+        .groups()
+        .into_iter()
+        .flatten()
+        .collect();
+    replace_tree(world, tree);
+    Ok(tabs)
+}
+
+/// Give `world` an empty dock, replacing any layout it had.
+pub fn clear(world: &mut World) {
+    replace_tree(world, DockTree::default());
+}
+
+fn replace_tree(world: &mut World, tree: DockTree) {
+    match world.get_resource_mut::<DockTree>() {
+        Some(mut live) => *live = tree,
+        None => world.insert_resource(tree),
+    }
 }
 
 /// Close `tab`. False when it is not docked.
@@ -274,6 +386,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use crate::dock_layout::LayoutGroup;
     use crate::registry::DockWindowDescriptor;
     use crate::tree::{DockLeaf, DockSplit, SplitAxis};
 
@@ -286,16 +399,20 @@ mod tests {
     }
 
     fn world_with_two_groups() -> World {
-        let mut tree = DockTree::new();
-        let left = leaf(&mut tree, "left", &["outliner", "project"]);
-        let right = leaf(&mut tree, "right_sidebar", &["inspector", "game", "build"]);
-        let root = tree.insert(DockNode::Split(DockSplit {
-            axis: SplitAxis::Horizontal,
-            fraction: 0.3,
-            a: left,
-            b: right,
-        }));
-        tree.root = Some(root);
+        let layout = DockLayout::row([
+            (
+                0.3,
+                LayoutGroup::new("left", ["outliner", "project"])
+                    .persistent()
+                    .into(),
+            ),
+            (
+                0.7,
+                LayoutGroup::new("right_sidebar", ["inspector", "game", "build"])
+                    .persistent()
+                    .into(),
+            ),
+        ]);
         let mut registry = WindowRegistry::default();
         for (id, area) in [
             ("outliner", "left"),
@@ -313,7 +430,7 @@ mod tests {
             });
         }
         let mut world = World::new();
-        world.insert_resource(tree);
+        set_layout(&mut world, &layout).expect("a valid layout");
         world.insert_resource(registry);
         world
     }
@@ -484,6 +601,52 @@ mod tests {
         let second = leaf(&mut tree, "right_sidebar", &["inspector"]);
         tree.root = Some(split(&mut tree, 0.5, first, second));
         assert_eq!(largest_visible_leaf(&tree), Some(second));
+    }
+
+    #[test]
+    fn groups_list_their_tabs_and_shares_in_layout_order() {
+        let world = world_with_two_groups();
+        let view = DockView::of(&world).expect("a dock");
+        let groups = view.groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1], view.group_tabs(tab(&world, "game")));
+        let windows: Vec<_> = groups[1]
+            .iter()
+            .filter_map(|t| view.window_of(*t))
+            .collect();
+        assert_eq!(windows, ["inspector", "game", "build"]);
+        let share = view.group_share(tab(&world, "game")).expect("a share");
+        assert!((share - 0.7).abs() < 1e-6);
+        assert_eq!(
+            view.content_marker(tab(&world, "game"))
+                .map(|marker| marker.window_id),
+            Some("game".to_string())
+        );
+    }
+
+    #[test]
+    fn a_window_opens_beside_a_tab_and_moves_to_an_edge_with_its_document() {
+        let mut world = world_with_two_groups();
+        let outliner = tab(&world, "outliner");
+        let opened = open_in_group(&mut world, outliner, "inspector").expect("a new tab");
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.group_front(outliner), Some(opened));
+        let document = open_document(&mut world, "tileset", "a/b.tileset.ron").expect("a tab");
+        assert!(move_to_edge(&mut world, document, DockEdge::Right));
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.groups().len(), 3);
+        assert_eq!(view.group_tabs(document), vec![document]);
+        assert_eq!(view.payload_of(document), Some("a/b.tileset.ron"));
+        assert_eq!(view.title_of(document), Some("b.tileset.ron"));
+        assert!(
+            move_to_edge(&mut world, document, DockEdge::Bottom),
+            "a lone tab moves to an edge of its own group"
+        );
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.groups().len(), 3);
+        assert_eq!(view.group_tabs(document), vec![document]);
+        clear(&mut world);
+        assert!(DockView::of(&world).expect("a dock").groups().is_empty());
     }
 
     #[test]

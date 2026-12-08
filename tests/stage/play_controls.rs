@@ -70,28 +70,21 @@ fn with_no_game_running_pause_and_stop_are_refused_and_the_editor_settles_on_sto
     call(&mut app, "pie.pause").assert_cancelled();
 }
 
-/// The window whose tab is in front of `leaf`.
-fn front_window(app: &App, leaf: jackdaw_panels::tree::NodeId) -> Option<String> {
-    let tree = app.world().resource::<jackdaw_panels::tree::DockTree>();
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+/// The window whose tab is in front of the group holding `tab`.
+fn front_window(app: &App, tab: jackdaw_panels::PanelTab) -> Option<String> {
+    let dock = jackdaw_panels::DockView::of(app.world())?;
+    dock.window_of(dock.group_front(tab)?).map(str::to_string)
 }
 
-/// A bottom dock holding the Build and Game panels, Build in front.
-fn bottom_dock(app: &mut App) -> jackdaw_panels::tree::NodeId {
-    use jackdaw_panels::{
-        DockAreaStyle,
-        tree::{DockLeaf, DockTree},
-    };
-
-    let leaf = app.world_mut().resource_mut::<DockTree>().set_root_leaf(
-        DockLeaf::new("bottom_dock", DockAreaStyle::default()).with_windows(vec![
-            "jackdaw.build".to_string(),
-            jackdaw::game_panel::GAME_WINDOW_ID.to_string(),
-        ]),
+/// A bottom dock holding the Build and Game panels, Build in front. Returns
+/// the Build tab, which names the group.
+fn bottom_dock(app: &mut App) -> jackdaw_panels::PanelTab {
+    let layout = jackdaw_panels::LayoutGroup::new(
+        "bottom_dock",
+        ["jackdaw.build", jackdaw::game_panel::GAME_WINDOW_ID],
     );
+    let leaf = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())
+        .expect("a valid layout")[0];
     app.update();
     assert_eq!(front_window(app, leaf).as_deref(), Some("jackdaw.build"));
     leaf

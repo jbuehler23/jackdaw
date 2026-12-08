@@ -275,24 +275,14 @@ fn home_frames_the_canvas_only_while_a_2d_panel_is_current() {
     jackdaw::viewport_2d::build_viewport_2d_panel(app.world_mut(), parent);
     // The layout the editor builds: the one viewport window fronted, and a
     // host saying it is showing the canvas rather than the world.
-    let mut tree = jackdaw_panels::tree::DockTree::new();
-    let leaf = tree.insert(jackdaw_panels::tree::DockNode::Leaf(
-        jackdaw_panels::tree::DockLeaf::new("root", jackdaw_panels::area::DockAreaStyle::TabBar)
-            .with_windows(vec![jackdaw::viewport::VIEWPORT_WINDOW_ID.into()]),
-    ));
-    tree.root = Some(leaf);
-    *app.world_mut()
-        .resource_mut::<jackdaw_panels::tree::DockTree>() = tree;
+    let layout = jackdaw_panels::LayoutGroup::new("root", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
+    let tabs =
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
     // The host is bound to the tab it is drawn in, which is what says the
     // fronted tab and the panel showing the canvas are the same panel.
-    let tab = app
-        .world()
-        .resource::<jackdaw_panels::tree::DockTree>()
-        .get(leaf)
-        .and_then(|node| node.as_leaf())
-        .expect("a leaf")
-        .windows[0]
-        .id;
+    let marker = jackdaw_panels::DockView::of(app.world())
+        .and_then(|dock| dock.content_marker(tabs[0]))
+        .expect("the viewport tab");
     let three_d = app.world_mut().spawn_empty().id();
     let two_d = app.world_mut().spawn_empty().id();
     app.world_mut().spawn((
@@ -302,10 +292,7 @@ fn home_frames_the_canvas_only_while_a_2d_panel_is_current() {
             three_d,
             two_d,
         },
-        jackdaw_panels::area::DockTabContent {
-            window_id: jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string(),
-            tab_id: tab,
-        },
+        marker,
     ));
     app.update();
 

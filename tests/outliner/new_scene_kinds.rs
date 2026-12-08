@@ -10,10 +10,7 @@ use jackdaw::ui_palette::UI_SCENE_ROOT_NAME;
 use jackdaw::viewport::VIEWPORT_WINDOW_ID;
 use jackdaw::viewport_host::{ViewportMode, ViewportModeIntent};
 use jackdaw_api_internal::OperatorWorldExt;
-use jackdaw_panels::{
-    area::DockAreaStyle,
-    tree::{DockLeaf, DockTree, NodeId},
-};
+use jackdaw_panels::{DockView, LayoutGroup, PanelTab};
 use jackdaw_scene_types::{Scene2dRoot, UiSceneRoot};
 
 /// Every name in the live scene document, in no particular order.
@@ -27,15 +24,12 @@ fn scene_names(app: &mut App) -> Vec<String> {
         .collect()
 }
 
-/// A dock whose one leaf holds `windows`, with the first in front, so a
-/// focus change reads as a change rather than as the starting state.
-fn dock_leaf(app: &mut App, windows: &[&str]) -> NodeId {
-    app.init_resource::<DockTree>();
-    let mut tree = app.world_mut().resource_mut::<DockTree>();
-    tree.set_root_leaf(
-        DockLeaf::new("center", DockAreaStyle::default())
-            .with_windows(windows.iter().copied().map(String::from).collect()),
-    )
+/// A dock whose one group holds `windows`, with the first in front, so a
+/// focus change reads as a change rather than as the starting state. Returns
+/// the first tab, which names the group.
+fn dock_leaf(app: &mut App, windows: &[&str]) -> PanelTab {
+    let layout = LayoutGroup::new("center", windows.iter().copied());
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[0]
 }
 
 /// What the viewport panels of the active tab are being asked to show.
@@ -52,13 +46,10 @@ fn set_intent(app: &mut App, mode: ViewportMode) {
     };
 }
 
-/// The window whose tab is in front of `leaf`.
-fn active_window(app: &App, leaf: NodeId) -> Option<String> {
-    let tree = app.world().resource::<DockTree>();
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+/// The window whose tab is in front of the group holding `tab`.
+fn active_window(app: &App, tab: PanelTab) -> Option<String> {
+    let dock = DockView::of(app.world())?;
+    dock.window_of(dock.group_front(tab)?).map(str::to_string)
 }
 
 /// A UI document has nothing to light, and whatever is in the document at the

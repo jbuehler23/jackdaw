@@ -8,10 +8,7 @@ use jackdaw_api_internal::lifecycle::{
     DockLayoutSnapshot, ExtensionAppExt as _, disable_extension, enable_extension,
     load_static_extension,
 };
-use jackdaw_panels::{
-    DockAreaStyle, DockTabContent,
-    tree::{DockLeaf, DockTree, NodeId},
-};
+use jackdaw_panels::{DockTabContent, DockView, LayoutGroup, PanelTab};
 
 const PANEL: &str = "reload_sample.panel";
 
@@ -77,19 +74,25 @@ fn panel_texts(app: &mut App) -> Vec<String> {
     texts
 }
 
-/// The windows of `leaf`'s tabs in order, and the one in front.
-fn tabs(app: &App, leaf: NodeId) -> (Vec<String>, Option<String>) {
-    let tree = app.world().resource::<DockTree>();
-    let leaf = tree
-        .get(leaf)
-        .and_then(|node| node.as_leaf())
-        .expect("leaf");
-    let windows = leaf.tabs().map(|(window, _)| window.to_string()).collect();
-    let front = leaf.active.and_then(|active| {
-        leaf.tabs()
-            .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
-    });
-    (windows, front)
+/// The windows of the tabs in the group holding `tab`, in order, and the one
+/// in front.
+fn tabs(app: &App, tab: PanelTab) -> (Vec<String>, Option<String>) {
+    let dock = DockView::of(app.world()).expect("a dock");
+    let window = |tab| dock.window_of(tab).map(str::to_string);
+    let windows = dock
+        .group_tabs(tab)
+        .into_iter()
+        .filter_map(window)
+        .collect();
+    (windows, dock.group_front(tab).and_then(window))
+}
+
+/// A bottom dock holding the panel and the Build panel, the panel in front.
+/// Returns the Build tab, which names the group and stays while the panel
+/// comes and goes.
+fn panel_beside_build(app: &mut App) -> PanelTab {
+    let layout = LayoutGroup::new("bottom_dock", [PANEL, "jackdaw.build"]);
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[1]
 }
 
 #[test]
@@ -98,24 +101,7 @@ fn a_reloaded_extension_keeps_its_open_panel_where_it_was() {
     app.register_extension::<PanelExtension>();
     enable_extension(app.world_mut(), "reload_sample");
     app.update();
-    let leaf = app.world_mut().resource_mut::<DockTree>().set_root_leaf(
-        DockLeaf::new("bottom_dock", DockAreaStyle::default())
-            .with_windows(vec![PANEL.to_string(), "jackdaw.build".to_string()]),
-    );
-    let panel_tab = {
-        let tree = app.world().resource::<DockTree>();
-        let leaf = tree
-            .get(leaf)
-            .and_then(|node| node.as_leaf())
-            .expect("leaf");
-        leaf.tabs()
-            .find(|(window, _)| *window == PANEL)
-            .map(|(_, tab)| tab)
-    }
-    .expect("the panel's tab");
-    app.world_mut()
-        .resource_mut::<DockTree>()
-        .set_active(leaf, panel_tab);
+    let leaf = panel_beside_build(&mut app);
     app.update();
 
     let layout = DockLayoutSnapshot::capture(app.world());
@@ -146,10 +132,7 @@ fn a_panel_the_reloaded_extension_no_longer_offers_stays_closed() {
     app.register_extension::<PanelExtension>();
     enable_extension(app.world_mut(), "reload_sample");
     app.update();
-    let leaf = app.world_mut().resource_mut::<DockTree>().set_root_leaf(
-        DockLeaf::new("bottom_dock", DockAreaStyle::default())
-            .with_windows(vec![PANEL.to_string(), "jackdaw.build".to_string()]),
-    );
+    let leaf = panel_beside_build(&mut app);
     app.update();
 
     let layout = DockLayoutSnapshot::capture(app.world());
@@ -170,10 +153,7 @@ fn a_reloaded_panel_shows_what_the_new_build_registers() {
         jackdaw_panels::reconcile::DockTreeHost::default(),
         Node::default(),
     ));
-    app.world_mut().resource_mut::<DockTree>().set_root_leaf(
-        DockLeaf::new("bottom_dock", DockAreaStyle::default())
-            .with_windows(vec![PANEL.to_string(), "jackdaw.build".to_string()]),
-    );
+    panel_beside_build(&mut app);
     app.update();
     assert_eq!(panel_texts(&mut app), vec!["Sample panel".to_string()]);
 

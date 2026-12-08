@@ -26,8 +26,8 @@ use jackdaw_feathers::text_edit::{TextEditCommitEvent, TextEditProps, text_edit}
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_feathers::{segmented, tokens};
 use jackdaw_input::prelude::{ContextActivity, ContextPriority, InputContext};
+use jackdaw_panels::PanelTab;
 use jackdaw_panels::area::DockWindow;
-use jackdaw_panels::tree::TabId;
 use jackdaw_scene_types::{Tilemap, TilemapLayerKind};
 use jackdaw_tilemap::{
     Coverage, LayoutTemplate, Placement, ShapeTurn, Suggestion, TerrainId, TilesetSetup,
@@ -238,7 +238,7 @@ struct SheetImages(HashMap<String, Handle<Image>>);
 /// The content of one tileset tab.
 #[derive(Component, Clone, Debug)]
 pub struct TilesetDock {
-    pub tab: TabId,
+    pub tab: PanelTab,
     /// The tileset path the tab carries.
     pub path: Option<String>,
     /// The tileset asset shown, once its file is indexed.
@@ -430,11 +430,11 @@ pub(crate) fn tileset_id(world: &mut World, path: &str) -> Result<AssetId<Tilese
 }
 
 fn build_dock(world: &mut World, parent: Entity) {
-    let Some((tab, panel)) = world.get::<DockWindow>(parent).map(|w| (w.tab_id, w.tab())) else {
+    let Some(tab) = world.get::<DockWindow>(parent).map(DockWindow::tab) else {
         return;
     };
     let path = jackdaw_panels::DockView::of(world)
-        .and_then(|dock| dock.payload_of(panel))
+        .and_then(|dock| dock.payload_of(tab))
         .map(str::to_string);
     let root = world
         .spawn((
@@ -2311,7 +2311,7 @@ mod tests {
         app.add_plugins(plugin);
         let world = app.world_mut();
         let root = (world.spawn(TilesetDock {
-            tab: TabId(1),
+            tab: PanelTab::from_int(1),
             path: None,
             asset: None,
         }))

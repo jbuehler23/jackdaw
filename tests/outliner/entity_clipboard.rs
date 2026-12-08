@@ -310,14 +310,8 @@ fn the_timeline_keeps_the_chord_only_in_its_own_panel() {
 
     // With the outliner the panel last pressed in, the entity chords are the
     // user's, however many timelines are on screen.
-    let mut tree = jackdaw_panels::tree::DockTree::new();
-    let leaf = tree.insert(jackdaw_panels::tree::DockNode::Leaf(
-        jackdaw_panels::tree::DockLeaf::new("root", jackdaw_panels::area::DockAreaStyle::TabBar)
-            .with_windows(vec!["jackdaw.timeline".into()]),
-    ));
-    tree.root = Some(leaf);
-    *app.world_mut()
-        .resource_mut::<jackdaw_panels::tree::DockTree>() = tree;
+    let layout = jackdaw_panels::LayoutGroup::new("root", ["jackdaw.timeline"]);
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
     focus_panel(&mut app, "jackdaw.outliner");
 
     for id in ["entity.copy", "entity.cut", "entity.paste"] {

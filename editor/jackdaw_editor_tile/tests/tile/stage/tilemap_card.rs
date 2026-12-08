@@ -14,11 +14,12 @@ use jackdaw_editor_tile::tilemap_card::{
     LayerCombo, LayerNameField, TerrainHintButton, TilemapAddLayerButton, TilemapEditButton,
     TilemapLayerRow,
 };
+use jackdaw_editor_tile::tileset_dock::TILESET_WINDOW_ID;
 use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::field_row::FieldRowNode;
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
-use jackdaw_panels::tree::DockTree;
+use jackdaw_panels::DockView;
 use jackdaw_scene_types::{
     LayerTerrainMatch, PropertyValue, Tilemap, TilemapLayer, TilemapLayerKind,
 };
@@ -293,8 +294,9 @@ fn a_terrain_layer_without_terrain_sets_explains_itself() {
         .expect("one hint button");
     app.world_mut().trigger(Activate { entity: hint });
     settle(&mut app);
-    let opened = (app.world().resource::<DockTree>().tabs())
-        .any(|(_, tab)| tab.payload.as_deref() == Some("plain.tileset.bsn"));
+    let opened = DockView::of(app.world())
+        .and_then(|dock| dock.document_tab(TILESET_WINDOW_ID, "plain.tileset.bsn"))
+        .is_some();
     assert!(opened, "the hint opens the tileset");
 }
 

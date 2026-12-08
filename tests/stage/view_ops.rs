@@ -53,23 +53,12 @@ fn select(app: &mut App, entities: &[Entity]) {
 
 /// A viewport panel in front in 2D, which is what lets Home mean the canvas.
 fn front_2d(app: &mut App) {
-    use jackdaw_panels::{
-        area::{DockAreaStyle, DockTabContent},
-        tree::{DockLeaf, DockNode, DockTree},
-    };
-    let mut tree = DockTree::new();
-    let leaf = tree.insert(DockNode::Leaf(
-        DockLeaf::new("root", DockAreaStyle::TabBar)
-            .with_windows(vec![jackdaw::viewport::VIEWPORT_WINDOW_ID.into()]),
-    ));
-    tree.root = Some(leaf);
-    let tab = tree
-        .get(leaf)
-        .and_then(|node| node.as_leaf())
-        .expect("a leaf")
-        .windows[0]
-        .id;
-    *app.world_mut().resource_mut::<DockTree>() = tree;
+    let layout = jackdaw_panels::LayoutGroup::new("root", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
+    let tabs =
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
+    let marker = jackdaw_panels::DockView::of(app.world())
+        .and_then(|dock| dock.content_marker(tabs[0]))
+        .expect("the viewport tab");
     let three_d = app.world_mut().spawn_empty().id();
     let two_d = app.world_mut().spawn_empty().id();
     app.world_mut().spawn((
@@ -79,10 +68,7 @@ fn front_2d(app: &mut App) {
             three_d,
             two_d,
         },
-        DockTabContent {
-            window_id: jackdaw::viewport::VIEWPORT_WINDOW_ID.to_string(),
-            tab_id: tab,
-        },
+        marker,
     ));
     settle(app);
 }
