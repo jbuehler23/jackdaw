@@ -1329,21 +1329,27 @@ fn spawn_varieties(
         );
         let tint = variety.tint;
         commands
-            .spawn((
-                jackdaw_feathers::color_picker::color_picker(
-                    jackdaw_feathers::color_picker::ColorPickerProps::new()
-                        .with_color([tint[0], tint[1], tint[2], 1.0]),
-                ),
+            .spawn_scene(jackdaw_feathers::color_picker::color_picker(Color::srgb(
+                tint[0], tint[1], tint[2],
+            )))
+            .insert((
                 Tooltip::title("Tint")
                     .with_description("Multiplied into the layer's foot and tip colours"),
                 Hovered::default(),
                 ChildOf(dials),
             ))
             .observe(
-                move |event: On<jackdaw_feathers::color_picker::ColorPickerChangeEvent>,
+                move |event: On<jackdaw_feathers::color_picker::ColorPickerEdit>,
                       mut commands: Commands| {
-                    let [r, g, b, _] = event.color;
-                    set_variety_field(&mut commands, index, "tint", format!("{r},{g},{b}"));
+                    let Srgba {
+                        red, green, blue, ..
+                    } = event.color.to_srgba();
+                    set_variety_field(
+                        &mut commands,
+                        index,
+                        "tint",
+                        format!("{red},{green},{blue}"),
+                    );
                 },
             );
     }
@@ -1474,23 +1480,24 @@ fn spawn_detail_color(
         .id();
     spawn_hint(commands, row, label);
     commands
-        .spawn((
-            jackdaw_feathers::color_picker::color_picker(
-                jackdaw_feathers::color_picker::ColorPickerProps::new()
-                    .with_color([color[0], color[1], color[2], 1.0]),
-            ),
+        .spawn_scene(jackdaw_feathers::color_picker::color_picker(Color::srgb(
+            color[0], color[1], color[2],
+        )))
+        .insert((
             Tooltip::title(label.to_string()).with_description(tooltip.to_string()),
             Hovered::default(),
             ChildOf(row),
         ))
         .observe(
-            move |event: On<jackdaw_feathers::color_picker::ColorPickerChangeEvent>,
+            move |event: On<jackdaw_feathers::color_picker::ColorPickerEdit>,
                   mut commands: Commands| {
-                let [r, g, b, _] = event.color;
+                let Srgba {
+                    red, green, blue, ..
+                } = event.color.to_srgba();
                 commands
                     .operator(TerrainDetailSetOp::ID)
                     .param("field", field)
-                    .param("value", format!("{r},{g},{b}"))
+                    .param("value", format!("{red},{green},{blue}"))
                     .settings(CallOperatorSettings {
                         creates_history_entry: false,
                         execution_context: ExecutionContext::Invoke,

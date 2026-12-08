@@ -191,6 +191,18 @@ fn apply_previewed_value(
     }
 }
 
+/// Put back `value`, the value a previewed gesture began from, and close the
+/// gesture without recording anything.
+pub(crate) fn field_edit_cancel(
+    world: &mut World,
+    type_path: &str,
+    field_path: &str,
+    value: &serde_json::Value,
+) {
+    field_edit_preview(world, type_path, field_path, value);
+    clear_field_edit_session(world, type_path, field_path);
+}
+
 /// Whether a field-edit gesture on `entity` is still open.
 pub(crate) fn field_edit_is_open(
     world: &World,

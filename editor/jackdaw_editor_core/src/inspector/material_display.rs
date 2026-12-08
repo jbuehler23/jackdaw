@@ -406,6 +406,7 @@ mod surface_card_tests {
         app.add_plugins(bevy::scene::ScenePlugin);
         app.init_asset::<StandardMaterial>();
         app.init_asset::<Font>();
+        app.init_asset::<Image>();
 
         let handle = app
             .world_mut()
@@ -417,32 +418,20 @@ mod surface_card_tests {
         fill_surface_card(app.world_mut(), body, handle);
         app.world_mut().flush();
 
-        // 4 numeric rows (Metallic, Roughness, Reflectance, IOR) plus 2 colour fields,
-        // each a row and the collapsed picker container under it.
+        // 4 numeric rows (Metallic, Roughness, Reflectance, IOR) plus 2 colour rows.
         let child_count = app
             .world()
             .get::<Children>(body)
             .map(Children::len)
             .unwrap_or(0);
-        assert_eq!(child_count, 8, "expected 8 direct children under the body");
+        assert_eq!(child_count, 6, "expected 6 direct children under the body");
 
-        // Both pickers start closed: each is taller than the rest of the section
-        // together.
-        let closed = app
-            .world()
-            .get::<Children>(body)
-            .map(|children| {
-                children
-                    .iter()
-                    .filter(|&child| {
-                        app.world()
-                            .get::<Node>(child)
-                            .is_some_and(|node| node.display == Display::None)
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        assert_eq!(closed, 2, "both colour pickers start collapsed");
+        let open_pickers = app
+            .world_mut()
+            .query_filtered::<(), With<bevy::feathers::controls::FeathersMenuPopup>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(open_pickers, 0, "both colour pickers start closed");
 
         // One MaterialFieldMarker per color picker (2 total).
         let marker_count = app

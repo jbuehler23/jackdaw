@@ -72,6 +72,7 @@ fn escape_is_free(
     radial: Res<jackdaw_widgets::RadialMenuState>,
     recording: Res<crate::keybind_settings::KeybindRecordingState>,
     add_entity_picker: Query<(), With<crate::add_entity_picker::AddEntityPicker>>,
+    menu_popups: Query<(), With<bevy::ui_widgets::MenuPopup>>,
 ) -> bool {
     if selection.entities.is_empty() || guards.is_any_interaction_active() {
         return false;
@@ -92,6 +93,7 @@ fn escape_is_free(
     }
     if menu_bar.open_menu.is_some()
         || context_menu.menu_entity.is_some()
+        || !menu_popups.is_empty()
         || radial.open.is_some()
         || recording.is_recording()
     {

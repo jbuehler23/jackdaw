@@ -158,7 +158,6 @@ impl Plugin for InspectorPlugin {
                 .after(component_display::sync_inspector_to_selection)
                 .run_if(in_state(crate::AppState::Editor)),
         );
-        app.init_resource::<reflect_fields::OpenColorRows>();
         app.init_resource::<unavailable::UnavailableTypes>();
 
         let mut denylist = component_picker::PickerDenylist::default();
@@ -180,8 +179,7 @@ impl Plugin for InspectorPlugin {
             .add_observer(reflect_fields::on_numeric_value_change_f64)
             .add_observer(reflect_fields::mark_length_fields)
             .add_observer(reflect_fields::on_numeric_value_change_i64)
-            .add_observer(reflect_fields::on_color_plane_change)
-            .add_observer(reflect_fields::on_color_slider_change)
+            .add_observer(reflect_fields::on_color_picker_edit)
             .add_observer(val_field::on_val_number_change)
             .add_observer(val_field::on_val_unit_change)
             .add_observer(node_card::on_node_enum_change)
@@ -199,7 +197,6 @@ impl Plugin for InspectorPlugin {
             .add_observer(add_header::on_add_header_mount_added)
             .add_observer(add_header::on_material_new_click)
             .add_observer(asset_row::on_asset_row_button)
-            .add_systems(Update, reflect_fields::settle_released_color_drags)
             .add_systems(
                 Update,
                 (
@@ -431,6 +428,7 @@ pub fn field_edited_by(world: &World, widget: Entity) -> Option<(&str, &str)> {
     world
         .get::<FieldBinding>(widget)
         .map(|binding| (binding.type_path.as_str(), binding.field_path.as_str()))
+        .or_else(|| reflect_fields::color_field_edited_by(world, widget))
 }
 
 /// The component path and field path an enum field's variant picker edits,
