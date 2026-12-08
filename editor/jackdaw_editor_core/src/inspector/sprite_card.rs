@@ -3,7 +3,13 @@
 //! the pixels per unit its art was drawn at, its draw order, and how its image
 //! is sampled.
 
-use bevy::{ecs::system::SystemState, prelude::*, sprite::Anchor, ui_widgets::ValueChange};
+use bevy::{
+    ecs::system::SystemState,
+    feathers::controls::FeathersNumberInput,
+    prelude::*,
+    sprite::Anchor,
+    ui_widgets::{NumericValue, ValueChange},
+};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{
@@ -15,7 +21,7 @@ use jackdaw_feathers::{
     },
     field_row::{FieldRowProps, spawn_field_row},
     icons::{EditorFont, Icon, IconFont},
-    number_input::{NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue},
+    number_input::decimal_places,
 };
 
 use crate::commands::FieldWritten;
@@ -388,10 +394,10 @@ fn follow_anchor_write(
 fn spawn_ppu_row(commands: &mut Commands, body: Entity, source: Entity, ppu: f64) {
     let row = spawn_field_row(commands, body, FieldRowProps::new("Size from PPU"));
     let input = commands
-        .spawn_scene(bsn! { @ScrubNumberInput })
+        .spawn_scene(bsn! { @FeathersNumberInput })
         .insert((
-            ScrubNumberInputValue::F64(ppu),
-            NumberInputPrecision(3),
+            NumericValue::F64(ppu),
+            decimal_places(3),
             SpritePpuInput,
             ChildOf(row.control),
         ))
@@ -411,7 +417,7 @@ fn on_ppu_number(
     if inputs.contains(change.source) {
         commands
             .entity(change.source)
-            .insert(ScrubNumberInputValue::F64(change.value));
+            .insert(NumericValue::F64(change.value));
     }
 }
 
@@ -419,7 +425,7 @@ fn on_ppu_number(
 fn on_ppu_apply(
     click: On<ButtonClickEvent>,
     applies: Query<&SpritePpuApply>,
-    values: Query<&ScrubNumberInputValue>,
+    values: Query<&NumericValue>,
     proxies: Query<(), With<RemoteEntityProxy>>,
     mut commands: Commands,
 ) {
@@ -432,7 +438,7 @@ fn on_ppu_apply(
     let mut call = commands
         .operator(SpriteSetPixelsPerUnitOp::ID)
         .param("entity", apply.source);
-    if let Ok(ScrubNumberInputValue::F64(ppu)) = values.get(apply.input) {
+    if let Ok(NumericValue::F64(ppu)) = values.get(apply.input) {
         call = call.param("ppu", *ppu);
     }
     call.call();

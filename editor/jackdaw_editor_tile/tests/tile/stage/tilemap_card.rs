@@ -7,6 +7,7 @@ use crate::stage::tilemap_render::{TILESET, project_app, settle, spawn_map};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::ui_widgets::Activate;
+use bevy::ui_widgets::NumericValue;
 use jackdaw_api::prelude::*;
 use jackdaw_editor_tile::tile_tools::TileEditMode;
 use jackdaw_editor_tile::tilemap_card::{
@@ -15,7 +16,6 @@ use jackdaw_editor_tile::tilemap_card::{
 };
 use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::field_row::FieldRowNode;
-use jackdaw_feathers::number_input::ScrubNumberInputValue;
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_panels::tree::DockTree;
@@ -225,7 +225,7 @@ fn the_card_labels_are_words_and_the_cell_size_is_one_row() {
     let mut axes = Vec::new();
     let mut stack = vec![row];
     while let Some(entity) = stack.pop() {
-        if app.world().get::<ScrubNumberInputValue>(entity).is_some() {
+        if app.world().get::<NumericValue>(entity).is_some() {
             axes.push(entity);
         }
         if let Some(children) = app.world().get::<Children>(entity) {
@@ -247,8 +247,8 @@ fn the_card_labels_are_words_and_the_cell_size_is_one_row() {
     for axis in axes {
         assert!(
             matches!(
-                app.world().get::<ScrubNumberInputValue>(axis),
-                Some(ScrubNumberInputValue::I64(16))
+                app.world().get::<NumericValue>(axis),
+                Some(NumericValue::I64(16))
             ),
             "whole cells"
         );

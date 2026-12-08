@@ -273,11 +273,9 @@ pub(crate) fn try_field_edit_commit(
             Ok(edit) => edits.push(edit),
             Err(FieldEditSkip::Unchanged) => {
                 unchanged = true;
-                // A drag released where it began: the document is right, the
-                // entity still holds the drag's last tick.
-                if crate::play_sync::drag_is_open(world, target, type_path, field_path) {
-                    apply_previewed_value(world, target, type_path, field_path, new_json);
-                }
+                // A drag that ends or is cancelled where it began: the document
+                // is right, the entity may still hold the drag's last tick.
+                apply_previewed_value(world, target, type_path, field_path, new_json);
             }
             Err(FieldEditSkip::Previewed) => {
                 refused.get_or_insert(previewed(type_path));

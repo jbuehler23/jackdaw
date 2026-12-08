@@ -3,9 +3,11 @@
 
 use bevy::{
     ecs::system::SystemState,
+    feathers::controls::{FeathersNumberInput, HardLimit, SoftLimit},
+    input_focus::InputFocus,
     prelude::*,
     ui::{Checked, InteractionDisabled},
-    ui_widgets::ValueChange,
+    ui_widgets::{NumericValue, ValueChange},
 };
 use jackdaw_feathers::{
     combobox::{
@@ -13,9 +15,7 @@ use jackdaw_feathers::{
     },
     field_row::{FieldRowProps, spawn_field_row},
     icons::{EditorFont, Icon, IconFont},
-    number_input::{
-        HardLimit, NumberInputPrecision, ScrubNumberInput, ScrubNumberInputValue, SoftLimit,
-    },
+    number_input::{NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused},
     panel_card::{PanelCardCollapseState, PanelCardProps, spawn_panel_card},
     segmented,
 };
@@ -1073,10 +1073,10 @@ fn spawn_optional_number(
         ));
 
     let number = commands
-        .spawn_scene(bsn! { @ScrubNumberInput })
+        .spawn_scene(bsn! { @FeathersNumberInput })
         .insert((
-            ScrubNumberInputValue::F64(value.unwrap_or_default()),
-            NumberInputPrecision(if field.integer { 0 } else { RATIO_PRECISION }),
+            NumericValue::F64(value.unwrap_or_default()),
+            decimal_places(if field.integer { 0 } else { RATIO_PRECISION }),
             NodeOptionalInput(row.row),
             ChildOf(row.control),
         ))
@@ -1085,9 +1085,9 @@ fn spawn_optional_number(
     let low = *field.range.start();
     let high = *field.range.end();
     if field.integer {
-        commands.entity(number).insert(HardLimit::f64(low..high));
+        commands.entity(number).insert(HardLimit::f64(low..=high));
     } else {
-        commands.entity(number).insert(SoftLimit::f64(low..high));
+        commands.entity(number).insert(SoftLimit::f64(low..=high));
     }
     if value.is_none() {
         commands.entity(number).insert(InteractionDisabled);
@@ -1132,11 +1132,15 @@ fn sync_optional_widgets(world: &mut World, root: Entity) {
         .filter(|(_, input)| input.0 == root)
         .map(|(entity, _)| entity)
         .collect();
+    let focus = world.get_resource::<InputFocus>().and_then(InputFocus::get);
     for input in inputs {
+        let editing = is_scrubbing_or_focused(world, input, focus);
         let Ok(mut entity) = world.get_entity_mut(input) else {
             continue;
         };
-        entity.insert(ScrubNumberInputValue::F64(value.unwrap_or_default()));
+        if !editing {
+            entity.insert(NumericValue::F64(value.unwrap_or_default()));
+        }
         if value.is_some() {
             entity.remove::<InteractionDisabled>();
         } else {
@@ -1163,21 +1167,24 @@ pub(crate) fn on_optional_number_change(
     inputs: Query<&NodeOptionalInput>,
     rows: Query<&NodeOptionalNumber>,
     remote_proxies: RemoteProxies,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
     let source = event.source;
     let Ok(input) = inputs.get(source) else {
         return;
     };
+    let is_final = match edits.read(source, event.value, event.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
+    };
     let root = input.0;
     if card_edit_skipped(rows.get(root).ok().map(|row| row.source), &remote_proxies) {
         return;
     }
     let value = event.value;
-    let is_final = event.is_final;
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::F64(value));
+    commands.entity(source).insert(NumericValue::F64(value));
     commands.queue(move |world: &mut World| {
         let Some(mut state) = world.get_mut::<NodeOptionalNumber>(root) else {
             return;

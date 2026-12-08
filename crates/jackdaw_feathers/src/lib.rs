@@ -57,7 +57,8 @@ impl Plugin for EditorFeathersPlugin {
             text_edit::plugin,
             variant_edit::plugin,
             toast::plugin,
-            number_input::ScrubNumberInputPlugin,
+            number_input::plugin,
+            number_input::NumberInputUnitsPlugin,
         ));
         app.add_plugins((
             tooltip::TooltipPlugin,

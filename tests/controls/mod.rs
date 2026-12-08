@@ -8,6 +8,7 @@ mod comboboxes;
 mod context_menus;
 mod lists_and_scroll;
 mod menu_bar_clicks;
+mod number_fields;
 mod operator_tabs;
 mod panel_cards;
 mod popovers;

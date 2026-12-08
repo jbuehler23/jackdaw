@@ -8,7 +8,8 @@ use bevy::{
         controls::{
             ColorChannel, ColorPlaneValue, ColorSwatchValue, FeathersCheckbox, FeathersColorPlane,
             FeathersColorSlider, FeathersColorSwatch, FeathersListRow, FeathersListView,
-            FeathersListViewProps, FeathersTextInput, FeathersTextInputContainer, SliderBaseColor,
+            FeathersListViewProps, FeathersNumberInput, FeathersTextInput,
+            FeathersTextInputContainer, NumberInputStep, SliderBaseColor,
         },
         theme::ThemedText,
     },
@@ -19,15 +20,14 @@ use bevy::{
     reflect::ReflectRef,
     text::{EditableText, TextEdit},
     ui::Checked,
-    ui_widgets::{Checkbox, SliderValue, ValueChange, observe},
+    ui_widgets::{Checkbox, NumericValue, SliderValue, ValueChange, observe},
 };
 use jackdaw_feathers::{
     button::{ButtonProps, ButtonSize, ButtonVariant, button},
     combobox::{ComboBoxChangeEvent, ComboBoxSelectedIndex, combobox_with_selected},
     icons::Icon,
     number_input::{
-        NumberInputPrecision, NumberInputStep, ScrubNumberInput, ScrubNumberInputValue,
-        is_scrubbing_or_focused,
+        NumberEdit, NumberEdits, decimal_places, is_scrubbing_or_focused, whole_numbers,
     },
     tokens,
     tooltip::Tooltip,
@@ -37,9 +37,8 @@ use jackdaw_feathers::{
 // the X/Y/Z label are drawn by the number input widget itself.
 use bevy::feathers::tokens as feathers_tokens;
 
-/// Decimal places shown for drag-scrub float fields. Also seeds
-/// `NumberInputPrecision`, which the scrubber uses to round during a drag
-/// and to derive drag speed.
+/// Decimal places shown for drag-scrub float fields, which the widget also
+/// rounds a drag to and derives drag speed from.
 const NUMERIC_DISPLAY_PRECISION: i32 = 2;
 
 /// Rows a list or array field spawns before it summarises the rest. Every row
@@ -53,17 +52,6 @@ pub(super) const MAX_LIST_ROWS: usize = 32;
 fn round_numeric_display(value: f64) -> f64 {
     let factor = 10f64.powi(NUMERIC_DISPLAY_PRECISION);
     (value * factor).round() / factor
-}
-
-/// Read a [`ScrubNumberInputValue`] as an `f64` regardless of variant. The
-/// widget's own `as_f64` is private, so the inspector reads the public variants.
-fn scrub_value_as_f64(value: &ScrubNumberInputValue) -> f64 {
-    match value {
-        ScrubNumberInputValue::F32(v) => *v as f64,
-        ScrubNumberInputValue::F64(v) => *v,
-        ScrubNumberInputValue::I32(v) => *v as f64,
-        ScrubNumberInputValue::I64(v) => *v as f64,
-    }
 }
 
 use super::{FieldBinding, InspectorFieldRow, LengthField, MAX_REFLECT_DEPTH};
@@ -1215,8 +1203,9 @@ fn spawn_vec2_row(
     if integer {
         for (axis, value) in [(x, vec2.x), (y, vec2.y)] {
             commands.entity(axis).insert((
-                ScrubNumberInputValue::I64(value as i64),
+                NumericValue::I64(value as i64),
                 NumberInputStep(1.0),
+                whole_numbers(),
             ));
         }
     }
@@ -1340,11 +1329,11 @@ fn spawn_axis_input(
     disabled: bool,
 ) -> Entity {
     // One float input per vector component. The widget draws the colored sigil
-    // stripe and the X/Y/Z/W label; `ScrubNumberInputValue::F64` holds the
+    // stripe and the X/Y/Z/W label; `NumericValue::F64` holds the
     // component value. The `FieldBinding` carries the `.x`/`.y`/`.z`/`.w`
     // subfield path, so `on_numeric_value_change_f64` writes back the component.
     let mut field = commands.spawn_scene(bsn! {
-        @ScrubNumberInput { @sigil_color: {sigil_color}, @label_text: {label} }
+        @FeathersNumberInput { @sigil_color: {sigil_color}, @label_text: {label} }
     });
     field.insert((
         FieldBinding {
@@ -1353,8 +1342,8 @@ fn spawn_axis_input(
             field_path,
         },
         ChildOf(parent),
-        ScrubNumberInputValue::F64(round_numeric_display(value)),
-        NumberInputPrecision(NUMERIC_DISPLAY_PRECISION),
+        NumericValue::F64(round_numeric_display(value)),
+        decimal_places(NUMERIC_DISPLAY_PRECISION),
     ));
     if disabled {
         field.insert(bevy::ui::InteractionDisabled);
@@ -2241,7 +2230,7 @@ fn spawn_numeric_input(
     type_path: &str,
     is_integer: bool,
 ) {
-    let mut field = commands.spawn_scene(bsn! { @ScrubNumberInput });
+    let mut field = commands.spawn_scene(bsn! { @FeathersNumberInput });
     field.insert((
         FieldBinding {
             source_entity,
@@ -2254,13 +2243,14 @@ fn spawn_numeric_input(
     // `CollisionLayers::filters` would round through `f32` on commit.
     if is_integer {
         field.insert((
-            ScrubNumberInputValue::I64(value as i64),
+            NumericValue::I64(value as i64),
             NumberInputStep(1.0),
+            whole_numbers(),
         ));
     } else {
         field.insert((
-            ScrubNumberInputValue::F64(round_numeric_display(value)),
-            NumberInputPrecision(NUMERIC_DISPLAY_PRECISION),
+            NumericValue::F64(round_numeric_display(value)),
+            decimal_places(NUMERIC_DISPLAY_PRECISION),
         ));
     }
 }
@@ -2754,7 +2744,7 @@ pub(crate) fn format_partial_reflect_value(value: &dyn PartialReflect) -> String
 /// Handle `ValueChange<String>` for inspector string fields. The committed
 /// text is stored as a JSON string, The event fires on the text entry, so the field
 /// binding is found by walking up to its container. Numeric and
-/// vector-component fields go through `ScrubNumberInput` and its
+/// vector-component fields go through `FeathersNumberInput` and its
 /// `on_numeric_value_change_*` observers instead.
 pub(crate) fn on_text_edit_commit(
     event: On<ValueChange<String>>,
@@ -2830,15 +2820,15 @@ fn apply_field_value_live(
 }
 
 /// Write path for float drag-scrub fields. The widget emits
-/// `ValueChange<f64>` on every drag tick with `is_final == false`, and once
-/// on drag-end, Enter, or blur with `is_final == true`, but never
-/// self-updates its value. This re-inserts `ScrubNumberInputValue` to move
-/// the display, applies live to the ECS each tick, and pushes the
-/// undo-backed `SetBsnField` only on the final event, giving one undo entry
-/// per drag.
+/// `ValueChange<f64>` on every drag tick and on drag end, Enter and blur, but
+/// never self-updates its value. This re-inserts `NumericValue` to move the
+/// display, applies live to the ECS each tick, and pushes the undo-backed
+/// `SetBsnField` only for what [`NumberEdits`] reads as a commit, giving one
+/// undo entry per drag.
 pub(crate) fn on_numeric_value_change_f64(
     event: On<ValueChange<f64>>,
     bindings: Query<(&FieldBinding, Has<LengthField>)>,
+    edits: NumberEdits,
     mut commands: Commands,
     remote_proxies: Query<(), With<crate::remote_mode::RemoteEntityProxy>>,
 ) {
@@ -2853,13 +2843,15 @@ pub(crate) fn on_numeric_value_change_f64(
     let tp = binding.type_path.clone();
     let path = binding.field_path.clone();
     let value = event.value;
-    let is_final = event.is_final;
+    let is_final = match edits.read(source, value, event.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
+    };
 
     // The widget does not self-update its value; re-insert it so the field
     // tracks the drag.
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::F64(value));
+    commands.entity(source).insert(NumericValue::F64(value));
 
     commands.queue(move |world: &mut World| {
         let stored = if length {
@@ -2880,7 +2872,7 @@ pub(crate) fn on_numeric_value_change_f64(
 /// the project's length unit, and show its value in that unit.
 pub(crate) fn mark_length_fields(
     add: On<Add<FieldBinding>>,
-    bindings: Query<&FieldBinding, With<ScrubNumberInputValue>>,
+    bindings: Query<&FieldBinding, With<NumericValue>>,
     mut commands: Commands,
 ) {
     let field = add.event_target();
@@ -2904,9 +2896,7 @@ pub(crate) fn mark_length_fields(
         if scale != 1.0
             && let Ok(mut field) = world.get_entity_mut(field)
         {
-            field.insert(ScrubNumberInputValue::F64(round_numeric_display(
-                stored * scale,
-            )));
+            field.insert(NumericValue::F64(round_numeric_display(stored * scale)));
         }
     });
 }
@@ -2933,6 +2923,7 @@ fn stored_f64(world: &World, entity: Entity, type_path: &str, field_path: &str) 
 pub(crate) fn on_numeric_value_change_i64(
     event: On<ValueChange<i64>>,
     bindings: Query<&FieldBinding>,
+    edits: NumberEdits,
     mut commands: Commands,
     remote_proxies: Query<(), With<crate::remote_mode::RemoteEntityProxy>>,
 ) {
@@ -2947,13 +2938,15 @@ pub(crate) fn on_numeric_value_change_i64(
     let tp = binding.type_path.clone();
     let path = binding.field_path.clone();
     let value = event.value;
-    let is_final = event.is_final;
+    let is_final = match edits.read(source, value as f64, event.is_final) {
+        NumberEdit::Preview => false,
+        NumberEdit::Commit => true,
+        NumberEdit::Ignore => return,
+    };
 
     // The widget does not self-update its value; re-insert it so the field
     // tracks the drag.
-    commands
-        .entity(source)
-        .insert(ScrubNumberInputValue::I64(value));
+    commands.entity(source).insert(NumericValue::I64(value));
 
     let value_str = format!("{value}");
     commands.queue(move |world: &mut World| {
@@ -3057,19 +3050,19 @@ pub(crate) fn refresh_inspector_fields(
     let type_registry = world.resource::<AppTypeRegistry>().clone();
     let registry = type_registry.read();
 
-    // Collect drag-scrub binding info: the `ScrubNumberInput` root entity and
+    // Collect drag-scrub binding info: the `FeathersNumberInput` root entity and
     // its current value. This covers scalar numeric fields and the per-axis
-    // vector component inputs (both carry `ScrubNumberInput` + `FieldBinding`).
+    // vector component inputs (both carry `FeathersNumberInput` + `FieldBinding`).
     // Refresh re-inserts the value when the reflected ECS value diverges, as
     // after an undo/redo, gizmo edit, or external edit.
     let length_scale = f64::from(crate::world_units::length_scale(world, primary));
-    let mut scrub_lookups: Vec<(Entity, String, String, ScrubNumberInputValue, f64)> = Vec::new();
+    let mut scrub_lookups: Vec<(Entity, String, String, NumericValue, f64)> = Vec::new();
     let mut scrub_query = world.query_filtered::<(
         Entity,
         &FieldBinding,
-        &ScrubNumberInputValue,
+        &NumericValue,
         Has<LengthField>,
-    ), With<ScrubNumberInput>>();
+    ), With<FeathersNumberInput>>();
     for (entity, binding, value, length) in scrub_query.iter(world) {
         if binding.source_entity == primary {
             scrub_lookups.push((
@@ -3143,7 +3136,7 @@ pub(crate) fn refresh_inspector_fields(
         return;
     }
 
-    let mut scrub_updates: Vec<(Entity, ScrubNumberInputValue)> = Vec::new();
+    let mut scrub_updates: Vec<(Entity, NumericValue)> = Vec::new();
     let mut bool_updates: Vec<(Entity, bool)> = Vec::new();
     let Ok(entity_ref) = world.get_entity(primary) else {
         return;
@@ -3169,14 +3162,13 @@ pub(crate) fn refresh_inspector_fields(
         // exactly; everything else is treated as `F64` and compared with the
         // display epsilon.
         let update = match current {
-            ScrubNumberInputValue::I64(cur) => {
+            NumericValue::I64(cur) => {
                 let new_i = value.round() as i64;
-                (new_i != *cur).then_some(ScrubNumberInputValue::I64(new_i))
+                (new_i != *cur).then_some(NumericValue::I64(new_i))
             }
             _ => {
                 let new_f = round_numeric_display(value);
-                ((new_f - scrub_value_as_f64(current)).abs() > 0.005)
-                    .then_some(ScrubNumberInputValue::F64(new_f))
+                ((new_f - current.as_f64()).abs() > 0.005).then_some(NumericValue::F64(new_f))
             }
         };
         if let Some(update) = update {
@@ -3240,7 +3232,7 @@ pub(crate) fn refresh_inspector_fields(
         world.entity_mut(entity).insert(ShownFieldText(text));
     }
 
-    // Apply drag-scrub updates by re-inserting `ScrubNumberInputValue`; the
+    // Apply drag-scrub updates by re-inserting `NumericValue`; the
     // widget's own insert observer repaints the text. Skip while the user is
     // mid-scrub or typing in the field so the refresh never clobbers an
     // in-progress edit.
