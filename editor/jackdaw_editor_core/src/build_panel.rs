@@ -11,7 +11,6 @@ use jackdaw_api::{
 };
 use jackdaw_feathers::icons::{EditorFont, Icon};
 use jackdaw_feathers::tokens;
-use jackdaw_panels::tree::DockTree;
 
 use crate::build_status::{BuildState, BuildStatus};
 use crate::scrolling_log::{self, ScrollingLog, ScrollingLogProps};
@@ -289,7 +288,7 @@ fn reset_build_focus(mut focus: ResMut<BuildPanelFocus>, status: Option<ResMut<B
 /// Game panel in front, which says when it fails.
 fn auto_focus_build_panel(
     build_status: Res<BuildStatus>,
-    mut tree: ResMut<DockTree>,
+    mut commands: Commands,
     mut focus: ResMut<BuildPanelFocus>,
     mut session: Option<NonSendMut<crate::pie::PieSession>>,
     instances: Option<Res<crate::pie::PieInstances>>,
@@ -299,7 +298,7 @@ fn auto_focus_build_panel(
         return;
     }
     let Some(session) = session.as_mut() else {
-        return surface_build_panel(&build_status, &mut tree, &mut focus);
+        return surface_build_panel(&build_status, &mut commands, &mut focus);
     };
     let launch_build = match &build_status.state {
         BuildState::Failed { .. } => std::mem::take(&mut session.launch_build_failure_unseen),
@@ -312,7 +311,7 @@ fn auto_focus_build_panel(
         window_mode.as_deref().copied(),
     ) == crate::pie::PieWindowMode::Embedded;
     if !(launch_build && embedded) {
-        surface_build_panel(&build_status, &mut tree, &mut focus);
+        surface_build_panel(&build_status, &mut commands, &mut focus);
     }
 }
 
@@ -320,7 +319,7 @@ fn auto_focus_build_panel(
 /// project opened.
 fn surface_build_panel(
     build_status: &BuildStatus,
-    tree: &mut DockTree,
+    commands: &mut Commands,
     focus: &mut BuildPanelFocus,
 ) {
     let surface = match &build_status.state {
@@ -332,25 +331,9 @@ fn surface_build_panel(
         _ => false,
     };
     if surface {
-        activate_build_tab(tree);
-    }
-}
-
-/// Make the Build panel the active tab in whichever dock leaf holds it.
-fn activate_build_tab(tree: &mut DockTree) {
-    let Some(leaf_id) = tree.find_leaf_with_window(BUILD_WINDOW_ID) else {
-        return;
-    };
-    let tab = tree
-        .get(leaf_id)
-        .and_then(|node| node.as_leaf())
-        .and_then(|leaf| {
-            leaf.tabs()
-                .find(|(id, _)| *id == BUILD_WINDOW_ID)
-                .map(|(_, tab)| tab)
+        commands.queue(|world: &mut World| {
+            jackdaw_panels::dock::front_window(world, BUILD_WINDOW_ID);
         });
-    if let Some(tab) = tab {
-        tree.set_active(leaf_id, tab);
     }
 }
 

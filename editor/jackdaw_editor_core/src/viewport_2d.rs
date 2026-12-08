@@ -2254,8 +2254,7 @@ pub struct FrontedViewport<'w, 's> {
     hosts: Query<'w, 's, &'static Viewport2dPanelHost>,
     hover_map: Res<'w, HoverMap>,
     parents: Query<'w, 's, &'static ChildOf>,
-    tree: Res<'w, jackdaw_panels::tree::DockTree>,
-    contents: Query<'w, 's, (Entity, &'static jackdaw_panels::area::DockTabContent)>,
+    dock: jackdaw_panels::Dock<'w, 's>,
     viewports: Query<'w, 's, &'static crate::viewport_host::ViewportHost>,
 }
 
@@ -2265,13 +2264,8 @@ impl FrontedViewport<'_, '_> {
         self.hosts
             .iter()
             .any(|host| entity_is_hovered(host.area, &self.hover_map, &self.parents))
-            || focused_viewport_mode(
-                &self.hover_map,
-                &self.parents,
-                &self.tree,
-                &self.contents,
-                &self.viewports,
-            ) == Some(crate::viewport_host::ViewportMode::TwoD)
+            || focused_viewport_mode(&self.hover_map, &self.parents, &self.dock, &self.viewports)
+                == Some(crate::viewport_host::ViewportMode::TwoD)
     }
 
     /// Whether the 3D world is what the user is looking at: anything but the
@@ -2294,7 +2288,8 @@ impl FrontedViewport<'_, '_> {
         if !self.is_two_d() {
             return None;
         }
-        fronted_viewport_hosts(&self.tree, &self.contents)
+        (self.dock)
+            .fronted_contents(crate::viewport::VIEWPORT_WINDOW_ID)
             .find_map(|entity| self.hosts.get(entity).ok())
     }
 }
@@ -2317,14 +2312,14 @@ pub fn three_d_world_is_current(viewport: FrontedViewport) -> bool {
 pub(crate) fn focused_viewport_mode(
     hover_map: &HoverMap,
     parents: &Query<&ChildOf>,
-    tree: &jackdaw_panels::tree::DockTree,
-    contents: &Query<(Entity, &jackdaw_panels::area::DockTabContent)>,
+    dock: &jackdaw_panels::Dock,
     viewports: &Query<&crate::viewport_host::ViewportHost>,
 ) -> Option<crate::viewport_host::ViewportMode> {
-    if let Some(mode) = hovered_viewport_mode(hover_map, parents, contents, viewports) {
+    if let Some(mode) = hovered_viewport_mode(hover_map, parents, dock, viewports) {
         return Some(mode);
     }
-    let mut fronted = fronted_viewport_hosts(tree, contents)
+    let mut fronted = dock
+        .fronted_contents(crate::viewport::VIEWPORT_WINDOW_ID)
         .filter_map(|entity| viewports.get(entity).ok().map(|host| host.mode));
     let first = fronted.next()?;
     fronted.all(|mode| mode == first).then_some(first)
@@ -2334,7 +2329,7 @@ pub(crate) fn focused_viewport_mode(
 fn hovered_viewport_mode(
     hover_map: &HoverMap,
     parents: &Query<&ChildOf>,
-    contents: &Query<(Entity, &jackdaw_panels::area::DockTabContent)>,
+    dock: &jackdaw_panels::Dock,
     viewports: &Query<&crate::viewport_host::ViewportHost>,
 ) -> Option<crate::viewport_host::ViewportMode> {
     hover_map
@@ -2348,34 +2343,10 @@ fn hovered_viewport_mode(
                 parents.get(*entity).ok().map(ChildOf::parent)
             })
             .find_map(|ancestor| {
-                contents
-                    .contains(ancestor)
+                dock.is_content(ancestor)
                     .then(|| viewports.get(ancestor).ok().map(|host| host.mode))
             })
             .flatten()
-        })
-}
-
-/// The content entity of every viewport panel whose tab is the active one
-/// in its dock leaf.
-fn fronted_viewport_hosts<'a>(
-    tree: &'a jackdaw_panels::tree::DockTree,
-    contents: &'a Query<(Entity, &jackdaw_panels::area::DockTabContent)>,
-) -> impl Iterator<Item = Entity> + 'a {
-    tree.leaves()
-        .filter_map(|(_, leaf)| {
-            let active = leaf.active?;
-            leaf.windows
-                .iter()
-                .find(|tab| tab.id == active)
-                .filter(|tab| tab.window_id == crate::viewport::VIEWPORT_WINDOW_ID)
-                .map(|tab| tab.id)
-        })
-        .flat_map(move |tab| {
-            contents
-                .iter()
-                .filter(move |(_, content)| content.tab_id == tab)
-                .map(|(entity, _)| entity)
         })
 }
 

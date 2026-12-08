@@ -1,5 +1,6 @@
 pub mod add_window_popup;
 pub mod area;
+pub mod dock;
 pub mod drag;
 pub mod layout;
 pub mod reconcile;
@@ -15,6 +16,7 @@ pub use area::{
     ActiveDockWindow, DockArea, DockAreaStyle, DockTab, DockTabBar, DockTabContent, DockWindow,
     IconFontHandle,
 };
+pub use dock::{Dock, DockView, PanelTab};
 pub use layout::{AreaState, LayoutState};
 pub use registry::{DockWindowBuildFn, DockWindowDescriptor, WindowRegistry};
 pub use sidebar::{DockSidebarContainer, DockSidebarIcon};

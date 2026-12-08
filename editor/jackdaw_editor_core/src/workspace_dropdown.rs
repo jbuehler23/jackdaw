@@ -22,7 +22,7 @@ use jackdaw_feathers::button::{ButtonClickEvent, ButtonProps, ButtonVariant, but
 use jackdaw_feathers::icons::{EditorFont, Icon, IconFont};
 use jackdaw_feathers::tokens;
 use jackdaw_localization::LocalizedText;
-use jackdaw_panels::tree::DockTree;
+use jackdaw_panels::Dock;
 use jackdaw_panels::workspace::{WorkspaceChanged, WorkspaceRegistry, WorkspaceTab};
 use jackdaw_panels::workspace_tabs::{AddWorkspaceButton, WorkspaceTabLabel, add_workspace};
 
@@ -523,10 +523,10 @@ fn on_add_workspace_row_click(
     click: On<ButtonClickEvent>,
     rows: Query<(), With<AddWorkspaceButton>>,
     mut registry: ResMut<WorkspaceRegistry>,
-    tree: Res<DockTree>,
+    dock: Dock,
     mut commands: Commands,
 ) {
     if rows.contains(click.entity) {
-        add_workspace(&mut registry, &tree, &mut commands);
+        add_workspace(&mut registry, dock.view(), &mut commands);
     }
 }

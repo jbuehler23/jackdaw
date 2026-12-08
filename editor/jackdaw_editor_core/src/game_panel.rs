@@ -11,7 +11,7 @@ use jackdaw_api::prelude::*;
 use jackdaw_feathers::button::{ButtonOperatorCall, ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::tokens;
 
-use jackdaw_panels::tree::{DockTree, NodeId, TabId};
+use jackdaw_panels::{DockView, PanelTab};
 
 use crate::game_panel_header::chip_node;
 use crate::live_frame::LiveFrameStream;
@@ -74,7 +74,7 @@ pub struct GameNoSignalChip;
 struct GamePanelSurfaced {
     shown: bool,
     failed: bool,
-    previous: Option<(NodeId, TabId)>,
+    previous: Option<PanelTab>,
 }
 
 /// Letterboxed (contain-fit) display size and top-left offset for a stream
@@ -572,13 +572,13 @@ fn surface_game_panel_on_play(world: &mut World) {
     else {
         return;
     };
-    if !world.contains_resource::<DockTree>() {
+    if DockView::of(world).is_none() {
         return;
     }
     if running && !embedded && shown {
         *world.resource_mut::<GamePanelSurfaced>() = GamePanelSurfaced::default();
     } else if running && embedded && (!shown || held) {
-        let previous = front_tab_beside_game(world.resource::<DockTree>());
+        let previous = DockView::of(world).and_then(front_tab_beside_game);
         crate::open_window_in_default_area_if_absent(world, GAME_WINDOW_ID);
         let mut surfaced = world.resource_mut::<GamePanelSurfaced>();
         if !shown {
@@ -590,32 +590,20 @@ fn surface_game_panel_on_play(world: &mut World) {
         world.resource_mut::<GamePanelSurfaced>().failed = true;
     } else if !running && shown {
         let previous = std::mem::take(&mut *world.resource_mut::<GamePanelSurfaced>()).previous;
-        let mut tree = world.resource_mut::<DockTree>();
-        if let Some((leaf, tab)) = previous
-            && front_window(&tree, leaf).as_deref() == Some(GAME_WINDOW_ID)
+        if let Some(tab) = previous
+            && DockView::of(world).and_then(|dock| dock.window_of(dock.group_front(tab)?))
+                == Some(GAME_WINDOW_ID)
         {
-            tree.set_active(leaf, tab);
+            jackdaw_panels::dock::activate(world, tab);
         }
     }
 }
 
-/// The dock leaf holding the Game panel and the tab in front of it, when
-/// that tab is another window's.
-fn front_tab_beside_game(tree: &DockTree) -> Option<(NodeId, TabId)> {
-    let leaf_id = tree.find_leaf_with_window(GAME_WINDOW_ID)?;
-    let leaf = tree.get(leaf_id)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .any(|(window, tab)| tab == active && window != GAME_WINDOW_ID)
-        .then_some((leaf_id, active))
-}
-
-/// The window whose tab is in front of `leaf`.
-fn front_window(tree: &DockTree, leaf: NodeId) -> Option<String> {
-    let leaf = tree.get(leaf)?.as_leaf()?;
-    let active = leaf.active?;
-    leaf.tabs()
-        .find_map(|(window, tab)| (tab == active).then(|| window.to_string()))
+/// The tab in front of the Game panel's group, when that tab is another
+/// window's.
+fn front_tab_beside_game(dock: DockView) -> Option<PanelTab> {
+    let front = dock.group_front(dock.window_tab(GAME_WINDOW_ID)?)?;
+    (dock.window_of(front) != Some(GAME_WINDOW_ID)).then_some(front)
 }
 
 /// Letterbox the frame image inside the surface.
