@@ -2386,6 +2386,7 @@ fn reset_layout(world: &mut World) {
     build_default_tree(world);
     jackdaw_panels::reconcile::reconcile(world);
     sync_active_workspace_from_live_tree(world);
+    game_panel::forget_tab_behind_game(world);
 }
 
 fn sync_active_workspace_from_live_tree(world: &mut World) {

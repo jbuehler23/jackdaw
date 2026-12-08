@@ -9,7 +9,8 @@ use crate::area::{DockAreaStyle, DockTabContent};
 use crate::registry::WindowRegistry;
 use crate::tree::{DockNode, DockTree, NodeId, TabId};
 
-/// A tab in the editor dock. Stable while the tab exists and never reused.
+/// A tab in one dock layout. Stable while the tab exists and never reused
+/// within that layout; another workspace's layout may use the same id.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PanelTab(TabId);
 
@@ -95,6 +96,12 @@ impl<'a> DockView<'a> {
     /// Whether `tab` is the one shown in its group.
     pub fn is_in_front(self, tab: PanelTab) -> bool {
         self.group_front(tab) == Some(tab)
+    }
+
+    /// The tab in front of the group holding `window_id`, when it shows another window.
+    pub fn front_beside(self, window_id: &str) -> Option<PanelTab> {
+        let front = self.group_front(self.window_tab(window_id)?)?;
+        (self.window_of(front) != Some(window_id)).then_some(front)
     }
 }
 
@@ -212,17 +219,14 @@ pub fn open_window(world: &mut World, window_id: &str) -> Option<PanelTab> {
     tree.add_tab(target, window_id).map(PanelTab)
 }
 
-/// Open a new tab of `window_id` showing the document `payload`, labelled `title`.
-pub fn open_document(
-    world: &mut World,
-    window_id: &str,
-    payload: &str,
-    title: Option<String>,
-) -> Option<PanelTab> {
+/// Open a new tab of `window_id` showing the document `payload`, titled with its file name.
+pub fn open_document(world: &mut World, window_id: &str, payload: &str) -> Option<PanelTab> {
     let tab = open_window(world, window_id)?;
     let mut tree = world.get_resource_mut::<DockTree>()?;
     let entry = tree.tab_mut(tab.0)?;
-    entry.title = title;
+    entry.title = std::path::Path::new(payload)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
     entry.payload = Some(payload.to_string());
     Some(tab)
 }
@@ -412,13 +416,8 @@ mod tests {
     #[test]
     fn a_document_tab_carries_its_payload_and_is_found_by_it() {
         let mut world = world_with_two_groups();
-        let opened = open_document(
-            &mut world,
-            "tileset",
-            "tiles/grass.tileset.ron",
-            Some("grass".to_string()),
-        )
-        .expect("a new tab");
+        let opened =
+            open_document(&mut world, "tileset", "tiles/grass.tileset.ron").expect("a new tab");
         let view = DockView::of(&world).expect("a dock");
         assert_eq!(view.payload_of(opened), Some("tiles/grass.tileset.ron"));
         assert_eq!(
@@ -431,7 +430,7 @@ mod tests {
                 .resource::<DockTree>()
                 .tab(opened.0)
                 .and_then(|t| t.title.clone()),
-            Some("grass".to_string())
+            Some("grass.tileset.ron".to_string())
         );
     }
 
@@ -444,6 +443,47 @@ mod tests {
         let view = DockView::of(&world).expect("a dock");
         assert_eq!(view.window_of(inspector), None);
         assert!(view.is_in_front(tab(&world, "game")));
+    }
+
+    #[test]
+    fn front_beside_names_the_other_window_in_front_of_a_windows_group() {
+        let mut world = world_with_two_groups();
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.front_beside("game"), Some(tab(&world, "inspector")));
+        assert_eq!(view.front_beside("terminal"), None);
+        front_window(&mut world, "game");
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.front_beside("game"), None);
+    }
+
+    fn split(tree: &mut DockTree, fraction: f32, a: NodeId, b: NodeId) -> NodeId {
+        tree.insert(DockNode::Split(DockSplit {
+            axis: SplitAxis::Vertical,
+            fraction,
+            a,
+            b,
+        }))
+    }
+
+    #[test]
+    fn the_largest_group_leaves_out_icon_rails() {
+        let mut tree = DockTree::new();
+        let rail = tree.insert(DockNode::Leaf(
+            DockLeaf::new("bottom_dock", DockAreaStyle::IconSidebar)
+                .with_windows(vec!["build".to_string()]),
+        ));
+        let small = leaf(&mut tree, "left", &["outliner"]);
+        tree.root = Some(split(&mut tree, 0.8, rail, small));
+        assert_eq!(largest_visible_leaf(&tree), Some(small));
+    }
+
+    #[test]
+    fn equal_groups_resolve_to_the_later_one() {
+        let mut tree = DockTree::new();
+        let first = leaf(&mut tree, "left", &["outliner"]);
+        let second = leaf(&mut tree, "right_sidebar", &["inspector"]);
+        tree.root = Some(split(&mut tree, 0.5, first, second));
+        assert_eq!(largest_visible_leaf(&tree), Some(second));
     }
 
     #[test]

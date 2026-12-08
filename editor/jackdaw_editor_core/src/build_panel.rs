@@ -374,3 +374,52 @@ impl JackdawExtension for BuildPanelExtension {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use jackdaw_panels::DockAreaStyle;
+    use jackdaw_panels::DockView;
+    use jackdaw_panels::tree::{DockLeaf, DockTree};
+
+    use super::*;
+
+    fn app_with_build_behind_project(state: BuildState) -> App {
+        let mut tree = DockTree::new();
+        tree.set_root_leaf(
+            DockLeaf::new("bottom_dock", DockAreaStyle::TabBar).with_windows(vec![
+                "jackdaw.project".to_string(),
+                BUILD_WINDOW_ID.to_string(),
+            ]),
+        );
+        let mut app = App::new();
+        app.insert_resource(tree)
+            .insert_resource(BuildStatus { state, ..default() })
+            .init_resource::<BuildPanelFocus>()
+            .add_systems(Update, auto_focus_build_panel);
+        app.update();
+        app
+    }
+
+    fn build_in_front(app: &App) -> bool {
+        let dock = DockView::of(app.world()).expect("a dock");
+        let build = dock.window_tab(BUILD_WINDOW_ID).expect("the build tab");
+        dock.is_in_front(build)
+    }
+
+    #[test]
+    fn a_failed_build_brings_the_build_panel_to_the_front() {
+        let app = app_with_build_behind_project(BuildState::Failed { at: Instant::now() });
+        assert!(build_in_front(&app));
+    }
+
+    #[test]
+    fn a_finished_build_leaves_the_front_tab_alone() {
+        let app = app_with_build_behind_project(BuildState::Ready {
+            at: Instant::now(),
+            components: 0,
+        });
+        assert!(!build_in_front(&app));
+    }
+}

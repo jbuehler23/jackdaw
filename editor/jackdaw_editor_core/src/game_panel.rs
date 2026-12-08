@@ -578,7 +578,7 @@ fn surface_game_panel_on_play(world: &mut World) {
     if running && !embedded && shown {
         *world.resource_mut::<GamePanelSurfaced>() = GamePanelSurfaced::default();
     } else if running && embedded && (!shown || held) {
-        let previous = DockView::of(world).and_then(front_tab_beside_game);
+        let previous = DockView::of(world).and_then(|dock| dock.front_beside(GAME_WINDOW_ID));
         crate::open_window_in_default_area_if_absent(world, GAME_WINDOW_ID);
         let mut surfaced = world.resource_mut::<GamePanelSurfaced>();
         if !shown {
@@ -599,11 +599,21 @@ fn surface_game_panel_on_play(world: &mut World) {
     }
 }
 
-/// The tab in front of the Game panel's group, when that tab is another
-/// window's.
-fn front_tab_beside_game(dock: DockView) -> Option<PanelTab> {
-    let front = dock.group_front(dock.window_tab(GAME_WINDOW_ID)?)?;
-    (dock.window_of(front) != Some(GAME_WINDOW_ID)).then_some(front)
+/// Forget the tab to put back after Play once the dock holds another layout,
+/// whose tab ids name other tabs.
+pub(crate) fn forget_tab_behind_game(world: &mut World) {
+    if let Some(mut surfaced) = world.get_resource_mut::<GamePanelSurfaced>() {
+        surfaced.previous = None;
+    }
+}
+
+fn forget_tab_behind_game_on_switch(
+    _switch: On<jackdaw_panels::WorkspaceChanged>,
+    surfaced: Option<ResMut<GamePanelSurfaced>>,
+) {
+    if let Some(mut surfaced) = surfaced {
+        surfaced.previous = None;
+    }
 }
 
 /// Letterbox the frame image inside the surface.
@@ -680,6 +690,7 @@ impl Plugin for GamePanelPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GamePanelSurfaced>()
             .add_systems(Update, surface_game_panel_on_play)
+            .add_observer(forget_tab_behind_game_on_switch)
             .add_systems(
                 Update,
                 (
@@ -695,6 +706,24 @@ impl Plugin for GamePanelPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_switch_forgets_the_tab_behind_the_game_panel() {
+        let mut world = World::new();
+        world.insert_resource(GamePanelSurfaced {
+            shown: true,
+            failed: false,
+            previous: Some(PanelTab::from_int(3)),
+        });
+        world.add_observer(forget_tab_behind_game_on_switch);
+        world.trigger(jackdaw_panels::WorkspaceChanged {
+            old: Some("main".to_string()),
+            new: "animation".to_string(),
+        });
+        let surfaced = world.resource::<GamePanelSurfaced>();
+        assert_eq!(surfaced.previous, None);
+        assert!(surfaced.shown);
+    }
 
     #[test]
     fn contain_fit_letterboxes_and_centers() {

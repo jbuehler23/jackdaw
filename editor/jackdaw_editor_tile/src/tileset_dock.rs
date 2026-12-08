@@ -399,8 +399,7 @@ fn open_tab(world: &mut World, path: &str) -> Result<String, String> {
         jackdaw_panels::dock::activate(world, tab);
         return Ok(format!("{payload} is in front"));
     }
-    let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    jackdaw_panels::dock::open_document(world, TILESET_WINDOW_ID, &payload, title)
+    jackdaw_panels::dock::open_document(world, TILESET_WINDOW_ID, &payload)
         .ok_or("no dock area takes the Tileset window")?;
     (world.resource_mut::<TilesetDockViews>().0).insert(payload.clone(), DockView::default());
     Ok(format!("{payload} opened"))
