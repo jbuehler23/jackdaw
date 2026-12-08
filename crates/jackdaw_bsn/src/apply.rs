@@ -667,6 +667,59 @@ pub fn apply_component_patch_fields(
     }
 }
 
+/// Write `value` to `field_path` of `entity`'s live `type_path` component,
+/// leaving the document as it is. Whether the field took the value.
+pub fn write_live_field(
+    world: &mut World,
+    entity: Entity,
+    type_path: &str,
+    field_path: &str,
+    value: &BsnValue,
+) -> bool {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let reg = registry.read();
+    let Some(reflect_component) = reg
+        .get_with_type_path(type_path)
+        .and_then(|registration| registration.data::<ReflectComponent>())
+    else {
+        return false;
+    };
+    let Some(written) = live_with_field(world, entity, reflect_component, field_path, value, &reg)
+    else {
+        return false;
+    };
+    let Ok(mut entity_mut) = world.get_entity_mut(entity) else {
+        return false;
+    };
+    reflect_component.insert(&mut entity_mut, written.as_partial_reflect(), &reg);
+    true
+}
+
+/// A copy of `entity`'s live component with `value` written at `field_path`.
+fn live_with_field(
+    world: &World,
+    entity: Entity,
+    reflect_component: &ReflectComponent,
+    field_path: &str,
+    value: &BsnValue,
+    registry: &TypeRegistry,
+) -> Option<Box<dyn PartialReflect>> {
+    let held = reflect_component.reflect(world.get_entity(entity).ok()?)?;
+    let mut live = held.to_dynamic().ok()?;
+    let steps = path_steps(field_path)?;
+    let server = world.get_resource::<AssetServer>();
+    let assets = server.map(|server| BsnApplyAssets {
+        server,
+        local: world
+            .get_resource::<BsnSceneAssets>()
+            .map(|assets| &assets.0),
+        unresolved: world.get_resource::<UnresolvedReferences>(),
+    });
+    let target = live_value_at(&mut *live, &steps, registry)?;
+    write_whole(target, value, registry, assets.as_ref())?;
+    Some(live)
+}
+
 /// A copy of `entity`'s live component with `field_paths` taken from its patch.
 fn live_with_patch_fields(
     world: &World,
@@ -2469,10 +2522,17 @@ fn value_to_patch(value: BsnValue) -> Option<BsnPatch> {
     }
 }
 
-/// Whether a map key `BsnValue` equals the textual key `segment` from a path.
+/// Whether a map key is the one `segment` names, bare or, for a string key,
+/// quoted the way the inspector spells it.
 fn key_matches(key: &BsnValue, segment: &str) -> bool {
     match key {
-        BsnValue::String(s) => s == segment,
+        BsnValue::String(s) => {
+            s == segment
+                || segment
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    == Some(s.as_str())
+        }
         BsnValue::Type(t) => t == segment,
         BsnValue::Int(i) => segment.parse::<i128>().ok() == Some(*i),
         BsnValue::Bool(b) => segment.parse::<bool>().ok() == Some(*b),

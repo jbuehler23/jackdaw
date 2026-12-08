@@ -17,7 +17,7 @@ use bevy::{
     },
     feathers::theme::ThemedText,
     input::mouse::{MouseScrollUnit, MouseWheel},
-    input_focus::{InputFocus, tab_navigation::TabIndex},
+    input_focus::InputFocus,
     picking::hover::Hovered,
     prelude::*,
     text::FontSource,
@@ -27,6 +27,9 @@ use bevy::{
 use jackdaw_api::op::Operator as _;
 use jackdaw_feathers::{
     button::{ButtonOperatorCall, ButtonVariant, IconButtonProps, icon_button},
+    color_picker::{
+        ColorHexReadout, ColorPickerEdit, color_picker, hex_of, in_space_of, show_color,
+    },
     field_row::{FieldRowProps, spawn_field_row},
     icons::Icon,
     panel_card::{PanelCard, PanelCardCollapseState, PanelCardProps, spawn_panel_card},
@@ -48,7 +51,6 @@ pub(crate) fn plugin(app: &mut App) {
                 refresh_preview_shape_buttons,
                 preview_zoom_from_scroll,
                 fit_preview_shape_strip,
-                gate_collapsed_color_picker_focus,
                 flush_material_slider_drag,
             )
                 .run_if(in_state(crate::AppState::Editor)),
@@ -437,7 +439,7 @@ fn refresh_material_rows(
     materials: Res<Assets<StandardMaterial>>,
     focus: Res<InputFocus>,
     mut fields: Query<(Entity, &mut MaterialFieldBinding, Option<&SliderDragState>)>,
-    faces: Query<(&ColorRowFace, &MaterialColorBinding)>,
+    colors: Query<&MaterialColorBinding>,
     child_of: Query<&ChildOf>,
     mut commands: Commands,
 ) {
@@ -474,16 +476,16 @@ fn refresh_material_rows(
         commands.entity(slider).insert(SliderValue(value as f32));
     }
 
-    for (face, binding) in &faces {
+    for binding in &colors {
         if !modified.contains(&binding.material_handle.id()) {
             continue;
         }
         let Some(material) = materials.get(&binding.material_handle) else {
             continue;
         };
-        let rgba = (binding.read_fn)(material);
-        let face = *face;
-        commands.queue(move |world: &mut World| repaint_color_row_face(world, face, rgba));
+        let color = (binding.read_fn)(material);
+        let picker = binding.picker;
+        commands.queue(move |world: &mut World| show_color(world, picker, color));
     }
 }
 
@@ -597,198 +599,71 @@ pub(crate) fn on_material_checkbox_commit(
 // Colour and choice rows
 // ---------------------------------------------------------------------------
 
-/// The swatch that opens a colour row, and the hex beside it. Both are repainted from the
-/// picker's commits.
-#[derive(Component, Clone, Copy)]
-struct ColorRowFace {
-    swatch: Entity,
-    hex: Entity,
-}
-
-/// Which colour the accompanying face draws, so an edit made on another surface can repaint
-/// it.
+/// The color picker of a color row and the color it shows, read off the material, so an
+/// edit made on another surface can be shown on it.
 #[derive(Component)]
 struct MaterialColorBinding {
+    picker: Entity,
     material_handle: Handle<StandardMaterial>,
-    read_fn: fn(&StandardMaterial) -> [f32; 4],
+    read_fn: fn(&StandardMaterial) -> Color,
 }
 
-/// The container the collapsed picker hides in.
-#[derive(Component)]
-struct ColorPickerBody;
-
-/// A labeled colour row bound to a `StandardMaterial` colour field.
+/// A labeled color row bound to a `StandardMaterial` color field: a swatch that opens the
+/// color picker, and the hex of the color.
 ///
-/// Closed it is a one-row-high field row of label, swatch and hex; clicking the swatch opens
-/// the 200px picker under it.
-///
-/// `read` answers sRGB and `write` receives sRGB, whatever the underlying field stores.
+/// `read` answers the color as the field stores it and `write` receives the edited color in
+/// that same space, so a linear field stays linear and an intensity above one survives.
 pub(crate) fn spawn_color_row(
     commands: &mut Commands,
     parent: Entity,
     label: &str,
     material: &StandardMaterial,
     handle: Handle<StandardMaterial>,
-    read: fn(&StandardMaterial) -> [f32; 4],
-    write: fn(&mut StandardMaterial, [f32; 4]),
+    read: fn(&StandardMaterial) -> Color,
+    write: fn(&mut StandardMaterial, Color),
 ) -> Entity {
-    let rgba = read(material);
+    let stored = read(material);
     let field = spawn_field_row(commands, parent, FieldRowProps::new(label));
-
-    let swatch = commands
-        .spawn((
-            Node {
-                width: Val::Px(tokens::SWATCH_SIZE),
-                height: Val::Px(tokens::SWATCH_SIZE),
-                flex_shrink: 0.0,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(tokens::BORDER_RADIUS_SM)),
-                ..Default::default()
-            },
-            BackgroundColor(Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3])),
-            BorderColor::all(tokens::BORDER_SUBTLE),
-            Hovered::default(),
-            Tooltip::title("Edit colour"),
-            ChildOf(field.control),
-        ))
-        .id();
-
-    let hex = commands
-        .spawn((
-            Text::new(hex_of(rgba)),
-            TextFont {
-                font_size: tokens::TEXT_SIZE_SM,
-                ..Default::default()
-            },
-            TextColor(tokens::TEXT_TERTIARY),
-            Node {
-                flex_grow: 1.0,
-                flex_shrink: 1.0,
-                min_width: Val::Px(0.0),
-                overflow: Overflow::clip(),
-                ..Default::default()
-            },
-            ChildOf(field.control),
-        ))
-        .id();
-
-    // The picker lives in its own container under the row so opening it pushes the rows
-    // below down rather than overlapping them.
-    let body = commands
-        .spawn((
-            ColorPickerBody,
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: Val::Percent(100.0),
-                display: Display::None,
-                ..Default::default()
-            },
-            ChildOf(parent),
-        ))
-        .id();
-
-    let face = ColorRowFace { swatch, hex };
     let write_handle = handle.clone();
-    let root = crate::inspector::reflect_fields::spawn_color_picker(
-        commands,
-        body,
-        rgba,
-        crate::inspector::reflect_fields::ColorLabel::Inline(label),
-        0.0,
-        None,
-        move |world, rgba, _is_final| {
-            if let Some(mut material) = world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .get_mut(&write_handle)
-            {
-                write(&mut material, rgba);
-            }
-            repaint_color_row_face(world, face, rgba);
+    let picker = commands
+        .spawn_scene(color_picker(stored))
+        .insert((
+            Tooltip::title("Edit color"),
+            Hovered::default(),
+            ChildOf(field.control),
+        ))
+        .observe(
+            move |edit: On<ColorPickerEdit>, mut materials: ResMut<Assets<StandardMaterial>>| {
+                if let Some(mut material) = materials.get_mut(&write_handle) {
+                    write(&mut material, in_space_of(edit.color, stored));
+                }
+            },
+        )
+        .id();
+    commands.entity(picker).insert(MaterialFieldMarker);
+    commands.spawn((
+        Text::new(hex_of(stored)),
+        TextFont {
+            font_size: tokens::TEXT_SIZE_SM,
+            ..Default::default()
         },
-    );
-    commands.entity(root).insert(MaterialFieldMarker);
-    commands.entity(field.row).insert((
-        face,
-        MaterialColorBinding {
-            material_handle: handle,
-            read_fn: read,
+        TextColor(tokens::TEXT_TERTIARY),
+        Node {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_width: Val::Px(0.0),
+            overflow: Overflow::clip(),
+            ..Default::default()
         },
+        ColorHexReadout(picker),
+        ChildOf(field.control),
     ));
-
-    commands
-        .entity(swatch)
-        .observe(move |_: On<PointerClick>, mut nodes: Query<&mut Node>| {
-            if let Ok(mut node) = nodes.get_mut(body) {
-                node.display = if node.display == Display::None {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
-            }
-        });
-
+    commands.entity(field.row).insert(MaterialColorBinding {
+        picker,
+        material_handle: handle,
+        read_fn: read,
+    });
     field.row
-}
-
-/// The tab index restored to a gated control when its picker opens again.
-#[derive(Component)]
-struct StowedTabIndex(i32);
-
-/// Keep a collapsed picker out of the tab order.
-///
-/// `TabNavigation::gather_focusable` collects by `TabIndex` alone and never looks at
-/// `Node::display`, so the hex entry and the four sliders of a closed picker would stay
-/// tabbable into a subtree nothing draws. The walk skips negative indices.
-fn gate_collapsed_color_picker_focus(
-    bodies: Query<(Entity, &Node), With<ColorPickerBody>>,
-    children: Query<&Children>,
-    mut indices: Query<(&mut TabIndex, Option<&StowedTabIndex>)>,
-    mut commands: Commands,
-) {
-    for (body, node) in &bodies {
-        let collapsed = node.display == Display::None;
-        for descendant in children.iter_descendants(body) {
-            let Ok((mut index, stowed)) = indices.get_mut(descendant) else {
-                continue;
-            };
-            match (collapsed, stowed) {
-                (true, None) => {
-                    commands
-                        .entity(descendant)
-                        .try_insert(StowedTabIndex(index.0));
-                    index.0 = -1;
-                }
-                (false, Some(stowed)) => {
-                    index.0 = stowed.0;
-                    commands.entity(descendant).try_remove::<StowedTabIndex>();
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Repaint a colour row's swatch and hex to `rgba`.
-fn repaint_color_row_face(world: &mut World, face: ColorRowFace, rgba: [f32; 4]) {
-    if let Ok(mut swatch) = world.get_entity_mut(face.swatch) {
-        swatch.insert(BackgroundColor(Color::srgba(
-            rgba[0], rgba[1], rgba[2], rgba[3],
-        )));
-    }
-    if let Ok(mut hex) = world.get_entity_mut(face.hex) {
-        hex.insert(Text::new(hex_of(rgba)));
-    }
-}
-
-/// The sRGB hex a colour reads as. Alpha is omitted; the swatch beside it draws that.
-fn hex_of(rgba: [f32; 4]) -> String {
-    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02X}{:02X}{:02X}",
-        byte(rgba[0]),
-        byte(rgba[1]),
-        byte(rgba[2])
-    )
 }
 
 /// The selected option index on a material combobox menu, read back by item observers so a
@@ -1335,20 +1210,21 @@ pub fn fill_texture_rows(
     }
 }
 
-/// `emissive` is the one colour field on `StandardMaterial` held as linear rather than sRGB.
-/// Colour rows edit sRGB, so this pair converts at the binding.
-fn base_color_srgb(material: &StandardMaterial) -> [f32; 4] {
-    let c = material.base_color.to_srgba();
-    [c.red, c.green, c.blue, c.alpha]
+fn base_color(material: &StandardMaterial) -> Color {
+    material.base_color
 }
 
-fn emissive_srgb(material: &StandardMaterial) -> [f32; 4] {
-    let e = Color::LinearRgba(material.emissive).to_srgba();
-    [e.red, e.green, e.blue, e.alpha]
+fn set_base_color(material: &mut StandardMaterial, color: Color) {
+    material.base_color = color;
 }
 
-fn set_emissive_srgb(material: &mut StandardMaterial, c: [f32; 4]) {
-    material.emissive = Color::srgba(c[0], c[1], c[2], c[3]).to_linear();
+/// `emissive` is the one color field on `StandardMaterial` held as linear rather than sRGB.
+fn emissive(material: &StandardMaterial) -> Color {
+    Color::LinearRgba(material.emissive)
+}
+
+fn set_emissive(material: &mut StandardMaterial, color: Color) {
+    material.emissive = color.to_linear();
 }
 
 /// The surface section: the core PBR values.
@@ -1365,8 +1241,8 @@ pub fn fill_surface_rows(
         "Base Color",
         material,
         handle.clone(),
-        base_color_srgb,
-        |m, c| m.base_color = Color::srgba(c[0], c[1], c[2], c[3]),
+        base_color,
+        set_base_color,
     );
     spawn_scalar_row(
         commands,
@@ -1422,8 +1298,8 @@ pub fn fill_surface_rows(
         "Emissive",
         material,
         handle.clone(),
-        emissive_srgb,
-        set_emissive_srgb,
+        emissive,
+        set_emissive,
     );
 }
 
@@ -1464,34 +1340,15 @@ mod tests {
     }
 
     #[test]
-    fn emissive_reads_back_the_srgb_it_was_given() {
-        let mut material = StandardMaterial::default();
-        let wanted = [0.25, 0.5, 0.75, 1.0];
-        set_emissive_srgb(&mut material, wanted);
-
-        let read = emissive_srgb(&material);
-        for (got, want) in read.iter().zip(wanted.iter()) {
-            assert!((got - want).abs() < 1e-4, "{read:?} != {wanted:?}");
-        }
-    }
-
-    #[test]
-    fn emissive_is_stored_linear_under_the_srgb_the_row_shows() {
-        let mut material = StandardMaterial::default();
-        set_emissive_srgb(&mut material, [0.5, 0.5, 0.5, 1.0]);
-        assert!(
-            material.emissive.red < 0.45,
-            "mid sRGB stores darker in linear, got {}",
-            material.emissive.red
-        );
-    }
-
-    #[test]
-    fn hex_names_the_colour_the_swatch_draws() {
-        assert_eq!(hex_of([0.0, 0.0, 0.0, 1.0]), "#000000");
-        assert_eq!(hex_of([1.0, 1.0, 1.0, 1.0]), "#FFFFFF");
-        // Out-of-gamut values clamp rather than wrapping.
-        assert_eq!(hex_of([2.0, -1.0, 0.5, 1.0]), "#FF0080");
+    fn an_emissive_above_one_reads_back_as_stored() {
+        let mut material = StandardMaterial {
+            emissive: LinearRgba::new(4.0, 2.0, 0.5, 1.0),
+            ..Default::default()
+        };
+        let before = material.emissive;
+        let shown = emissive(&material);
+        set_emissive(&mut material, in_space_of(shown, shown));
+        assert_eq!(material.emissive, before);
     }
 }
 
@@ -1511,6 +1368,7 @@ mod scalar_seed_tests {
         ));
         app.init_asset::<StandardMaterial>();
         app.init_asset::<Font>();
+        app.init_asset::<Image>();
 
         let material = StandardMaterial {
             metallic: 0.25,
@@ -1819,21 +1677,18 @@ mod refresh_tests {
             .shown
     }
 
-    /// A colour row entity with the swatch and hex it repaints.
-    fn color_row(app: &mut App, handle: Handle<StandardMaterial>) -> (Entity, Entity) {
-        let swatch = app
+    /// A color row's binding and the picker it shows the color on.
+    fn color_row(app: &mut App, handle: Handle<StandardMaterial>) -> Entity {
+        let picker = app
             .world_mut()
-            .spawn(BackgroundColor(Color::srgb(0.0, 0.0, 0.0)))
+            .spawn(bevy::feathers::controls::ColorInputValue(Color::BLACK))
             .id();
-        let hex = app.world_mut().spawn(Text::new("#000000")).id();
-        app.world_mut().spawn((
-            ColorRowFace { swatch, hex },
-            MaterialColorBinding {
-                material_handle: handle,
-                read_fn: base_color_srgb,
-            },
-        ));
-        (swatch, hex)
+        app.world_mut().spawn(MaterialColorBinding {
+            picker,
+            material_handle: handle,
+            read_fn: base_color,
+        });
+        picker
     }
 
     /// Edit the material as another surface would.
@@ -1864,10 +1719,10 @@ mod refresh_tests {
     }
 
     #[test]
-    fn an_edit_made_elsewhere_repaints_a_colour_row_face() {
+    fn an_edit_made_elsewhere_reaches_a_color_row() {
         let mut app = refresh_app();
         let handle = metallic_material(&mut app, 0.25);
-        let (swatch, hex) = color_row(&mut app, handle.clone());
+        let picker = color_row(&mut app, handle.clone());
 
         app.world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
@@ -1877,16 +1732,12 @@ mod refresh_tests {
         app.update();
 
         assert_eq!(
-            app.world().get::<Text>(hex).expect("hex").0.as_str(),
-            "#FF0080",
+            app.world()
+                .get::<bevy::feathers::controls::ColorInputValue>(picker)
+                .expect("the picker shows a color")
+                .0,
+            Color::srgb(1.0, 0.0, 0.5),
         );
-        let painted = app
-            .world()
-            .get::<BackgroundColor>(swatch)
-            .expect("swatch")
-            .0
-            .to_srgba();
-        assert!((painted.red - 1.0).abs() < 1e-4 && (painted.blue - 0.5).abs() < 1e-4);
     }
 
     /// Arrow keys move a focused slider; re-seeding it would fight that.
@@ -1959,44 +1810,6 @@ mod refresh_tests {
             (metallic - 0.9).abs() < 1e-6,
             "the refresh left the asset alone, got {metallic}",
         );
-    }
-}
-
-#[cfg(test)]
-mod focus_gate_tests {
-    use super::*;
-
-    /// Tab navigation gathers by `TabIndex` alone, so the hex entry and sliders of a closed
-    /// picker would be tabbable into a subtree nothing draws.
-    #[test]
-    fn a_collapsed_picker_leaves_the_tab_order_and_rejoins_when_opened() {
-        let mut app = App::new();
-        app.add_systems(Update, gate_collapsed_color_picker_focus);
-
-        let body = app
-            .world_mut()
-            .spawn((
-                ColorPickerBody,
-                Node {
-                    display: Display::None,
-                    ..Default::default()
-                },
-            ))
-            .id();
-        let control = app.world_mut().spawn((TabIndex(0), ChildOf(body))).id();
-
-        app.update();
-        assert!(
-            app.world().get::<TabIndex>(control).expect("index").0 < 0,
-            "a hidden control is skipped by the tab walk",
-        );
-
-        app.world_mut().entity_mut(body).insert(Node {
-            display: Display::Flex,
-            ..Default::default()
-        });
-        app.update();
-        assert_eq!(app.world().get::<TabIndex>(control).expect("index").0, 0);
     }
 }
 

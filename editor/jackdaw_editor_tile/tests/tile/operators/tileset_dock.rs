@@ -10,6 +10,7 @@ use crate::util::OperatorResultExt as _;
 use std::path::Path;
 use std::time::Duration;
 
+use bevy::feathers::controls::ColorInputValue;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 use jackdaw_api::prelude::*;
@@ -23,7 +24,7 @@ use jackdaw_editor_tile::tileset_dock::{
 };
 use jackdaw_editor_tile::tileset_modes::ModeId;
 use jackdaw_feathers::button::ButtonOperatorCall;
-use jackdaw_feathers::color_picker::{ColorPickerCommitEvent, ColorPickerState};
+use jackdaw_feathers::color_picker::{ColorEdit, ColorPickerEdit};
 use jackdaw_feathers::menu_bar::DynamicMenuRows;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_panels::tree::{DockTree, Edge, TabId};
@@ -885,10 +886,10 @@ fn a_swatch_color_recolors_the_terrain_and_the_overlay_in_one_undo_step() {
     press(&mut app, root, DockAction::Brush(WATER));
     let swatches: Vec<(Entity, [f32; 4])> = app
         .world_mut()
-        .query::<(Entity, &TerrainSwatch, &ColorPickerState)>()
+        .query::<(Entity, &TerrainSwatch, &ColorInputValue)>()
         .iter(app.world())
         .filter(|(_, s, _)| s.root == root && s.terrain == WATER)
-        .map(|(e, _, state)| (e, state.to_rgba()))
+        .map(|(e, _, shown)| (e, Srgba::from(shown.0).to_f32_array()))
         .collect();
     assert_eq!(swatches.len(), 2, "its row and the picked block");
     let water = on_disk(&dir).terrains[1].swatch.to_f32_array();
@@ -897,9 +898,10 @@ fn a_swatch_color_recolors_the_terrain_and_the_overlay_in_one_undo_step() {
 
     let count = entries(&app);
     let before = on_disk(&dir);
-    app.world_mut().trigger(ColorPickerCommitEvent {
+    app.world_mut().trigger(ColorPickerEdit {
         entity: swatches[0].0,
-        color: [0.2, 0.4, 1.0, 1.0],
+        color: Color::srgb(0.2, 0.4, 1.0),
+        edit: ColorEdit::Commit,
     });
     settle(&mut app);
     let after = on_disk(&dir);

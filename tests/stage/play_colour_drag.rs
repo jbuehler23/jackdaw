@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::feathers::controls::{ColorChannel, ColorSlider, SliderBaseColor};
+use bevy::feathers::controls::{ColorChannel, ColorSlider};
 use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
 use bevy::ui_widgets::ValueChange;
@@ -11,6 +11,7 @@ use jackdaw::boot_ops::run_op_clause;
 use jackdaw::pie::InstanceKey;
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
+use jackdaw_feathers::color_picker::{ColorPicker, open_color_picker};
 use jackdaw_pie_protocol::event::from_bytes;
 use jackdaw_pie_protocol::{ControlEvent, IpcChannelTransport, PieTransport as _};
 
@@ -130,18 +131,28 @@ fn playing() -> Playing {
 }
 
 impl Playing {
-    /// The red slider of the [`Tint`] card's colour field, the only one showing
-    /// the tint's colour.
+    /// The red slider of the [`Tint`] card's color field, in its opened picker.
     fn red_slider(&mut self) -> Entity {
-        let tint = Tint::default().color;
+        let world = self.app.world_mut();
+        let pickers: Vec<Entity> = world
+            .query_filtered::<Entity, With<ColorPicker>>()
+            .iter(world)
+            .filter(|picker| {
+                jackdaw::inspector::field_edited_by(world, *picker)
+                    == Some((Tint::type_path(), "color"))
+            })
+            .collect();
+        assert_eq!(pickers.len(), 1, "one color picker for the tint");
+        open_color_picker(world, pickers[0]);
+        settle(&mut self.app);
         let world = self.app.world_mut();
         let sliders: Vec<Entity> = world
-            .query::<(Entity, &ColorSlider, &SliderBaseColor)>()
+            .query::<(Entity, &ColorSlider)>()
             .iter(world)
-            .filter(|(_, slider, base)| {
-                matches!(slider.channel, ColorChannel::Red) && base.0 == tint
+            .filter(|(entity, slider)| {
+                matches!(slider.channel, ColorChannel::Red) && is_under(world, *entity, pickers[0])
             })
-            .map(|(entity, _, _)| entity)
+            .map(|(entity, _)| entity)
             .collect();
         assert_eq!(sliders.len(), 1, "one red slider for the tint");
         sliders[0]
@@ -185,6 +196,17 @@ impl Playing {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+fn is_under(world: &World, entity: Entity, ancestor: Entity) -> bool {
+    let mut at = entity;
+    while let Some(&ChildOf(parent)) = world.get::<ChildOf>(at) {
+        if parent == ancestor {
+            return true;
+        }
+        at = parent;
+    }
+    false
 }
 
 /// Press or let go of the primary mouse button, as picking sees it.

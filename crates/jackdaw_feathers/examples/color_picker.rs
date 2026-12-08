@@ -1,19 +1,18 @@
 //! Interactive showcase for the editor color picker widget.
 //!
-//! Renders an inline picker (HSV rectangle, hue and alpha sliders, preview
-//! swatch, and numeric input fields). Useful for verifying that the picker
-//! shaders compile and render, independent of the full editor.
+//! Renders a color swatch that opens the feathers color picker, and prints
+//! each edit the picker reports.
 
 use bevy::feathers::FeathersPlugins;
 use bevy::input_focus::InputDispatchPlugin;
 use bevy::prelude::*;
 use jackdaw_feathers::EditorFeathersPlugin;
-use jackdaw_feathers::color_picker::{ColorPickerProps, color_picker};
+use jackdaw_feathers::color_picker::{ColorPickerEdit, color_picker};
 
 fn spawn(mut commands: Commands) {
     commands.spawn(Camera2d);
 
-    commands
+    let root = commands
         .spawn(Node {
             width: percent(100.0),
             height: percent(100.0),
@@ -21,18 +20,13 @@ fn spawn(mut commands: Commands) {
             justify_content: JustifyContent::Center,
             ..default()
         })
-        .with_child((
-            Node {
-                width: px(280.0),
-                padding: UiRect::all(px(16.0)),
-                ..default()
-            },
-            children![color_picker(
-                ColorPickerProps::new()
-                    .with_color([0.2, 0.6, 0.9, 1.0])
-                    .inline()
-            )],
-        ));
+        .id();
+    commands
+        .spawn_scene(color_picker(Color::srgb(0.2, 0.6, 0.9)))
+        .insert(ChildOf(root))
+        .observe(|edit: On<ColorPickerEdit>| {
+            info!("{:?} {:?}", edit.edit, edit.color);
+        });
 }
 
 fn main() -> AppExit {

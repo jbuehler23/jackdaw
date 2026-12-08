@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy::text::{EditableText, TextEdit};
 use bevy::ui::Checked;
 use bevy::ui_widgets::{Activate, ValueChange, observe};
+use jackdaw_feathers::color_picker::{ColorEdit, in_space_of};
 use jackdaw_feathers::icons::{Icon, icon_scene};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
@@ -206,27 +207,23 @@ pub(super) fn spawn_custom_properties_display(
                 );
             }
             PropertyValue::Color(val) => {
-                let srgba = val.to_srgba();
-                let rgba = [srgba.red, srgba.green, srgba.blue, srgba.alpha];
+                let stored = *val;
                 let commit_name = name.clone();
-                // Commit once on the final settle so a drag is one undo entry.
                 super::reflect_fields::spawn_color_picker(
                     commands,
                     row,
-                    rgba,
+                    stored,
                     super::reflect_fields::ColorLabel::Inline(prop_name),
                     0.0,
-                    None,
-                    move |world, rgba, is_final| {
-                        if !is_final {
+                    move |world, edited, edit| {
+                        if edit != ColorEdit::Commit {
                             return;
                         }
-                        let color = Color::srgba(rgba[0], rgba[1], rgba[2], rgba[3]);
                         apply_custom_property_with_undo(
                             world,
                             source_entity,
                             &commit_name,
-                            PropertyValue::Color(color),
+                            PropertyValue::Color(in_space_of(edited, stored)),
                         );
                     },
                 );

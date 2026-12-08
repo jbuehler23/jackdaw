@@ -21,7 +21,7 @@ use bevy::picking::events::PointerCancel;
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, EditableTextSystems, TextEdit};
 use bevy::ui::InteractionDisabled;
-use bevy::ui_widgets::{NumericFormat, NumericValue, ValueChange};
+use bevy::ui_widgets::{MenuPopup, NumericFormat, NumericValue, ValueChange};
 
 pub fn plugin(app: &mut App) {
     app.add_observer(track_scrub::<f32>)
@@ -197,6 +197,7 @@ fn track_scrub<T: Send + Sync + 'static>(
     change: On<ValueChange<T>>,
     fields: Query<(&NumericValue, Has<Scrubbing>), With<FeathersNumberInput>>,
     parents: Query<&ChildOf>,
+    popups: Query<(), With<MenuPopup>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -212,7 +213,7 @@ fn track_scrub<T: Send + Sync + 'static>(
             && let Some(focused) = focus.get()
             && parents.get(focused).is_ok_and(|parent| parent.0 == field)
         {
-            focus.clear();
+            let_go(&mut focus, field, &parents, &popups);
         }
     } else if !scrubbing {
         commands.entity(field).try_insert(Scrubbing(*shown));
@@ -226,6 +227,8 @@ fn track_scrub<T: Send + Sync + 'static>(
 fn settle_on_key(
     key: On<FocusedInput<KeyboardInput>>,
     fields: Query<Option<&Scrubbing>, With<FeathersNumberInput>>,
+    parents: Query<&ChildOf>,
+    popups: Query<(), With<MenuPopup>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -248,8 +251,25 @@ fn settle_on_key(
                 }
             });
         }
-        KeyCode::Enter | KeyCode::NumpadEnter => focus.clear(),
+        KeyCode::Enter | KeyCode::NumpadEnter => let_go(&mut focus, field, &parents, &popups),
         _ => {}
+    }
+}
+
+/// Hand the keyboard from a field to the menu popup it sits in, which closes
+/// once it holds no focus, or to nothing.
+fn let_go(
+    focus: &mut InputFocus,
+    field: Entity,
+    parents: &Query<&ChildOf>,
+    popups: &Query<(), With<MenuPopup>>,
+) {
+    match parents
+        .iter_ancestors(field)
+        .find(|ancestor| popups.contains(*ancestor))
+    {
+        Some(popup) => focus.set(popup, bevy::input_focus::FocusCause::Navigated),
+        None => focus.clear(),
     }
 }
 

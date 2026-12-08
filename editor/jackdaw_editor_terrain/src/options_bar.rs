@@ -585,7 +585,7 @@ fn spawn_color_paint_bar(
 
     let swatch = spawn_bar_group(commands, parent);
     commands.entity(swatch).insert((
-        Tooltip::title("Tint colour").with_description(
+        Tooltip::title("Tint color").with_description(
             "The colour the brush eases cells toward. Ctrl paints white, which is \
              the layer's identity and so its eraser.",
         ),
@@ -593,26 +593,20 @@ fn spawn_color_paint_bar(
     ));
     let [r, g, b] = paint.tint_color;
     commands
-        .spawn((
-            jackdaw_feathers::color_picker::color_picker(
-                jackdaw_feathers::color_picker::ColorPickerProps::new().with_color([
-                    f32::from(r) / 255.0,
-                    f32::from(g) / 255.0,
-                    f32::from(b) / 255.0,
-                    1.0,
-                ]),
-            ),
-            ChildOf(swatch),
+        .spawn_scene(jackdaw_feathers::color_picker::color_picker(
+            Color::srgb_u8(r, g, b),
         ))
+        .insert(ChildOf(swatch))
         .observe(
-            |event: On<jackdaw_feathers::color_picker::ColorPickerChangeEvent>,
-             mut commands: Commands| {
-                let [r, g, b, _] = event.color;
+            |event: On<jackdaw_feathers::color_picker::ColorPickerEdit>, mut commands: Commands| {
+                let Srgba {
+                    red, green, blue, ..
+                } = event.color.to_srgba();
                 commands
                     .operator(TerrainPaintTintOp::ID)
-                    .param("r", f64::from(r))
-                    .param("g", f64::from(g))
-                    .param("b", f64::from(b))
+                    .param("r", f64::from(red))
+                    .param("g", f64::from(green))
+                    .param("b", f64::from(blue))
                     .settings(CallOperatorSettings {
                         creates_history_entry: false,
                         execution_context: ExecutionContext::Invoke,

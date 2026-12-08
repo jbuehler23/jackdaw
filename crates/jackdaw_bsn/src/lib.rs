@@ -71,7 +71,7 @@ pub use apply::{
     apply_dirty_ast_patches, apply_reference_map, bsn_value_to_reflect, fields_naming,
     get_bsn_field, held_bsn_field, holds_no_asset, is_placeholder, is_placeholder_id,
     omitted_list_field, remove_bsn_field, set_bsn_field, spawn_ast_node, spawn_from_ast,
-    try_set_bsn_field, whole_value_write,
+    try_set_bsn_field, whole_value_write, write_live_field,
 };
 
 pub use sync::{

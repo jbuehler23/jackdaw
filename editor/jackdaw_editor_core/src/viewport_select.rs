@@ -25,16 +25,19 @@ pub struct ViewportSelectPlugin;
 
 impl Plugin for ViewportSelectPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BoxSelectState>().add_systems(
-            Update,
-            (
-                handle_viewport_click.after(handle_gizmo_hover),
-                box_select_pending_trigger,
-                box_select_promote_pending.after(box_select_pending_trigger),
-                update_box_select_overlay,
-            )
-                .in_set(crate::EditorInteractionSystems),
-        );
+        app.init_resource::<BoxSelectState>()
+            .init_resource::<MenuTookEscape>()
+            .add_observer(note_menu_escape)
+            .add_systems(
+                Update,
+                (
+                    handle_viewport_click.after(handle_gizmo_hover),
+                    box_select_pending_trigger,
+                    box_select_promote_pending.after(box_select_pending_trigger),
+                    update_box_select_overlay,
+                )
+                    .in_set(crate::EditorInteractionSystems),
+            );
     }
 }
 
@@ -72,6 +75,9 @@ fn escape_is_free(
     radial: Res<jackdaw_widgets::RadialMenuState>,
     recording: Res<crate::keybind_settings::KeybindRecordingState>,
     add_entity_picker: Query<(), With<crate::add_entity_picker::AddEntityPicker>>,
+    menu_popups: Query<&bevy::ui_widgets::MenuFocusState, With<bevy::ui_widgets::MenuPopup>>,
+    menu_took_escape: Res<MenuTookEscape>,
+    frame: Res<bevy::diagnostic::FrameCount>,
 ) -> bool {
     if selection.entities.is_empty() || guards.is_any_interaction_active() {
         return false;
@@ -92,12 +98,36 @@ fn escape_is_free(
     }
     if menu_bar.open_menu.is_some()
         || context_menu.menu_entity.is_some()
+        || menu_took_escape.0 == Some(frame.0)
+        || menu_popups
+            .iter()
+            .any(|state| *state != bevy::ui_widgets::MenuFocusState::Closed)
         || radial.open.is_some()
         || recording.is_recording()
     {
         return false;
     }
     true
+}
+
+/// The frame in which an open menu last took an Escape press. The menu closes
+/// itself on that press, possibly before the selection asks whether Escape is
+/// free.
+#[derive(Resource, Default)]
+struct MenuTookEscape(Option<u32>);
+
+fn note_menu_escape(
+    key: On<bevy::input_focus::FocusedInput<bevy::input::keyboard::KeyboardInput>>,
+    popups: Query<(), With<bevy::ui_widgets::MenuPopup>>,
+    frame: Res<bevy::diagnostic::FrameCount>,
+    mut took: ResMut<MenuTookEscape>,
+) {
+    if key.input.key_code == KeyCode::Escape
+        && key.input.state == bevy::input::ButtonState::Pressed
+        && popups.contains(key.event_target())
+    {
+        took.0 = Some(frame.0);
+    }
 }
 
 /// Deselect everything, for callers that need the empty-selection state without

@@ -13,13 +13,15 @@ use jackdaw_api::DefaultArea;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::operator::{report_to_caller, warn_caller};
-use jackdaw_feathers::button::{ButtonClickEvent, ButtonProps, ButtonSize, ButtonVariant, button};
-use jackdaw_feathers::color_picker::{ColorPickerCommitEvent, ColorPickerProps, color_picker};
+use jackdaw_feathers::button::{ButtonProps, ButtonSize, ButtonVariant, button};
+use jackdaw_feathers::color_picker::{
+    ColorEdit, ColorHexReadout, ColorPickerEdit, color_picker, hex_of, is_color_picker_open,
+    open_color_picker,
+};
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, combobox_compact_with_selected};
 use jackdaw_feathers::context_menu::spawn_context_menu;
 use jackdaw_feathers::icons::Icon;
 use jackdaw_feathers::menu_bar::{OP_ACTION_PREFIX, SECTION_ACTION_PREFIX, menu_glyph_button};
-use jackdaw_feathers::popover::PopoverTracker;
 use jackdaw_feathers::text_edit::{TextEditCommitEvent, TextEditProps, text_edit};
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_feathers::{segmented, tokens};
@@ -1141,28 +1143,48 @@ fn spawn_terrain_swatch(
     compact: bool,
 ) {
     let [r, g, b, _] = terrain.swatch.to_f32_array();
-    let props = ColorPickerProps::new().with_color([r, g, b, 1.0]);
-    let props = if compact { props.compact() } else { props };
-    world.spawn((
-        color_picker(props),
-        TerrainSwatch {
-            root,
-            terrain: terrain.id,
-            compact,
-        },
-        Tooltip::title("Color").with_description("The color it shows in on the sheet and the map"),
-        Hovered::default(),
-        ChildOf(parent),
-    ));
+    let color = Color::srgb(r, g, b);
+    let mut commands = world.commands();
+    let picker = commands
+        .spawn_scene(color_picker(color))
+        .insert((
+            TerrainSwatch {
+                root,
+                terrain: terrain.id,
+                compact,
+            },
+            Tooltip::title("Color")
+                .with_description("The color it shows in on the sheet and the map"),
+            Hovered::default(),
+            ChildOf(parent),
+        ))
+        .id();
+    if !compact {
+        commands.spawn((
+            Text::new(hex_of(color)),
+            TextFont {
+                font_size: tokens::TEXT_SIZE_SM,
+                ..default()
+            },
+            TextColor(tokens::TEXT_SECONDARY),
+            ColorHexReadout(picker),
+            ChildOf(parent),
+        ));
+    }
+    world.flush();
 }
 
 /// The swatch whose color popover is open in the dock `root`.
 fn open_swatch(world: &mut World, root: Entity) -> Option<TerrainSwatch> {
-    (world
-        .query::<(&TerrainSwatch, &PopoverTracker)>()
-        .iter(world))
-    .find(|(s, tracker)| s.root == root && tracker.popover.is_some())
-    .map(|(s, _)| *s)
+    let swatches: Vec<(Entity, TerrainSwatch)> = (world.query::<(Entity, &TerrainSwatch)>())
+        .iter(world)
+        .filter(|(_, s)| s.root == root)
+        .map(|(e, s)| (e, *s))
+        .collect();
+    swatches
+        .into_iter()
+        .find(|(picker, _)| is_color_picker_open(world, *picker))
+        .map(|(_, s)| s)
 }
 
 /// Open the color popover of `swatch` again after its dock was built anew.
@@ -1172,11 +1194,8 @@ fn reopen_swatch(world: &mut World, swatch: TerrainSwatch) {
             s.root == swatch.root && s.terrain == swatch.terrain && s.compact == swatch.compact
         })
         .map(|(e, _)| e);
-    let trigger = picker
-        .and_then(|p| world.get::<Children>(p))
-        .and_then(|c| c.first().copied());
-    if let Some(entity) = trigger {
-        world.trigger(ButtonClickEvent { entity });
+    if let Some(picker) = picker {
+        open_color_picker(world, picker);
     }
 }
 
@@ -1679,15 +1698,17 @@ fn on_menu_action(event: On<ContextMenuAction>, menu: Res<DockMenu>, mut command
 
 /// A color picked on a terrain's swatch recolors the terrain.
 fn on_color_commit(
-    commit: On<ColorPickerCommitEvent>,
+    edit: On<ColorPickerEdit>,
     swatches: Query<&TerrainSwatch>,
     mut commands: Commands,
 ) {
-    let Ok(swatch) = swatches.get(commit.entity).copied() else {
+    if edit.edit != ColorEdit::Commit {
+        return;
+    }
+    let Ok(swatch) = swatches.get(edit.entity).copied() else {
         return;
     };
-    let [r, g, b, _] = commit.color;
-    let color = Srgba::new(r, g, b, 1.0).to_hex();
+    let color = Srgba::from(edit.color).with_alpha(1.0).to_hex();
     commands.queue(move |world: &mut World| {
         let Some((path, tileset)) = dock_tileset(world, swatch.root) else {
             return;
