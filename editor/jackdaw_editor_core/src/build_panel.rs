@@ -386,7 +386,7 @@ mod tests {
     fn app_with_build_behind_project(state: BuildState) -> App {
         let mut app = App::new();
         let layout = LayoutGroup::new("bottom_dock", ["jackdaw.project", BUILD_WINDOW_ID]);
-        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into());
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
         app.insert_resource(BuildStatus { state, ..default() })
             .init_resource::<BuildPanelFocus>()
             .add_systems(Update, auto_focus_build_panel);

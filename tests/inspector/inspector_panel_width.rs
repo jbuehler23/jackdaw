@@ -260,7 +260,7 @@ fn a_dock_panel_takes_the_width_the_resize_operator_asks_for() {
         (0.9, LayoutGroup::new("center", ["viewport"]).into()),
         (0.1, LayoutGroup::new("right_sidebar", ["inspector"]).into()),
     ]);
-    jackdaw_panels::dock::set_layout(app.world_mut(), &layout);
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout).expect("a valid layout");
     let sidebar_share = |app: &App| {
         let dock = DockView::of(app.world()).expect("a dock");
         let inspector = dock.window_tab("inspector").expect("the sidebar");

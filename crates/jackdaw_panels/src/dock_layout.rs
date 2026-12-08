@@ -75,12 +75,74 @@ impl DockLayout {
     }
 
     /// The dock tree this layout describes, with tab ids given in layout order.
-    pub fn build(&self) -> DockTree {
+    pub fn build(&self) -> Result<DockTree, LayoutError> {
+        self.validate()?;
         let mut tree = DockTree::new();
         tree.root = insert(&mut tree, self, None);
-        tree
+        Ok(tree)
+    }
+
+    fn validate(&self) -> Result<(), LayoutError> {
+        match self {
+            Self::Group(group) => {
+                let in_range =
+                    group.front < group.tabs.len() || (group.tabs.is_empty() && group.front == 0);
+                if in_range {
+                    Ok(())
+                } else {
+                    Err(LayoutError::FrontOutOfRange {
+                        area: group.area.clone(),
+                        front: group.front,
+                    })
+                }
+            }
+            Self::Split(split) => {
+                if split.children.is_empty() {
+                    return Err(LayoutError::EmptySplit);
+                }
+                for (share, child) in &split.children {
+                    if !share.is_finite() || *share <= 0.0 {
+                        return Err(LayoutError::InvalidShare(*share));
+                    }
+                    child.validate()?;
+                }
+                Ok(())
+            }
+        }
     }
 }
+
+/// Why a [`DockLayout`] cannot be built.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutError {
+    /// A split child's share is not finite and positive.
+    InvalidShare(f32),
+    /// A split has no children.
+    EmptySplit,
+    /// A group's front tab is not one of its tabs.
+    FrontOutOfRange { area: String, front: usize },
+    /// A group was asked to front a window it does not hold.
+    MissingFrontWindow { area: String, window_id: String },
+}
+
+impl std::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidShare(share) => {
+                write!(f, "a split share must be finite and positive, got {share}")
+            }
+            Self::EmptySplit => write!(f, "a split has no children"),
+            Self::FrontOutOfRange { area, front } => {
+                write!(f, "group `{area}` has no tab {front} to put in front")
+            }
+            Self::MissingFrontWindow { area, window_id } => {
+                write!(f, "group `{area}` has no `{window_id}` tab to put in front")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
 
 impl From<LayoutGroup> for DockLayout {
     fn from(group: LayoutGroup) -> Self {
@@ -112,11 +174,15 @@ impl LayoutGroup {
     }
 
     /// Put the first tab showing `window_id` in front.
-    pub fn fronting(mut self, window_id: &str) -> Self {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.window_id == window_id) {
-            self.front = index;
-        }
-        self
+    pub fn fronting(mut self, window_id: &str) -> Result<Self, LayoutError> {
+        let Some(index) = self.tabs.iter().position(|tab| tab.window_id == window_id) else {
+            return Err(LayoutError::MissingFrontWindow {
+                area: self.area,
+                window_id: window_id.to_string(),
+            });
+        };
+        self.front = index;
+        Ok(self)
     }
 }
 
@@ -205,7 +271,7 @@ mod tests {
             (0.5, group("center", &["b"])),
             (0.3, group("right", &["c"])),
         ]);
-        let tree = layout.build();
+        let tree = layout.build().expect("a valid layout");
         let root = tree.root.and_then(|root| tree.get(root));
         let root = root.and_then(DockNode::as_split).expect("a split");
         assert_eq!(root.axis, SplitAxis::Horizontal);
@@ -223,10 +289,13 @@ mod tests {
             (0.5, group("top", &["a", "b"])),
             (
                 0.5,
-                LayoutGroup::new("bottom", ["c", "d"]).fronting("d").into(),
+                LayoutGroup::new("bottom", ["c", "d"])
+                    .fronting("d")
+                    .expect("the group holds d")
+                    .into(),
             ),
         ]);
-        let tree = layout.build();
+        let tree = layout.build().expect("a valid layout");
         let order: Vec<(String, u64)> = layout
             .groups()
             .iter()
@@ -253,9 +322,31 @@ mod tests {
     fn a_document_tab_carries_its_payload_and_is_titled_by_its_file_name() {
         let mut layout = LayoutGroup::new("bottom_dock", ["tileset"]);
         layout.tabs[0].payload = Some("tiles/grass.tileset.ron".to_string());
-        let tree = DockLayout::from(layout).build();
+        let tree = DockLayout::from(layout).build().expect("a valid layout");
         let (_, entry) = tree.tabs().next().expect("a tab");
         assert_eq!(entry.payload.as_deref(), Some("tiles/grass.tileset.ron"));
         assert_eq!(entry.title.as_deref(), Some("grass.tileset.ron"));
+    }
+
+    #[test]
+    fn a_layout_with_a_bad_share_an_empty_split_or_a_missing_front_is_refused() {
+        for share in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let layout = DockLayout::row([(share, group("left", &["a"]))]);
+            assert!(matches!(layout.build(), Err(LayoutError::InvalidShare(_))));
+        }
+        let nested = DockLayout::row([(1.0, DockLayout::column([]))]);
+        assert_eq!(nested.build().err(), Some(LayoutError::EmptySplit));
+        let mut past_the_end = LayoutGroup::new("left", ["a"]);
+        past_the_end.front = 1;
+        assert!(matches!(
+            DockLayout::from(past_the_end).build(),
+            Err(LayoutError::FrontOutOfRange { front: 1, .. })
+        ));
+        assert!(matches!(
+            LayoutGroup::new("left", ["a"]).fronting("b"),
+            Err(LayoutError::MissingFrontWindow { .. })
+        ));
+        let empty = DockLayout::from(LayoutGroup::new("left", Vec::<String>::new()));
+        assert!(empty.build().is_ok(), "an empty group has nothing to front");
     }
 }

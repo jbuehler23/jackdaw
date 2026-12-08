@@ -92,7 +92,7 @@ fn tabs(app: &App, tab: PanelTab) -> (Vec<String>, Option<String>) {
 /// comes and goes.
 fn panel_beside_build(app: &mut App) -> PanelTab {
     let layout = LayoutGroup::new("bottom_dock", [PANEL, "jackdaw.build"]);
-    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[1]
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[1]
 }
 
 #[test]

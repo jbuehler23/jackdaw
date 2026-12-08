@@ -318,14 +318,16 @@ fn a_restored_tab_shows_its_tileset_once_it_loads() {
     assert!(texts(&mut app, root).iter().any(|t| t == "Terrains"));
 }
 
-/// A tab dragged to an edge is a new tab, and keeps what it showed.
+/// A tab dragged to an edge keeps what it showed.
 #[test]
 fn a_moved_tab_keeps_its_view_and_a_closed_one_drops_it() {
     let (mut app, _dir) = handmade();
-    let (tab, dock) = opened(&mut app);
+    let (moved, dock) = opened(&mut app);
     press(&mut app, dock, DockAction::Tile(0, 100));
-    let moved = jackdaw_panels::dock::move_to_edge(app.world_mut(), tab, DockEdge::Right)
-        .expect("the tab moves to the edge");
+    assert!(
+        jackdaw_panels::dock::move_to_edge(app.world_mut(), moved, DockEdge::Right),
+        "the tab moves to the edge"
+    );
     settle(&mut app);
     let dock = root(&mut app, moved);
     assert_eq!(view(&app).selected, Some((0, 100)));

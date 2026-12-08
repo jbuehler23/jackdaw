@@ -7,13 +7,14 @@ use bevy::prelude::*;
 use bevy::ui_widgets::DockEdge;
 
 use crate::area::{DockAreaStyle, DockTabContent};
-use crate::dock_layout::DockLayout;
+use crate::dock_layout::{DockLayout, LayoutError};
 use crate::registry::WindowRegistry;
 use crate::tree::{DockNode, DockTree, Edge, NodeId, TabId};
 use crate::workspace::WorkspaceDescriptor;
 
-/// A tab in one dock layout. Stable while the tab exists and never reused
-/// within that layout; another workspace's layout may use the same id.
+/// A tab in one dock layout. Stable while the tab exists and unique within
+/// that layout. Ids start again when a layout is set, and another
+/// workspace's layout may use the same id.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PanelTab(TabId);
 
@@ -300,35 +301,34 @@ pub fn open_in_group(world: &mut World, beside: PanelTab, window_id: &str) -> Op
 }
 
 /// Move `tab` into a new group at `edge` of the group holding it, as a drop
-/// on that edge does. Returns the tab in its new group.
-pub fn move_to_edge(world: &mut World, tab: PanelTab, edge: DockEdge) -> Option<PanelTab> {
-    let mut tree = world.get_resource_mut::<DockTree>()?;
-    let entry = tree.tab(tab.0)?.clone();
-    let leaf = tree.find_leaf_for_tab(tab.0)?;
-    tree.remove_tab(tab.0);
+/// on that edge does. The tab keeps its id. False when it is not docked.
+pub fn move_to_edge(world: &mut World, tab: PanelTab, edge: DockEdge) -> bool {
+    let Some(mut tree) = world.get_resource_mut::<DockTree>() else {
+        return false;
+    };
+    let Some(leaf) = tree.find_leaf_for_tab(tab.0) else {
+        return false;
+    };
     let edge = match edge {
         DockEdge::Top => Edge::Top,
         DockEdge::Bottom => Edge::Bottom,
         DockEdge::Left => Edge::Left,
         DockEdge::Right => Edge::Right,
     };
-    let (_, moved) = tree.split(leaf, edge, entry.window_id)?;
-    let moved_entry = tree.tab_mut(moved)?;
-    moved_entry.title = entry.title;
-    moved_entry.payload = entry.payload;
-    Some(PanelTab(moved))
+    tree.move_tab_to_edge(tab.0, leaf, edge).is_some()
 }
 
 /// Replace the dock's layout with `layout`. Returns its tabs in layout order.
-pub fn set_layout(world: &mut World, layout: &DockLayout) -> Vec<PanelTab> {
-    let tree = layout.build();
+/// The dock is left as it was when `layout` cannot be built.
+pub fn set_layout(world: &mut World, layout: &DockLayout) -> Result<Vec<PanelTab>, LayoutError> {
+    let tree = layout.build()?;
     let tabs = DockView::new(&tree)
         .groups()
         .into_iter()
         .flatten()
         .collect();
     replace_tree(world, tree);
-    tabs
+    Ok(tabs)
 }
 
 /// Give `world` an empty dock, replacing any layout it had.
@@ -430,7 +430,7 @@ mod tests {
             });
         }
         let mut world = World::new();
-        set_layout(&mut world, &layout);
+        set_layout(&mut world, &layout).expect("a valid layout");
         world.insert_resource(registry);
         world
     }
@@ -632,12 +632,19 @@ mod tests {
         let view = DockView::of(&world).expect("a dock");
         assert_eq!(view.group_front(outliner), Some(opened));
         let document = open_document(&mut world, "tileset", "a/b.tileset.ron").expect("a tab");
-        let moved = move_to_edge(&mut world, document, DockEdge::Right).expect("moved");
+        assert!(move_to_edge(&mut world, document, DockEdge::Right));
         let view = DockView::of(&world).expect("a dock");
         assert_eq!(view.groups().len(), 3);
-        assert_eq!(view.group_tabs(moved), vec![moved]);
-        assert_eq!(view.payload_of(moved), Some("a/b.tileset.ron"));
-        assert_eq!(view.title_of(moved), Some("b.tileset.ron"));
+        assert_eq!(view.group_tabs(document), vec![document]);
+        assert_eq!(view.payload_of(document), Some("a/b.tileset.ron"));
+        assert_eq!(view.title_of(document), Some("b.tileset.ron"));
+        assert!(
+            move_to_edge(&mut world, document, DockEdge::Bottom),
+            "a lone tab moves to an edge of its own group"
+        );
+        let view = DockView::of(&world).expect("a dock");
+        assert_eq!(view.groups().len(), 3);
+        assert_eq!(view.group_tabs(document), vec![document]);
         clear(&mut world);
         assert!(DockView::of(&world).expect("a dock").groups().is_empty());
     }

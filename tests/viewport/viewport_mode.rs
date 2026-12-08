@@ -493,7 +493,10 @@ fn a_tab_that_was_never_switched_follows_its_scenes_kind() {
 /// with `fronted`'s tab in front.
 fn saved_layout(windows: &[&str], fronted: &str) -> jackdaw_panels::DockLayout {
     let group = jackdaw_panels::LayoutGroup::new("center", windows.iter().copied());
-    group.fronting(fronted).into()
+    group
+        .fronting(fronted)
+        .expect("the saved layout holds the window it fronts")
+        .into()
 }
 
 /// Load `layout` the way opening a project does.
@@ -541,7 +544,8 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
                 &["jackdaw.viewport", "jackdaw.viewport_2d"],
                 "jackdaw.viewport_2d",
             )
-            .build(),
+            .build()
+            .expect("a valid layout"),
         }],
     };
     load_layout(
@@ -562,7 +566,9 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
 #[test]
 fn a_saved_layout_holding_only_the_canvas_loads_the_viewport() {
     let mut app = util::editor_test_app();
-    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d").build();
+    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")
+        .build()
+        .expect("a valid layout");
     load_layout(
         &mut app,
         serde_json::to_value(&tree).expect("the tree serialises"),
@@ -754,7 +760,8 @@ fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
         Node::default(),
     ));
     let layout = LayoutGroup::new("center", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
-    let viewport_tab = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0];
+    let viewport_tab = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())
+        .expect("a valid layout")[0];
     app.update();
     let before = only_panel(&mut app);
 

@@ -83,7 +83,8 @@ fn bottom_dock(app: &mut App) -> jackdaw_panels::PanelTab {
         "bottom_dock",
         ["jackdaw.build", jackdaw::game_panel::GAME_WINDOW_ID],
     );
-    let leaf = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0];
+    let leaf = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())
+        .expect("a valid layout")[0];
     app.update();
     assert_eq!(front_window(app, leaf).as_deref(), Some("jackdaw.build"));
     leaf

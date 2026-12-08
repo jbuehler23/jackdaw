@@ -2899,7 +2899,7 @@ fn two_fronted_viewports_in_different_modes_do_not_both_answer_home() {
         (0.5, LayoutGroup::new("center", [VIEWPORT_WINDOW_ID]).into()),
         (0.5, LayoutGroup::new("right", [VIEWPORT_WINDOW_ID]).into()),
     ]);
-    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout);
+    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout).expect("a valid layout");
     let (left_tab, right_tab) = (tabs[0], tabs[1]);
     spawn_viewport_panel(&mut app, left_tab, ViewportMode::TwoD);
     spawn_viewport_panel(&mut app, right_tab, ViewportMode::ThreeD);
@@ -2931,7 +2931,7 @@ fn app_mut(app: &mut App) -> &mut App {
 /// the first tab, which names the group.
 fn dock_leaf(app: &mut App, windows: &[&str]) -> jackdaw_panels::PanelTab {
     let layout = jackdaw_panels::LayoutGroup::new("center", windows.iter().copied());
-    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0]
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[0]
 }
 
 /// The window whose tab is in front of the group holding `tab`.

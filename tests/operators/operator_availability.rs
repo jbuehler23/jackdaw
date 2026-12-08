@@ -276,7 +276,8 @@ fn home_frames_the_canvas_only_while_a_2d_panel_is_current() {
     // The layout the editor builds: the one viewport window fronted, and a
     // host saying it is showing the canvas rather than the world.
     let layout = jackdaw_panels::LayoutGroup::new("root", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
-    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into());
+    let tabs =
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
     // The host is bound to the tab it is drawn in, which is what says the
     // fronted tab and the panel showing the canvas are the same panel.
     let marker = jackdaw_panels::DockView::of(app.world())

@@ -29,7 +29,7 @@ fn scene_names(app: &mut App) -> Vec<String> {
 /// the first tab, which names the group.
 fn dock_leaf(app: &mut App, windows: &[&str]) -> PanelTab {
     let layout = LayoutGroup::new("center", windows.iter().copied());
-    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0]
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[0]
 }
 
 /// What the viewport panels of the active tab are being asked to show.

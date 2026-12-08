@@ -447,44 +447,70 @@ impl DockTree {
     /// `target` must be a leaf. The split's fraction defaults to 0.5
     /// (equal sizes); adjust afterwards via [`Self::set_fraction`].
     pub fn split(&mut self, target: NodeId, edge: Edge, window: String) -> Option<(NodeId, TabId)> {
-        // Ensure target is a leaf.
         if !matches!(self.nodes.get(&target), Some(DockNode::Leaf(_))) {
             return None;
         }
+        let tab_id = self.fresh_tab_id();
+        let entry = DockTabEntry {
+            window_id: window,
+            id: tab_id,
+            title: None,
+            payload: None,
+        };
+        self.split_with(target, edge, entry)
+            .map(|leaf| (leaf, tab_id))
+    }
 
-        // Inherit the target leaf's style for the new sibling.
+    /// Move `tab` into a new leaf at `edge` of the leaf `target`, keeping
+    /// its id, title and payload. `target` may be the leaf holding the tab,
+    /// even when the tab is its only one. Returns the new leaf, or `None`
+    /// without touching the tree when `tab` is not docked or `target` is not
+    /// a leaf.
+    pub fn move_tab_to_edge(&mut self, tab: TabId, target: NodeId, edge: Edge) -> Option<NodeId> {
+        if !matches!(self.nodes.get(&target), Some(DockNode::Leaf(_))) {
+            return None;
+        }
+        let from = self.find_leaf_for_tab(tab)?;
+        let entry = {
+            let leaf = self.get_mut(from)?.as_leaf_mut()?;
+            let index = leaf.tab_index(tab)?;
+            let entry = leaf.windows.remove(index);
+            if leaf.active == Some(tab) {
+                leaf.active = leaf.windows.first().map(|t| t.id);
+            }
+            entry
+        };
+        let leaf = self.split_with(target, edge, entry);
+        self.simplify();
+        leaf
+    }
+
+    /// Put a new leaf holding `entry` at `edge` of the leaf `target`, with
+    /// half of its space and its style.
+    fn split_with(&mut self, target: NodeId, edge: Edge, entry: DockTabEntry) -> Option<NodeId> {
         let new_style = self
             .nodes
-            .get(&target)
-            .and_then(|n| n.as_leaf())
-            .map(|l| l.style.clone())
-            .unwrap_or_default();
+            .get(&target)?
+            .as_leaf()
+            .map(|l| l.style.clone())?;
 
-        // New leaf holding the dropped window. Reserve a NodeId first
-        // so we can use it to make the synthetic area_id unique;
-        // otherwise multiple splits of the same window would collide.
+        // Reserve a NodeId first so we can use it to make the synthetic
+        // area_id unique; otherwise multiple splits of the same window
+        // would collide.
         let new_leaf_id = self.fresh_id();
-        let tab_id = self.fresh_tab_id();
+        let tab_id = entry.id;
         self.nodes.insert(
             new_leaf_id,
             DockNode::Leaf(DockLeaf {
-                area_id: fresh_area_id(&window, new_leaf_id),
+                area_id: fresh_area_id(&entry.window_id, new_leaf_id),
                 style: new_style,
-                windows: vec![DockTabEntry {
-                    window_id: window,
-                    id: tab_id,
-                    title: None,
-                    payload: None,
-                }],
+                windows: vec![entry],
                 active: Some(tab_id),
                 persistent: false,
             }),
         );
 
-        // Figure out target's parent first.
         let parent = self.parent_of(target);
-
-        // Assemble a new split node.
         let (a, b) = if edge.puts_new_in_a() {
             (new_leaf_id, target)
         } else {
@@ -516,7 +542,7 @@ impl DockTree {
             }
         }
 
-        Some((new_leaf_id, tab_id))
+        Some(new_leaf_id)
     }
 
     /// Set the split's fraction, clamped to `(0.05, 0.95)`.
@@ -1065,5 +1091,33 @@ mod tests {
 
         assert_eq!(window_ids(&t, root), vec!["new"]);
         assert_eq!(window_ids(&t, other), vec!["new"]);
+    }
+
+    #[test]
+    fn a_lone_tab_moved_to_an_edge_of_its_own_leaf_keeps_its_id() {
+        let mut t = DockTree::new();
+        let root = t.set_root_leaf(leaf("root", &["a"]));
+        let (lone, tab) = t.split(root, Edge::Right, "b".into()).unwrap();
+        t.tab_mut(tab).unwrap().payload = Some("doc.ron".into());
+
+        let moved = t.move_tab_to_edge(tab, lone, Edge::Bottom).unwrap();
+
+        assert_eq!(t.find_leaf_for_tab(tab), Some(moved));
+        assert_eq!(t.tab(tab).unwrap().payload.as_deref(), Some("doc.ron"));
+        assert!(t.get(lone).is_none(), "the emptied leaf collapses");
+        assert_eq!(t.leaves().count(), 2);
+    }
+
+    #[test]
+    fn a_tab_moved_to_an_edge_of_another_leaf_leaves_its_old_leaf() {
+        let mut t = DockTree::new();
+        let root = t.set_root_leaf(leaf("root", &["a", "b"]));
+        let b = t.nodes[&root].as_leaf().unwrap().windows[1].id;
+        let moved = t.move_tab_to_edge(b, root, Edge::Left).unwrap();
+        let split = t.nodes[&t.root.unwrap()].as_split().unwrap();
+        assert_eq!((split.a, split.b), (moved, root));
+        assert_eq!(window_ids(&t, root), vec!["a"]);
+        assert_eq!(window_ids(&t, moved), vec!["b"]);
+        assert_eq!(t.move_tab_to_edge(TabId(99), root, Edge::Left), None);
     }
 }

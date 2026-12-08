@@ -1892,7 +1892,7 @@ fn dock_tree_with_a_viewport(app: &mut bevy::app::App) -> jackdaw_panels::PanelT
         "center",
         ["jackdaw.outliner", jackdaw::viewport::VIEWPORT_WINDOW_ID],
     );
-    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())[0]
+    jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout")[0]
 }
 
 fn active_window(app: &bevy::app::App, tab: jackdaw_panels::PanelTab) -> Option<String> {

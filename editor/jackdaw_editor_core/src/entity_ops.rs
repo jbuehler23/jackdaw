@@ -4017,7 +4017,7 @@ mod tests {
                     "jackdaw.inspector.materials",
                 ],
             );
-            jackdaw_panels::dock::set_layout(&mut world, &layout.into());
+            jackdaw_panels::dock::set_layout(&mut world, &layout.into()).expect("a valid layout");
             world
         }
 

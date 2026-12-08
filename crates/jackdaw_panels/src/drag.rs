@@ -554,10 +554,8 @@ fn drop_on_area(world: &mut World, tab: TabId, target_area: Entity) {
     world.resource_mut::<DockTree>().move_tab(tab, binding.0);
 }
 
-/// Split the leaf bound to `target_area` along `edge` and reseat the
-/// dragged tab into the new sibling. The tab keeps its window kind
-/// but receives a fresh [`TabId`] (we remove + split rather than
-/// move, since `tree.split` builds the leaf from a window id).
+/// Move the dragged tab into a new leaf at `edge` of the leaf bound to
+/// `target_area`.
 fn drop_on_edge(world: &mut World, tab: TabId, target_area: Entity, edge: DropEdge) {
     let Some(binding) = world.entity(target_area).get::<NodeBinding>().copied() else {
         return;
@@ -568,17 +566,9 @@ fn drop_on_edge(world: &mut World, tab: TabId, target_area: Entity, edge: DropEd
         DropEdge::Left => TreeEdge::Left,
         DropEdge::Right => TreeEdge::Right,
     };
-    let mut tree = world.resource_mut::<DockTree>();
-    let Some(entry) = tree.tab(tab).cloned() else {
-        return;
-    };
-    tree.remove_tab(tab);
-    if let Some((_, moved)) = tree.split(binding.0, tree_edge, entry.window_id)
-        && let Some(moved) = tree.tab_mut(moved)
-    {
-        moved.title = entry.title;
-        moved.payload = entry.payload;
-    }
+    world
+        .resource_mut::<DockTree>()
+        .move_tab_to_edge(tab, binding.0, tree_edge);
 }
 
 /// Drop the dragged tab onto the leaf bound to `tab_row` at slot
@@ -720,5 +710,34 @@ mod tests {
             *app.world().resource::<DockDragState>(),
             DockDragState::Idle
         ));
+    }
+
+    /// Dropping the only tab of a group on that group's own edge moves the
+    /// tab beside where the group was, rather than losing it with the group.
+    #[test]
+    fn a_lone_tab_dropped_on_its_own_groups_edge_is_kept() {
+        let mut world = World::new();
+        let mut tree = DockTree::new();
+        let root = tree.set_root_leaf(
+            crate::tree::DockLeaf::new("left", Default::default()).with_windows(vec!["a".into()]),
+        );
+        let (lone, tab) = tree
+            .split(root, TreeEdge::Right, "b".into())
+            .expect("the root splits");
+        world.insert_resource(tree);
+        let area = world.spawn(NodeBinding(lone)).id();
+
+        drop_on_edge(&mut world, tab, area, DropEdge::Top);
+
+        let tree = world.resource::<DockTree>();
+        let leaf = tree
+            .find_leaf_for_tab(tab)
+            .expect("the tab is still docked");
+        assert_eq!(
+            tree.get(leaf)
+                .and_then(|node| node.as_leaf())
+                .map(|leaf| leaf.tabs().map(|(window, _)| window).collect::<Vec<_>>()),
+            Some(vec!["b"])
+        );
     }
 }

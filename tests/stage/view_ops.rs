@@ -54,7 +54,8 @@ fn select(app: &mut App, entities: &[Entity]) {
 /// A viewport panel in front in 2D, which is what lets Home mean the canvas.
 fn front_2d(app: &mut App) {
     let layout = jackdaw_panels::LayoutGroup::new("root", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
-    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into());
+    let tabs =
+        jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into()).expect("a valid layout");
     let marker = jackdaw_panels::DockView::of(app.world())
         .and_then(|dock| dock.content_marker(tabs[0]))
         .expect("the viewport tab");

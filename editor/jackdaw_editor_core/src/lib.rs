@@ -1922,7 +1922,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         icon: Some(String::from(Icon::Box.unicode())),
         accent_color: Color::srgba(0.55, 0.85, 0.45, 0.8),
         layout: jackdaw_panels::LayoutState::default(),
-        tree: level_design_layout().build(),
+        tree: workspace_tree("level_design", level_design_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1931,7 +1931,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         icon: Some(String::from(Icon::Film.unicode())),
         accent_color: Color::srgba(0.85, 0.55, 0.85, 0.8),
         layout: jackdaw_panels::LayoutState::default(),
-        tree: animation_layout().build(),
+        tree: workspace_tree("animation", animation_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1940,7 +1940,7 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         icon: Some(String::from(Icon::Grid2x2.unicode())),
         accent_color: Color::srgba(0.95, 0.75, 0.3, 0.8),
         layout: jackdaw_panels::LayoutState::default(),
-        tree: two_d_layout().build(),
+        tree: workspace_tree("two_d", two_d_layout()),
     });
 
     registry.register(jackdaw_panels::WorkspaceDescriptor {
@@ -1949,8 +1949,18 @@ fn register_workspaces(mut registry: ResMut<jackdaw_panels::WorkspaceRegistry>) 
         icon: Some(String::from(Icon::CalendarSearch.unicode())),
         accent_color: Color::srgba(0.8, 0.55, 0.35, 0.8),
         layout: jackdaw_panels::LayoutState::default(),
-        tree: debug_layout().build(),
+        tree: workspace_tree("debug", debug_layout()),
     });
+}
+
+/// The tree a built-in workspace opens with. A layout that cannot be built
+/// is logged and leaves the workspace empty, so switching to it keeps the
+/// layout on screen.
+fn workspace_tree(name: &str, layout: DockLayout) -> jackdaw_panels::tree::DockTree {
+    layout.build().unwrap_or_else(|error| {
+        error!("the {name} workspace layout cannot be built: {error}");
+        Default::default()
+    })
 }
 
 /// A persistent group for `area` holding `windows`, the first in front.
@@ -2343,10 +2353,22 @@ fn default_layout(world: &World) -> DockLayout {
     ])
 }
 
-/// Replace the live dock with the default layout.
+/// Replace the live dock with the default layout. A default layout that
+/// cannot be built is logged and replaced by one group holding its windows.
 fn apply_default_layout(world: &mut World) {
     let layout = default_layout(world);
-    jackdaw_panels::dock::set_layout(world, &layout);
+    let Err(error) = jackdaw_panels::dock::set_layout(world, &layout) else {
+        return;
+    };
+    error!("the default dock layout cannot be built: {error}");
+    let mut fallback = LayoutGroup::new("center", Vec::<String>::new()).persistent();
+    fallback.tabs = (layout.groups().into_iter())
+        .flat_map(|group| group.tabs.iter().cloned())
+        .collect();
+    if let Err(error) = jackdaw_panels::dock::set_layout(world, &fallback.into()) {
+        error!("the fallback dock layout cannot be built: {error}");
+        jackdaw_panels::dock::clear(world);
+    }
 }
 
 fn sync_icon_font(
@@ -2382,6 +2404,7 @@ mod retired_window_tests {
             ),
         ])
         .build()
+        .expect("a valid layout")
     }
 
     /// A saved layout naming the retired ids opens the one window they became,
@@ -2440,7 +2463,7 @@ mod dock_open_tests {
                 "jackdaw.inspector.materials",
             ],
         );
-        jackdaw_panels::dock::set_layout(&mut world, &layout.into());
+        jackdaw_panels::dock::set_layout(&mut world, &layout.into()).expect("a valid layout");
         world
     }
 
@@ -2650,7 +2673,7 @@ mod preset_tree_tests {
             ("2d", two_d_layout()),
             ("debug", debug_layout()),
         ] {
-            let tree = layout.build();
+            let tree = layout.build().expect("a valid layout");
             let root = tree.root.expect("a root");
             let built =
                 serde_json::json!({ "nodes": tree.nodes.len(), "root": shape(&tree, root) });
