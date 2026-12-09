@@ -8,7 +8,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{
     ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockSplit, DockTabBinding,
-    DockTabTitle, DockTree, Pane, SplitPane,
+    DockTabTitle, DockTree, Pane, SplitPane, TabDragging,
 };
 use jackdaw_feathers::button::{ButtonSize, ButtonVariant, IconButtonProps, icon_button};
 use jackdaw_feathers::icons::{Icon, IconFont};
@@ -20,11 +20,12 @@ use crate::panels::EditorDock;
 pub const MIN_GROUP_SIZE: f32 = 80.0;
 
 /// The width of the handle between two children of a split.
-const SPLIT_HANDLE_SIZE: f32 = 5.0;
+pub const SPLIT_HANDLE_SIZE: f32 = 5.0;
 
 const ADD_BUTTON_SIZE: f32 = 20.0;
 const ADD_BUTTON_INSET: f32 = 4.0;
 const CLOSE_BUTTON_SIZE: f32 = 16.0;
+const CLOSE_BUTTON_GAP: f32 = 6.0;
 
 /// The close button on a tab of the editor dock.
 #[derive(Component, Clone, Copy, Debug)]
@@ -98,12 +99,13 @@ pub(crate) fn release_tab_focus(
     }
 }
 
-/// Puts a close button after each editor dock tab's title, once the title
-/// has moved into the tab's caption. It shows while the tab is hovered.
+/// Puts a close button after each editor dock tab's caption, once the title
+/// has moved into it. The button sits beside the caption so a narrow tab
+/// clips its title and keeps the button. It shows while the tab is hovered.
 pub(crate) fn add_tab_close_buttons(
     titles: Query<&ChildOf, (With<DockTabTitle>, Changed<ChildOf>)>,
     parents: Query<&ChildOf>,
-    tabs: Query<&DockTabBinding>,
+    tabs: Query<(&DockTabBinding, Option<&Hovered>, Has<TabDragging>)>,
     docks: Query<(), With<EditorDock>>,
     icon_font: Option<Res<IconFont>>,
     mut commands: Commands,
@@ -113,9 +115,11 @@ pub(crate) fn add_tab_close_buttons(
     };
     for title in &titles {
         let caption = title.parent();
-        let Some(binding) = (parents.get(caption).ok())
-            .and_then(|header| tabs.get(header.parent()).ok())
-            .filter(|binding| docks.contains(binding.dock))
+        let Ok(tab) = parents.get(caption).map(ChildOf::parent) else {
+            continue;
+        };
+        let Some((binding, hovered, dragging)) =
+            (tabs.get(tab).ok()).filter(|(binding, _, _)| docks.contains(binding.dock))
         else {
             continue;
         };
@@ -126,12 +130,13 @@ pub(crate) fn add_tab_close_buttons(
             .spawn((
                 DockTabClose(PanelTab::from(binding.tab)),
                 icon_button(props, &icon_font.0),
-                Visibility::Hidden,
-                ChildOf(caption),
+                close_visibility(hovered, dragging),
+                ChildOf(tab),
             ))
             .insert(Node {
                 width: px(CLOSE_BUTTON_SIZE),
                 height: px(CLOSE_BUTTON_SIZE),
+                margin: UiRect::left(px(CLOSE_BUTTON_GAP)),
                 flex_shrink: 0.0,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
@@ -141,27 +146,43 @@ pub(crate) fn add_tab_close_buttons(
     }
 }
 
-/// Shows a tab's close button while the pointer is over the tab.
+/// Shows a tab's close button while the pointer is over the tab and the tab
+/// is not being dragged.
 pub(crate) fn show_close_on_hover(
-    tabs: Query<(&Hovered, &DockTabBinding), Changed<Hovered>>,
+    changed: Query<
+        Entity,
+        (
+            With<DockTabBinding>,
+            Or<(Changed<Hovered>, Added<TabDragging>)>,
+        ),
+    >,
+    mut dropped: RemovedComponents<TabDragging>,
+    tabs: Query<(&DockTabBinding, Option<&Hovered>, Has<TabDragging>)>,
     docks: Query<(), With<EditorDock>>,
     mut buttons: Query<(&DockTabClose, &mut Visibility)>,
 ) {
-    for (hovered, binding) in &tabs {
+    for tab in changed.iter().chain(dropped.read()) {
+        let Ok((binding, hovered, dragging)) = tabs.get(tab) else {
+            continue;
+        };
         if !docks.contains(binding.dock) {
             continue;
         }
-        let shown = if hovered.get() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+        let shown = close_visibility(hovered, dragging);
         let tab = PanelTab::from(binding.tab);
         for (button, mut visibility) in &mut buttons {
             if button.0 == tab {
                 visibility.set_if_neq(shown);
             }
         }
+    }
+}
+
+fn close_visibility(hovered: Option<&Hovered>, dragging: bool) -> Visibility {
+    if hovered.is_some_and(Hovered::get) && !dragging {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
     }
 }
 

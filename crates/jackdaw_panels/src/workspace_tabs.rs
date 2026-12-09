@@ -12,7 +12,7 @@ use jackdaw_feathers::tokens::{TEXT_SIZE, TEXT_SIZE_SM, TEXT_SIZE_XS};
 use lucide_icons::Icon;
 
 use crate::dock::{Dock, DockView};
-use crate::workspace::WorkspaceDescriptor;
+use crate::workspace::{DEFAULT_WORKSPACE_ACCENT, WorkspaceDescriptor};
 use crate::{
     IconFontHandle,
     workspace::{WorkspaceChanged, WorkspaceRegistry, WorkspaceTab, WorkspaceTabStrip},
@@ -23,7 +23,6 @@ const TAB_ACTIVE_BORDER: Color = Color::srgba(1.0, 1.0, 1.0, 0.1);
 const TAB_ACTIVE_LABEL: Color = Color::srgba(1.0, 1.0, 1.0, 0.9);
 const TAB_INACTIVE_LABEL: Color = Color::srgba(1.0, 1.0, 1.0, 0.4);
 
-const NEW_WORKSPACE_ACCENT: Color = Color::srgba(0.55, 0.7, 1.0, 0.8);
 const DOUBLE_CLICK_THRESHOLD_S: f64 = 0.35;
 
 #[derive(Component)]
@@ -345,35 +344,19 @@ pub fn on_add_workspace_activated(
     }
 }
 
-/// Append a workspace that starts as a copy of the current `DockTree`,
-/// and switch to it. Shared by the dock's own `+` tab and the title
-/// bar's workspace dropdown, which reach it from different click paths.
+/// Append a workspace that starts as a copy of the dock on screen, and
+/// switch to it. The switch saves the workspace it leaves. Shared by the
+/// dock's own `+` tab and the title bar's workspace dropdown, which reach it
+/// from different click paths.
 pub fn add_workspace(registry: &mut WorkspaceRegistry, dock: DockView, commands: &mut Commands) {
-    let tree = match dock.saved_tree() {
-        Ok(tree) => tree,
-        Err(error) => {
-            error!("the dock layout cannot be copied into a workspace: {error}");
-            return;
-        }
-    };
     let next_index = registry.workspaces.len() + 1;
     let new_id = format!("workspace_{next_index}");
-    let new_name = format!("Workspace {next_index}");
-
-    let current_active = registry.active.clone();
-    if let Some(active_id) = current_active.as_ref()
-        && let Some(ws) = registry.get_mut(active_id)
-    {
-        ws.tree = tree.clone();
-    }
-
     registry.workspaces.push(WorkspaceDescriptor {
         id: new_id.clone(),
-        name: new_name,
+        name: format!("Workspace {next_index}"),
         icon: None,
-        accent_color: NEW_WORKSPACE_ACCENT,
-        layout: crate::layout::LayoutState::default(),
-        tree: tree.clone(),
+        accent_color: DEFAULT_WORKSPACE_ACCENT,
+        dock: Some(dock.saved_dock()),
     });
 
     let old = registry.active.clone();
@@ -591,46 +574,64 @@ pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut command
 
 /// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
 /// show keeps its content. A workspace with no layout of its own takes
-/// the one on screen. A workspace whose saved layout cannot be read shows
-/// its built-in layout, else the one on screen, and keeps the saved one
-/// until the dock changes.
+/// the one on screen. A workspace whose saved layout cannot be read or
+/// shown shows its built-in layout, else the one on screen, and keeps the
+/// saved one until the user changes the layout.
 fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
-    let live = crate::dock::saved_tree(world)?;
+    let live = crate::dock::saved_dock(world);
     let keep_old = old.is_some_and(|old| crate::dock::keeps_unread_layout(world, old));
     let mut registry = world.resource_mut::<WorkspaceRegistry>();
-    if let Some(ws) = old.and_then(|old| registry.get_mut(old))
+    if let Some(old) = old
         && !keep_old
     {
-        ws.tree = live.clone();
+        registry.save_dock(old, live.clone());
     }
+    let unread = registry.keeps_unread(new);
     let Some(ws) = registry.get_mut(new) else {
         return Ok(());
     };
-    if ws.tree.root.is_none() {
-        ws.tree = live;
-    }
-    let target = ws.tree.clone();
-    if let Err(error) = crate::dock::set_saved_tree(world, &target) {
-        let built_in = (world.resource::<WorkspaceRegistry>())
-            .built_in_tree(new)
-            .cloned();
-        match built_in {
-            Some(tree) => {
-                warn!(
-                    "the saved layout of workspace {new} cannot be read ({error}); showing its built-in layout"
-                );
-                crate::dock::set_saved_tree(world, &tree)?;
-            }
-            None => {
-                warn!(
-                    "the saved layout of workspace {new} cannot be read ({error}); keeping the layout on screen"
-                );
-            }
+    let target = match &ws.dock {
+        Some(dock) => Some(dock.clone()),
+        None if unread => None,
+        None => {
+            ws.dock = Some(live.clone());
+            Some(live)
         }
+    };
+    let shown = target.is_some_and(|dock| {
+        crate::dock::show_saved_dock(world, &dock)
+            .inspect_err(|error| {
+                warn!(
+                    "the saved layout of workspace {new} cannot be shown ({error}); it is kept in the project"
+                );
+            })
+            .is_ok()
+    });
+    if !shown {
+        show_built_in_dock(world, new);
         crate::dock::keep_unread_layout(world, new);
     }
     world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
     Ok(())
+}
+
+/// Show the layout workspace `id` was registered with, else keep the layout
+/// on screen.
+fn show_built_in_dock(world: &mut World, id: &str) {
+    let built_in = (world.resource::<WorkspaceRegistry>())
+        .built_in_dock(id)
+        .cloned();
+    let Some(dock) = built_in else {
+        warn!(
+            "workspace {id} has no built-in layout to show in place of its saved one; keeping the layout on screen"
+        );
+        return;
+    };
+    if let Err(error) = crate::dock::show_saved_dock(world, &dock) {
+        warn!(
+            "the built-in layout of workspace {id} cannot be shown ({error}); keeping the layout on screen"
+        );
+    }
 }
 
 pub fn update_workspace_tab_visuals(

@@ -62,6 +62,15 @@ pub enum LayoutRepair {
     RaisedShare(f32),
     /// A group's front tab is not one of its tabs, so its first tab is in front.
     MissingFrontTab { area: String },
+    /// A split size that is not finite and positive was set to a usable one.
+    ResetSize { from: f32, to: f32 },
+    /// An area name was dropped because it names no group of the tree.
+    DroppedArea(String),
+    /// Ids were repeated or past the tree's counters, so the tree was built
+    /// again with new ids.
+    Renumbered,
+    /// Nodes no split reaches were dropped.
+    DroppedUnreachableNodes(usize),
 }
 
 impl std::fmt::Display for LayoutRepair {
@@ -78,8 +87,14 @@ impl std::fmt::Display for LayoutRepair {
             Self::MissingFrontTab { area } => {
                 write!(
                     f,
-                    "group `{area}` has no front tab, so its first tab is in front"
+                    "group `{area}` does not hold its front tab, so its first tab is in front"
                 )
+            }
+            Self::ResetSize { from, to } => write!(f, "split size {from} set to {to}"),
+            Self::DroppedArea(area) => write!(f, "area `{area}` names no group, so it was dropped"),
+            Self::Renumbered => write!(f, "repeated tab or node ids were given new ones"),
+            Self::DroppedUnreachableNodes(count) => {
+                write!(f, "dropped {count} nodes no split reaches")
             }
         }
     }
@@ -348,7 +363,11 @@ fn merged_split(
 
 /// Marks `id` as read at `depth`, refusing a tree past the size limits or a
 /// node read twice.
-fn visit<T: Hash + Eq>(seen: &mut HashSet<T>, id: T, depth: usize) -> Result<(), LayoutError> {
+pub(crate) fn visit<T: Hash + Eq>(
+    seen: &mut HashSet<T>,
+    id: T,
+    depth: usize,
+) -> Result<(), LayoutError> {
     if depth > MAX_DEPTH {
         return Err(LayoutError::TooDeep);
     }
@@ -374,7 +393,78 @@ fn check_shares(layout: &DockLayout) -> Result<(), LayoutError> {
     Ok(())
 }
 
-fn raise_vanishing_shares(layout: &mut DockLayout, repairs: &mut Vec<LayoutRepair>) {
+/// The smallest share of its split a child keeps when a saved dock is read.
+pub(crate) const MIN_SHARE: f32 = 1e-4;
+
+/// `layout` with the sizes of each split repaired, then those of the layout
+/// Bevy's dock builds from it, nested splits merged, so every split's sizes
+/// have a finite sum and no child's share of it is below [`MIN_SHARE`].
+/// The layout as given when it holds nothing to build.
+pub(crate) fn repaired_shares(
+    mut layout: DockLayout,
+    repairs: &mut Vec<LayoutRepair>,
+) -> DockLayout {
+    repair_split_sizes(&mut layout, repairs);
+    let Some(mut built) = normalize(&layout, false) else {
+        return layout;
+    };
+    repair_split_sizes(&mut built, repairs);
+    built
+}
+
+fn repair_split_sizes(layout: &mut DockLayout, repairs: &mut Vec<LayoutRepair>) {
+    let DockLayout::Split(split) = layout else {
+        return;
+    };
+    repair_shares_of(&mut split.children, repairs);
+    for (_, child) in &mut split.children {
+        repair_split_sizes(child, repairs);
+    }
+}
+
+/// The smallest sum of a split's sizes kept as it is when a saved dock is
+/// read, so a share of it raised to [`MIN_SHARE`] is a normal `f32`.
+const MIN_TOTAL: f32 = f32::MIN_POSITIVE / MIN_SHARE;
+
+/// Sets the sizes of one split's children to their shares of the total when
+/// their sum is not finite or below [`MIN_TOTAL`], then raises a child whose
+/// share is below [`MIN_SHARE`] to twice that share.
+fn repair_shares_of(children: &mut [(f32, DockLayout)], repairs: &mut Vec<LayoutRepair>) {
+    let total: f32 = children.iter().map(|(size, _)| *size).sum();
+    if !total.is_finite() || total < MIN_TOTAL {
+        let total: f64 = (children.iter())
+            .map(|(size, _)| f64::from(*size))
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .sum();
+        for (size, _) in children.iter_mut() {
+            let share = if total <= 0.0 {
+                1.0
+            } else if size.is_finite() && *size > 0.0 {
+                f64::from(*size) / total
+            } else {
+                0.0
+            };
+            reset_size(size, share as f32, repairs);
+        }
+    }
+    let total: f32 = children.iter().map(|(size, _)| *size).sum();
+    let raised = 2.0 * MIN_SHARE * total;
+    for (size, _) in children.iter_mut() {
+        let share = *size / total;
+        if share.is_nan() || share < MIN_SHARE {
+            reset_size(size, raised, repairs);
+        }
+    }
+}
+
+fn reset_size(size: &mut f32, to: f32, repairs: &mut Vec<LayoutRepair>) {
+    if *size != to {
+        repairs.push(LayoutRepair::ResetSize { from: *size, to });
+        *size = to;
+    }
+}
+
+pub(crate) fn raise_vanishing_shares(layout: &mut DockLayout, repairs: &mut Vec<LayoutRepair>) {
     let DockLayout::Split(split) = layout else {
         return;
     };
@@ -1110,14 +1200,14 @@ mod tests {
     /// in Bevy's dock with every group in its place.
     #[test]
     fn a_saved_layout_opens_in_a_bevy_dock_with_every_pane_in_place() {
-        let saved: crate::workspace::WorkspacesPersist =
+        let saved: serde_json::Value =
             serde_json::from_str(include_str!("saved_layout.json")).expect("the saved layout");
-        let [main, blank] = &saved.workspaces[..] else {
-            panic!("two workspaces");
+        let tree = |index: usize| -> DockTree {
+            serde_json::from_value(saved["workspaces"][index]["tree"].clone()).expect("a tree")
         };
+        let (main, blank) = (tree(0), tree(1));
 
-        let (layout, repairs) =
-            DockLayout::repaired_from_tree(&main.tree).expect("a readable tree");
+        let (layout, repairs) = DockLayout::repaired_from_tree(&main).expect("a readable tree");
         assert!(repairs.is_empty(), "{repairs:?}");
         let (tree, areas) = layout.build_bevy().expect("a buildable layout");
         assert_sound_bevy_tree(&tree);
@@ -1170,8 +1260,8 @@ mod tests {
 
         let window = Vec4::new(0.0, 0.0, 1280.0, 720.0);
         let (mut saved_rects, mut bevy_rects_out) = (Vec::new(), Vec::new());
-        let root = main.tree.root.expect("a root");
-        tree_rects(&main.tree, root, window, &mut saved_rects);
+        let root = main.root.expect("a root");
+        tree_rects(&main, root, window, &mut saved_rects);
         bevy_rects(&tree, tree.root(), &areas, window, &mut bevy_rects_out);
         assert_eq!(saved_rects.len(), bevy_rects_out.len());
         for ((area, rect), (bevy_area, bevy_rect)) in saved_rects.iter().zip(&bevy_rects_out) {
@@ -1182,8 +1272,7 @@ mod tests {
             );
         }
 
-        let (layout, repairs) =
-            DockLayout::repaired_from_tree(&blank.tree).expect("a readable tree");
+        let (layout, repairs) = DockLayout::repaired_from_tree(&blank).expect("a readable tree");
         assert!(repairs.is_empty(), "{repairs:?}");
         let (tree, areas) = layout.build_bevy().expect("a buildable layout");
         assert_eq!(tree, BevyDockTree::new());

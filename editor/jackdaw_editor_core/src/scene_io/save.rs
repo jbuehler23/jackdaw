@@ -602,13 +602,7 @@ pub fn save_layout_to_project(world: &mut World) {
 
     // Snapshot the dock into the active workspace before serializing, so
     // the saved registry reflects what's on screen.
-    let live_tree = match jackdaw_panels::dock::saved_tree(world) {
-        Ok(tree) => tree,
-        Err(error) => {
-            warn!("Failed to read the dock layout: {error}");
-            return;
-        }
-    };
+    let live = jackdaw_panels::dock::saved_dock(world);
     let active_id = world
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
@@ -616,17 +610,14 @@ pub fn save_layout_to_project(world: &mut World) {
     if let Some(id) = active_id
         && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
     {
-        let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
-        if let Some(ws) = registry.get_mut(&id) {
-            ws.tree = live_tree;
-        }
+        (world.resource_mut::<jackdaw_panels::WorkspaceRegistry>()).save_dock(&id, live);
     }
 
-    let persist = jackdaw_panels::WorkspacesPersist::from_registry(
-        world.resource::<jackdaw_panels::WorkspaceRegistry>(),
-    );
-    let layout_json = match serde_json::to_value(&persist) {
-        Ok(v) => v,
+    let layout_json = match world
+        .resource::<jackdaw_panels::WorkspaceRegistry>()
+        .saved_layout()
+    {
+        Ok(layout) => layout,
         Err(e) => {
             warn!("Failed to serialize workspaces: {e}");
             return;

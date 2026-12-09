@@ -6,6 +6,7 @@ use super::editor_dock::{DOCUMENT, FIRST, SECOND, app_with_dock};
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+use bevy::ecs::system::RunSystemOnce;
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerClick, PointerPress},
@@ -13,15 +14,14 @@ use bevy::picking::{
 };
 use bevy::prelude::*;
 use bevy::ui_widgets::{
-    Activate, DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTree, Pane,
+    DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTabBinding, DockTree, Pane,
     SplitPane,
 };
 use bevy::window::{PrimaryWindow, WindowRef};
 use jackdaw_api::prelude::*;
-use jackdaw_panels::tree::NodeId;
 use jackdaw_panels::{
     AddWindowButton, DockLayout, DockTabClose, DockView, EditorDock, LayoutGroup, LiveDock,
-    MIN_GROUP_SIZE, PanelTab, WorkspaceChanged, WorkspacePersist, WorkspaceRegistry,
+    MIN_GROUP_SIZE, PanelTab, SavedDock, WorkspaceChanged, WorkspacePersist, WorkspaceRegistry,
     WorkspacesPersist,
 };
 
@@ -190,6 +190,15 @@ fn the_close_button_closes_a_background_tab_and_leaves_the_front_one() {
         .find(|(_, close)| close.0 == tabs[1])
         .map(|(entity, _)| entity)
         .expect("the background tab's close button");
+    let beside = app
+        .world()
+        .entity(close)
+        .get::<ChildOf>()
+        .map(ChildOf::parent);
+    assert!(
+        beside.is_some_and(|tab| app.world().entity(tab).contains::<DockTabBinding>()),
+        "the close button sits on the tab, outside the caption a narrow tab clips"
+    );
 
     let pointer = pointer(&mut app);
     let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
@@ -200,6 +209,7 @@ fn the_close_button_closes_a_background_tab_and_leaves_the_front_one() {
         hit: hit.clone(),
         count: 1,
     });
+    app.world_mut().flush();
     app.world_mut().trigger(PointerClick {
         entity: close,
         pointer,
@@ -208,24 +218,17 @@ fn the_close_button_closes_a_background_tab_and_leaves_the_front_one() {
         duration: core::time::Duration::ZERO,
         count: 1,
     });
-    app.update();
+    for _ in 0..2 {
+        app.update();
+    }
+    let dock = view(&app);
+    assert_eq!(dock.tabs_of(SECOND).count(), 0, "the click closed the tab");
+    assert!(dock.is_in_front(tabs[0]));
     assert_eq!(
         app.world().resource::<DockChanges>().0,
         0,
         "the click never reached the tab"
     );
-    assert!(view(&app).is_in_front(tabs[0]));
-
-    if app.world().get_entity(close).is_ok() {
-        app.world_mut().trigger(Activate { entity: close });
-    }
-    for _ in 0..2 {
-        app.update();
-    }
-    let dock = view(&app);
-    assert_eq!(dock.tabs_of(SECOND).count(), 0, "the tab closed");
-    assert!(dock.is_in_front(tabs[0]));
-    assert_eq!(app.world().resource::<DockChanges>().0, 0);
 }
 
 #[test]
@@ -363,16 +366,49 @@ fn resizing_a_panel_takes_the_space_from_its_neighbor_only() {
     );
 }
 
-fn unreadable_tree() -> jackdaw_panels::tree::DockTree {
-    let mut tree = jackdaw_panels::tree::DockTree::default();
-    tree.root = Some(NodeId(4242));
-    tree
+/// A saved dock whose tree names a root it does not hold.
+fn unreadable_dock() -> serde_json::Value {
+    serde_json::json!({
+        "version": SavedDock::VERSION,
+        "tree": { "nodes": {}, "root": 4242, "next_node": 1, "next_tab": 0 },
+        "areas": {}
+    })
 }
 
-fn saved_root(app: &App, workspace: &str) -> Option<NodeId> {
-    (app.world().resource::<WorkspaceRegistry>())
-        .get(workspace)
-        .and_then(|workspace| workspace.tree.root)
+/// The record the registry saves for `workspace`'s dock.
+fn saved_record(app: &App, workspace: &str) -> Option<serde_json::Value> {
+    let persist = WorkspacesPersist::from_registry(app.world().resource::<WorkspaceRegistry>())
+        .expect("the workspaces serialize");
+    (persist.workspaces.into_iter())
+        .find(|persisted| persisted.id == workspace)
+        .and_then(|persisted| persisted.dock)
+}
+
+/// A project whose saved layout holds `level_design` with `dock` as its
+/// dock, active.
+fn project_with_level_design(app: &mut App, dock: serde_json::Value) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let persist = WorkspacesPersist {
+        active: Some("level_design".to_string()),
+        workspaces: vec![WorkspacePersist {
+            id: "level_design".to_string(),
+            name: "Level Design".to_string(),
+            icon: None,
+            accent_color: [1.0; 4],
+            dock: Some(dock),
+            tree: None,
+        }],
+    };
+    let config = jackdaw::project::ProjectConfig {
+        layout: Some(serde_json::to_value(&persist).expect("serializes")),
+        ..default()
+    };
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config,
+        });
+    tmp
 }
 
 #[test]
@@ -380,10 +416,18 @@ fn a_workspace_whose_saved_layout_cannot_be_read_opens_with_its_built_in_one() {
     let mut app = app_with_dock();
     jackdaw::init_layout(app.world_mut());
     app.update();
-    (app.world_mut().resource_mut::<WorkspaceRegistry>())
-        .get_mut("level_design")
-        .expect("the level design workspace")
-        .tree = unreadable_tree();
+    let persist = WorkspacesPersist {
+        active: Some("layout".to_string()),
+        workspaces: vec![WorkspacePersist {
+            id: "level_design".to_string(),
+            name: "Level Design".to_string(),
+            icon: None,
+            accent_color: [1.0; 4],
+            dock: Some(unreadable_dock()),
+            tree: None,
+        }],
+    };
+    persist.apply_to_registry(&mut app.world_mut().resource_mut::<WorkspaceRegistry>());
 
     app.world_mut().trigger(WorkspaceChanged {
         old: Some("layout".to_string()),
@@ -408,32 +452,13 @@ fn a_workspace_whose_saved_layout_cannot_be_read_opens_with_its_built_in_one() {
         new: "layout".to_string(),
     });
     app.update();
-    assert_eq!(saved_root(&app, "level_design"), Some(NodeId(4242)));
+    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
 }
 
 #[test]
 fn a_saved_layout_that_cannot_be_read_is_kept_until_the_layout_changes() {
     let mut app = app_with_dock();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let persist = WorkspacesPersist {
-        active: Some("level_design".to_string()),
-        workspaces: vec![WorkspacePersist {
-            id: "level_design".to_string(),
-            name: "Level Design".to_string(),
-            icon: None,
-            accent_color: [1.0; 4],
-            tree: unreadable_tree(),
-        }],
-    };
-    let config = jackdaw::project::ProjectConfig {
-        layout: Some(serde_json::to_value(&persist).expect("serializes")),
-        ..default()
-    };
-    app.world_mut()
-        .insert_resource(jackdaw::project::ProjectRoot {
-            root: tmp.path().to_path_buf(),
-            config,
-        });
+    let _project = project_with_level_design(&mut app, unreadable_dock());
     jackdaw::init_layout(app.world_mut());
     app.update();
 
@@ -443,9 +468,85 @@ fn a_saved_layout_that_cannot_be_read_is_kept_until_the_layout_changes() {
             .is_some()
     );
     jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_eq!(saved_root(&app, "level_design"), Some(NodeId(4242)));
+    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
 
     jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
     jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_ne!(saved_root(&app, "level_design"), Some(NodeId(4242)));
+    assert_eq!(
+        saved_record(&app, "level_design"),
+        Some(unreadable_dock()),
+        "a window the editor docks is not a change the user made"
+    );
+
+    let result = app
+        .world_mut()
+        .operator("window.open")
+        .param("window_id", SECOND.to_string())
+        .call()
+        .expect("window.open dispatches");
+    assert_eq!(result, OperatorResult::Finished);
+    app.update();
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    assert_ne!(saved_record(&app, "level_design"), Some(unreadable_dock()));
+}
+
+#[test]
+fn a_new_workspace_keeps_a_saved_layout_that_cannot_be_read() {
+    let mut app = app_with_dock();
+    let _project = project_with_level_design(&mut app, unreadable_dock());
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+
+    app.world_mut()
+        .run_system_once(
+            |mut registry: ResMut<WorkspaceRegistry>,
+             dock: jackdaw_panels::Dock,
+             mut commands: Commands| {
+                jackdaw_panels::workspace_tabs::add_workspace(
+                    &mut registry,
+                    dock.view(),
+                    &mut commands,
+                );
+            },
+        )
+        .expect("the system runs");
+    app.update();
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    assert_ne!(
+        app.world()
+            .resource::<WorkspaceRegistry>()
+            .active
+            .as_deref(),
+        Some("level_design")
+    );
+    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
+}
+
+#[test]
+fn a_layout_saved_by_a_later_editor_is_never_written_over() {
+    let mut app = app_with_dock();
+    let mut newer = unreadable_dock();
+    newer["version"] = serde_json::json!(SavedDock::VERSION + 1);
+    newer["shape"] = serde_json::json!("unknown to this editor");
+    let _project = project_with_level_design(&mut app, newer.clone());
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+
+    assert!(
+        view(&app)
+            .find_group("split.jackdaw.viewport.qv_top")
+            .is_some(),
+        "the built-in layout is shown"
+    );
+    jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    let saved = (app.world().resource::<jackdaw::project::ProjectRoot>())
+        .config
+        .layout
+        .clone()
+        .expect("a saved layout");
+    let level_design = (saved["workspaces"].as_array().into_iter().flatten())
+        .find(|workspace| workspace["id"] == "level_design")
+        .expect("the level design workspace");
+    assert_eq!(level_design["dock"], newer);
 }

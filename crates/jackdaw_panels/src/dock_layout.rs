@@ -74,6 +74,40 @@ impl DockLayout {
         }
     }
 
+    /// Whether a tab of the layout shows `window_id`.
+    pub fn names_window(&self, window_id: &str) -> bool {
+        (self.groups().iter()).any(|group| group.tabs.iter().any(|tab| tab.window_id == window_id))
+    }
+
+    /// Show `to` in every tab showing `from`. A group left with two tabs
+    /// showing `to` alone keeps the first, in front when either was.
+    pub fn rename_window(&mut self, from: &str, to: &str) {
+        self.for_each_group(&mut |group| group.rename_window(from, to));
+    }
+
+    /// Close every tab showing `window_id`.
+    pub fn remove_window(&mut self, window_id: &str) {
+        self.for_each_group(&mut |group| {
+            let len = group.tabs.len();
+            let before = (group.tabs[..group.front.min(len)].iter())
+                .filter(|tab| tab.window_id == window_id)
+                .count();
+            group.tabs.retain(|tab| tab.window_id != window_id);
+            group.front = (group.front - before).min(group.tabs.len().saturating_sub(1));
+        });
+    }
+
+    fn for_each_group(&mut self, f: &mut impl FnMut(&mut LayoutGroup)) {
+        match self {
+            Self::Group(group) => f(group),
+            Self::Split(split) => {
+                for (_, child) in &mut split.children {
+                    child.for_each_group(f);
+                }
+            }
+        }
+    }
+
     /// The dock tree this layout describes, with tab ids given in layout order.
     pub fn build(&self) -> Result<DockTree, LayoutError> {
         self.validate()?;
@@ -139,6 +173,11 @@ pub enum LayoutError {
     TooManyNodes,
     /// Bevy's dock refused an edit.
     Dock(DockError),
+    /// A saved dock was written by a later editor, in a version this one
+    /// does not know.
+    NewerVersion(u64),
+    /// A saved dock is not in the form this editor writes.
+    Unreadable(String),
 }
 
 impl std::fmt::Display for LayoutError {
@@ -164,6 +203,13 @@ impl std::fmt::Display for LayoutError {
             Self::TooDeep => write!(f, "the dock tree nests splits too deep"),
             Self::TooManyNodes => write!(f, "the dock tree holds too many nodes"),
             Self::Dock(error) => write!(f, "the dock refused an edit: {error}"),
+            Self::NewerVersion(version) => {
+                write!(
+                    f,
+                    "the layout was saved by a later editor, as version {version}"
+                )
+            }
+            Self::Unreadable(reason) => write!(f, "the saved layout cannot be read: {reason}"),
         }
     }
 }
@@ -203,6 +249,35 @@ impl LayoutGroup {
     pub fn persistent(mut self) -> Self {
         self.persistent = true;
         self
+    }
+
+    fn rename_window(&mut self, from: &str, to: &str) {
+        if !self.tabs.iter().any(|tab| tab.window_id == from) {
+            return;
+        }
+        let front = self.front;
+        let mut kept: Vec<LayoutTab> = Vec::with_capacity(self.tabs.len());
+        let mut survivor = None;
+        for (index, mut tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
+            if tab.window_id == from {
+                tab.window_id = to.to_string();
+            }
+            let alone = tab.window_id == to && tab.payload.is_none();
+            if alone && let Some(first) = survivor {
+                if index == front {
+                    self.front = first;
+                }
+                continue;
+            }
+            if alone {
+                survivor = Some(kept.len());
+            }
+            if index == front {
+                self.front = kept.len();
+            }
+            kept.push(tab);
+        }
+        self.tabs = kept;
     }
 
     /// Put the first tab showing `window_id` in front.

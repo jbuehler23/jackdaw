@@ -8,7 +8,7 @@ use jackdaw_api_internal::lifecycle::{
     DockLayoutSnapshot, ExtensionAppExt as _, disable_extension, enable_extension,
     load_static_extension,
 };
-use jackdaw_panels::{DockTabContent, DockView, LayoutGroup, PanelTab};
+use jackdaw_panels::{DockTabContent, DockView, PanelTab};
 
 const PANEL: &str = "reload_sample.panel";
 
@@ -165,4 +165,183 @@ fn a_reloaded_panel_shows_what_the_new_build_registers() {
         vec!["Rebuilt panel".to_string()],
         "the open panel is built again from the new registration"
     );
+}
+
+/// Opens a project whose main workspace has a saved dock that cannot be
+/// read, and returns that dock and the project's folder.
+fn open_project_with_an_unreadable_dock(app: &mut App) -> (serde_json::Value, tempfile::TempDir) {
+    let unread = serde_json::json!({
+        "version": jackdaw_panels::SavedDock::VERSION,
+        "tree": { "nodes": {}, "root": 4242, "next_node": 1, "next_tab": 0 },
+        "areas": {}
+    });
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let persist = jackdaw_panels::WorkspacesPersist {
+        active: Some("layout".to_string()),
+        workspaces: vec![jackdaw_panels::WorkspacePersist {
+            id: "layout".to_string(),
+            name: "Main scene".to_string(),
+            icon: None,
+            accent_color: [1.0; 4],
+            dock: Some(unread.clone()),
+            tree: None,
+        }],
+    };
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config: jackdaw::project::ProjectConfig {
+                layout: Some(serde_json::to_value(&persist).expect("serializes")),
+                ..default()
+            },
+        });
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+    (unread, tmp)
+}
+
+/// The dock the project saves for its main workspace.
+fn saved_main_dock(app: &mut App) -> serde_json::Value {
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    let saved = (app.world().resource::<jackdaw::project::ProjectRoot>())
+        .config
+        .layout
+        .clone()
+        .expect("a saved layout");
+    let workspaces = saved["workspaces"].as_array().expect("a workspace list");
+    let main = (workspaces.iter())
+        .find(|workspace| workspace["id"] == "layout")
+        .expect("the main workspace");
+    main["dock"].clone()
+}
+
+fn docked(app: &App) -> Option<PanelTab> {
+    DockView::of(app.world()).and_then(|dock| dock.window_tab(PANEL))
+}
+
+/// A saved layout that could not be read stays in the project when an
+/// extension reload puts back the layout shown in its place.
+#[test]
+fn an_extension_reload_keeps_a_saved_layout_that_cannot_be_read() {
+    let mut app = util::editor_test_app();
+    app.register_extension::<PanelExtension>();
+    enable_extension(app.world_mut(), "reload_sample");
+    app.update();
+    let (unread, _project) = open_project_with_an_unreadable_dock(&mut app);
+    assert!(docked(&app).is_some(), "the default layout holds the panel");
+
+    let layout = DockLayoutSnapshot::capture(app.world());
+    disable_extension(app.world_mut(), "reload_sample");
+    app.update();
+    load_static_extension(app.world_mut(), Box::new(PanelExtension));
+    layout.restore(app.world_mut());
+    app.update();
+    assert!(docked(&app).is_some(), "the reload puts the panel back");
+
+    assert_eq!(saved_main_dock(&mut app), unread);
+}
+
+/// A window an extension docks after startup leaves a saved layout that
+/// could not be read in the project. Closing a tab, a change the user makes,
+/// replaces it.
+#[test]
+fn a_window_docked_after_startup_keeps_a_saved_layout_that_cannot_be_read() {
+    let mut app = util::editor_test_app();
+    app.register_extension::<PanelExtension>();
+    let (unread, _project) = open_project_with_an_unreadable_dock(&mut app);
+    enable_extension(app.world_mut(), "reload_sample");
+    app.update();
+    jackdaw::open_window_in_default_area_if_absent(app.world_mut(), PANEL);
+    app.update();
+    let tab = docked(&app).expect("the extension's window is docked");
+
+    assert_eq!(saved_main_dock(&mut app), unread);
+
+    let result = app
+        .world_mut()
+        .operator("dock.close_tab")
+        .param("tab_id", tab.to_int().expect("an integer id"))
+        .call()
+        .expect("dock.close_tab dispatches");
+    assert_eq!(result, OperatorResult::Finished);
+    app.update();
+    let saved = saved_main_dock(&mut app);
+    assert_ne!(saved, unread);
+    assert_eq!(saved["version"], jackdaw_panels::SavedDock::VERSION);
+}
+
+/// An extension's workspace comes and goes with the extension, and shows
+/// the layout it was registered with.
+#[test]
+fn an_extension_workspace_is_registered_while_the_extension_is_enabled() {
+    let mut app = util::editor_test_app();
+    app.register_extension::<WorkspaceExtension>();
+    jackdaw::init_layout(app.world_mut());
+    let registered = |app: &App| {
+        (app.world()
+            .resource::<jackdaw_panels::WorkspaceRegistry>()
+            .iter())
+        .filter(|workspace| workspace.id == WORKSPACE)
+        .count()
+    };
+    assert_eq!(registered(&app), 0);
+
+    for _ in 0..2 {
+        enable_extension(app.world_mut(), "workspace_sample");
+        app.update();
+        assert_eq!(registered(&app), 1);
+        app.world_mut().trigger(jackdaw_panels::WorkspaceChanged {
+            old: Some("layout".to_string()),
+            new: WORKSPACE.to_string(),
+        });
+        app.update();
+        let dock = DockView::of(app.world()).expect("a dock");
+        assert_eq!(dock.groups().len(), 2);
+        assert!(dock.window_tab(PANEL).is_some());
+        assert!(dock.find_group("bottom_dock").is_some());
+
+        app.world_mut().trigger(jackdaw_panels::WorkspaceChanged {
+            old: Some(WORKSPACE.to_string()),
+            new: "layout".to_string(),
+        });
+        app.update();
+        disable_extension(app.world_mut(), "workspace_sample");
+        app.update();
+        assert_eq!(registered(&app), 0);
+    }
+}
+
+const WORKSPACE: &str = "workspace_sample.workspace";
+
+#[derive(Default)]
+struct WorkspaceExtension;
+
+impl JackdawExtension for WorkspaceExtension {
+    fn id(&self) -> String {
+        "workspace_sample".to_string()
+    }
+
+    fn register(&self, ctx: &mut ExtensionContext) {
+        ctx.register_window(
+            WindowDescriptor::new(PANEL)
+                .with_name("Sample Panel")
+                .with_default_area(DefaultArea::BottomDock),
+        );
+        let layout = DockLayout::column([
+            (
+                0.7,
+                LayoutGroup::new("center", [jackdaw::viewport::VIEWPORT_WINDOW_ID]).into(),
+            ),
+            (
+                0.3,
+                LayoutGroup::new("bottom_dock", [PANEL]).persistent().into(),
+            ),
+        ]);
+        match WorkspaceDescriptor::new(WORKSPACE, "Sample", &layout) {
+            Ok(workspace) => {
+                ctx.register_workspace(workspace);
+            }
+            Err(error) => error!("the sample workspace cannot be built: {error}"),
+        }
+    }
 }
