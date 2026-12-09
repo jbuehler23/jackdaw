@@ -25,6 +25,7 @@ pub const SPLIT_HANDLE_SIZE: f32 = 5.0;
 const ADD_BUTTON_SIZE: f32 = 20.0;
 const ADD_BUTTON_INSET: f32 = 4.0;
 const CLOSE_BUTTON_SIZE: f32 = 16.0;
+const CLOSE_BUTTON_GAP: f32 = 6.0;
 
 /// The close button on a tab of the editor dock.
 #[derive(Component, Clone, Copy, Debug)]
@@ -98,8 +99,9 @@ pub(crate) fn release_tab_focus(
     }
 }
 
-/// Puts a close button after each editor dock tab's title, once the title
-/// has moved into the tab's caption. It shows while the tab is hovered.
+/// Puts a close button after each editor dock tab's caption, once the title
+/// has moved into it. The button sits beside the caption so a narrow tab
+/// clips its title and keeps the button. It shows while the tab is hovered.
 pub(crate) fn add_tab_close_buttons(
     titles: Query<&ChildOf, (With<DockTabTitle>, Changed<ChildOf>)>,
     parents: Query<&ChildOf>,
@@ -113,9 +115,11 @@ pub(crate) fn add_tab_close_buttons(
     };
     for title in &titles {
         let caption = title.parent();
-        let Some((binding, hovered, dragging)) = (parents.get(caption).ok())
-            .and_then(|header| tabs.get(header.parent()).ok())
-            .filter(|(binding, _, _)| docks.contains(binding.dock))
+        let Ok(tab) = parents.get(caption).map(ChildOf::parent) else {
+            continue;
+        };
+        let Some((binding, hovered, dragging)) =
+            (tabs.get(tab).ok()).filter(|(binding, _, _)| docks.contains(binding.dock))
         else {
             continue;
         };
@@ -127,11 +131,12 @@ pub(crate) fn add_tab_close_buttons(
                 DockTabClose(PanelTab::from(binding.tab)),
                 icon_button(props, &icon_font.0),
                 close_visibility(hovered, dragging),
-                ChildOf(caption),
+                ChildOf(tab),
             ))
             .insert(Node {
                 width: px(CLOSE_BUTTON_SIZE),
                 height: px(CLOSE_BUTTON_SIZE),
+                margin: UiRect::left(px(CLOSE_BUTTON_GAP)),
                 flex_shrink: 0.0,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,

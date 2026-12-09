@@ -14,7 +14,8 @@ use bevy::picking::{
 };
 use bevy::prelude::*;
 use bevy::ui_widgets::{
-    DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTree, Pane, SplitPane,
+    DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTabBinding, DockTree, Pane,
+    SplitPane,
 };
 use bevy::window::{PrimaryWindow, WindowRef};
 use jackdaw_api::prelude::*;
@@ -189,6 +190,15 @@ fn the_close_button_closes_a_background_tab_and_leaves_the_front_one() {
         .find(|(_, close)| close.0 == tabs[1])
         .map(|(entity, _)| entity)
         .expect("the background tab's close button");
+    let beside = app
+        .world()
+        .entity(close)
+        .get::<ChildOf>()
+        .map(ChildOf::parent);
+    assert!(
+        beside.is_some_and(|tab| app.world().entity(tab).contains::<DockTabBinding>()),
+        "the close button sits on the tab, outside the caption a narrow tab clips"
+    );
 
     let pointer = pointer(&mut app);
     let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
