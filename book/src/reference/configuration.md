@@ -248,12 +248,14 @@ holds project-scoped editor settings:
 - `layout`: the workspaces and their dock layouts. Each workspace
   has an `id`, `name`, `icon`, `accent_color` and a `dock` record
   with a `version`, the dock `tree` and the `areas` that name its
-  groups. The editor checks a record when it reads it: what it can
-  repair is logged, and a record it cannot read, or one written by
-  a later editor, is kept as it is while the workspace shows its
-  built-in layout. A layout saved without a version is converted
-  on first open and saved with one. Editing this by hand is not
-  recommended; let the editor write it.
+  groups. The editor checks a record when it reads it and logs
+  what it repairs. A workspace or record it cannot read is kept in
+  the file as it is, and the default or built-in layout is shown in
+  its place, until the user changes the layout. Then the layout on
+  screen replaces it. A record written by a later editor is never
+  replaced. A layout saved without a version is converted on first
+  open and saved with one. Editing this by hand is not recommended;
+  let the editor write it.
 - `name`, `description`: free-form metadata, shown in the
   launcher.
 - `default_scene`: reserved. The field is read and written, but

@@ -10,7 +10,7 @@ use bevy::ui_widgets::{
 };
 
 use crate::area::{DockTabContent, DockWindow};
-use crate::dock::{LiveDock, document_title};
+use crate::dock::{LiveDock, UnreadLayout, document_title};
 use crate::dock_convert::{DockAreas, parse_panel_key};
 use crate::registry::{DockWindowBuildFn, WindowRegistry};
 
@@ -39,10 +39,21 @@ pub(crate) fn on_add_editor_dock(
 
 /// Applies a change the user made through the dock UI to [`LiveDock`]. A
 /// change naming a tab, group or split the dock no longer holds, such as the
-/// selection of a tab closed in the same frame, is dropped.
-fn apply_dock_change(change: On<DockChange>, mut live: ResMut<LiveDock>) -> Result {
+/// selection of a tab closed in the same frame, is dropped. A change lets the
+/// layout be saved over one that could not be read.
+fn apply_dock_change(
+    change: On<DockChange>,
+    mut live: ResMut<LiveDock>,
+    mut commands: Commands,
+) -> Result {
+    let before = live.tree.clone();
     match change.edit.apply(&mut live.tree) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if live.tree != before {
+                commands.remove_resource::<UnreadLayout>();
+            }
+            Ok(())
+        }
         Err(
             error @ (DockError::NodeNotFound(_)
             | DockError::NotALeaf(_)

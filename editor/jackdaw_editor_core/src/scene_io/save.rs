@@ -613,17 +613,11 @@ pub fn save_layout_to_project(world: &mut World) {
         (world.resource_mut::<jackdaw_panels::WorkspaceRegistry>()).save_dock(&id, live);
     }
 
-    let persist = match jackdaw_panels::WorkspacesPersist::from_registry(
-        world.resource::<jackdaw_panels::WorkspaceRegistry>(),
-    ) {
-        Ok(persist) => persist,
-        Err(e) => {
-            warn!("Failed to serialize workspaces: {e}");
-            return;
-        }
-    };
-    let layout_json = match serde_json::to_value(&persist) {
-        Ok(v) => v,
+    let layout_json = match world
+        .resource::<jackdaw_panels::WorkspaceRegistry>()
+        .saved_layout()
+    {
+        Ok(layout) => layout,
         Err(e) => {
             warn!("Failed to serialize workspaces: {e}");
             return;

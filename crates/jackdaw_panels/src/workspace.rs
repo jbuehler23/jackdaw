@@ -46,12 +46,21 @@ struct UnreadDock {
     newer: bool,
 }
 
+/// A saved workspace that could not be read, written back as it was.
+#[derive(Clone, Debug)]
+struct UnreadEntry {
+    workspace: Option<String>,
+    entry: Value,
+}
+
 #[derive(Resource, Default)]
 pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceDescriptor>,
     pub active: Option<String>,
     built_in: Vec<(String, SavedDock)>,
     unread: Vec<UnreadDock>,
+    unread_entries: Vec<UnreadEntry>,
+    unread_field: Option<Value>,
 }
 
 impl WorkspaceRegistry {
@@ -79,15 +88,63 @@ impl WorkspaceRegistry {
     /// kept to be written back.
     pub fn keeps_unread(&self, id: &str) -> bool {
         self.unread.iter().any(|unread| unread.workspace == id)
+            || (self.unread_entries.iter()).any(|unread| unread.workspace.as_deref() == Some(id))
     }
 
-    /// Give workspace `id` the dock `dock`. A saved dock of the workspace
-    /// that could not be read is dropped, unless a later editor wrote it.
+    /// Give workspace `id` the dock `dock`. A saved dock or workspace of that
+    /// id that could not be read is dropped, unless a later editor wrote it,
+    /// and so is a saved `layout` field that could not be read.
     pub fn save_dock(&mut self, id: &str, dock: SavedDock) {
         if let Some(workspace) = self.get_mut(id) {
             workspace.dock = Some(dock);
         }
         (self.unread).retain(|unread| unread.workspace != id || unread.newer);
+        (self.unread_entries).retain(|unread| unread.workspace.as_deref() != Some(id));
+        self.unread_field = None;
+    }
+
+    /// Keep saved workspaces that could not be read, to be written back as
+    /// they were. A registered workspace one of them names has no dock of its
+    /// own until it is given one.
+    pub fn keep_unread_workspaces(&mut self, entries: Vec<Value>) {
+        for entry in entries {
+            let workspace = (entry.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(registered) = workspace.as_deref().and_then(|id| self.get_mut(id)) {
+                registered.dock = None;
+            }
+            self.unread_entries.push(UnreadEntry { workspace, entry });
+        }
+    }
+
+    /// Keep a saved `layout` field that could not be read, to be written back
+    /// as it was until a workspace is given a dock.
+    pub fn keep_unread_field(&mut self, layout: Value) {
+        self.unread_field = Some(layout);
+    }
+
+    /// The project's `layout` field for this registry. Saved workspaces and
+    /// a saved field that could not be read are written back as they were.
+    pub fn saved_layout(&self) -> Result<Value, serde_json::Error> {
+        if let Some(layout) = &self.unread_field {
+            return Ok(layout.clone());
+        }
+        let mut layout = serde_json::to_value(WorkspacesPersist::from_registry(self)?)?;
+        let Some(workspaces) = layout.get_mut("workspaces").and_then(Value::as_array_mut) else {
+            return Ok(layout);
+        };
+        for unread in &self.unread_entries {
+            let slot = (unread.workspace.as_deref()).and_then(|id| {
+                (workspaces.iter())
+                    .position(|workspace| workspace.get("id").and_then(Value::as_str) == Some(id))
+            });
+            match slot {
+                Some(index) => workspaces[index] = unread.entry.clone(),
+                None => workspaces.push(unread.entry.clone()),
+            }
+        }
+        Ok(layout)
     }
 
     /// Remove a workspace by id. If it was the active workspace, falls
@@ -164,6 +221,35 @@ pub struct WorkspacePersist {
 }
 
 impl WorkspacesPersist {
+    /// Read a project's `layout` field holding a workspace list entry by
+    /// entry, with each entry that cannot be read, which is logged. `None`
+    /// when the field holds no workspace list.
+    pub fn read_entries(layout: &Value) -> Option<(Self, Vec<Value>)> {
+        let entries = layout.get("workspaces")?.as_array()?;
+        let active = (layout.get("active"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mut workspaces = Vec::with_capacity(entries.len());
+        let mut unread = Vec::new();
+        for entry in entries {
+            match serde_json::from_value::<WorkspacePersist>(entry.clone()) {
+                Ok(workspace) => workspaces.push(workspace),
+                Err(error) => {
+                    match entry.get("id").and_then(Value::as_str) {
+                        Some(id) => warn!(
+                            "saved workspace {id} cannot be read ({error}); it is kept in the project"
+                        ),
+                        None => warn!(
+                            "a saved workspace cannot be read ({error}); it is kept in the project"
+                        ),
+                    }
+                    unread.push(entry.clone());
+                }
+            }
+        }
+        Some((Self { active, workspaces }, unread))
+    }
+
     /// The saved form of `registry`. A dock that could not be read is
     /// written back as it was read.
     pub fn from_registry(registry: &WorkspaceRegistry) -> Result<Self, serde_json::Error> {

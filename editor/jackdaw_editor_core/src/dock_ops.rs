@@ -37,7 +37,9 @@ pub(crate) fn dock_close_tab(
         warn!("dock.close_tab: missing or invalid 'tab_id' parameter");
         return OperatorResult::Cancelled;
     };
-    jackdaw_panels::dock::close(world, tab);
+    if jackdaw_panels::dock::close(world, tab) {
+        jackdaw_panels::dock::forget_unread_layout(world);
+    }
     OperatorResult::Finished
 }
 
@@ -89,18 +91,18 @@ pub(crate) fn window_resize_panel(
         return OperatorResult::Cancelled;
     };
 
-    let wanted = match orientation {
-        ControlOrientation::Horizontal => params.as_float("width"),
-        ControlOrientation::Vertical => params.as_float("height"),
+    let asked = match orientation {
+        ControlOrientation::Horizontal => "width",
+        ControlOrientation::Vertical => "height",
     };
-    let Some(wanted) = wanted.filter(|size| *size > 0.0) else {
-        let asked = match orientation {
-            ControlOrientation::Horizontal => "width",
-            ControlOrientation::Vertical => "height",
-        };
+    let Some(wanted) = params.as_float(asked) else {
         refuse(world, format!("'{window_id}' is sized by its {asked}"));
         return OperatorResult::Cancelled;
     };
+    if !wanted.is_finite() || wanted <= 0.0 {
+        refuse(world, format!("{asked} {wanted} is not a valid size"));
+        return OperatorResult::Cancelled;
+    }
 
     let handles = (world.resource::<jackdaw_panels::LiveDock>().tree())
         .node(split)
@@ -119,6 +121,7 @@ pub(crate) fn window_resize_panel(
         );
         return OperatorResult::Cancelled;
     }
+    jackdaw_panels::dock::forget_unread_layout(world);
     OperatorResult::Finished
 }
 

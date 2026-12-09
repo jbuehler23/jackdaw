@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::dock_convert::{
-    DockAreas, LayoutRepair, is_valid_window_id, parse_panel_key, raise_vanishing_shares, visit,
+    DockAreas, LayoutRepair, is_valid_window_id, parse_panel_key, repaired_shares, visit,
 };
 use crate::dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
 
@@ -118,10 +118,12 @@ impl SavedDock {
 
     /// The dock checked before it is shown, and what was repaired. The root,
     /// every node reached once, the size limits and splits with children are
-    /// required. Sizes that are not finite and positive, front tabs missing
-    /// from their group, tabs whose window id is not valid, repeated or past
-    /// ids, unreachable nodes and area names that name no group are repaired,
-    /// and a repaired dock is built again from its layout with new ids.
+    /// required. Sizes that are not finite and positive, splits whose sizes
+    /// sum past `f32` or leave a child a vanishing share, also once nested
+    /// splits merge, front tabs missing from their group, tabs whose window
+    /// id is not valid, repeated or past ids, id counters past `u32::MAX`,
+    /// unreachable nodes and area names that name no group are repaired, and
+    /// a repaired dock is built again from its layout with new ids.
     pub fn validated(self) -> Result<(Self, Vec<LayoutRepair>), LayoutError> {
         let tree = serde_json::to_value(&self.tree).map_err(unreadable)?;
         self.checked(&tree)
@@ -143,8 +145,15 @@ impl SavedDock {
             renumbered: false,
             repairs: Vec::new(),
         };
+        let counters = [reader.next_node, reader.next_tab];
+        if counters
+            .into_iter()
+            .any(|next| next.is_none_or(|next| next > MAX_ID))
+        {
+            reader.renumber();
+        }
         reader.name_groups(&self.areas);
-        let mut layout = reader.read(root, 0)?;
+        let layout = reader.read(root, 0)?;
         let nodes = (raw_tree.get("nodes"))
             .and_then(Value::as_object)
             .map_or(0, serde_json::Map::len);
@@ -158,14 +167,17 @@ impl SavedDock {
                 (reader.repairs).push(LayoutRepair::DroppedArea(area.clone()));
             }
         }
+        let layout = repaired_shares(layout, &mut reader.repairs);
         if reader.repairs.is_empty() {
             return Ok((self, Vec::new()));
         }
-        let mut repairs = reader.repairs;
-        raise_vanishing_shares(&mut layout, &mut repairs);
-        Ok((Self::from_layout(&layout)?, repairs))
+        Ok((Self::from_layout(&layout)?, reader.repairs))
     }
 }
+
+/// The largest id counter a saved dock keeps. A dock with a counter past it
+/// is built again with new ids, so its ids never near the end of their range.
+const MAX_ID: u64 = u32::MAX as u64;
 
 fn unreadable(error: serde_json::Error) -> LayoutError {
     LayoutError::Unreadable(error.to_string())
@@ -216,7 +228,8 @@ impl<'a> Reader<'a> {
                 let fallback = if usable.is_empty() {
                     1.0
                 } else {
-                    usable.iter().sum::<f32>() / usable.len() as f32
+                    let sum: f64 = usable.iter().map(|size| f64::from(*size)).sum();
+                    (sum / usable.len() as f64) as f32
                 };
                 let mut children = Vec::with_capacity(split.children().len());
                 for child in split.children() {
@@ -277,7 +290,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Notes an id at or past the counter that hands out the next one, which
-    /// would let the dock give it out again.
+    /// would let the dock give it out again. A counter past [`MAX_ID`] is
+    /// noted when the tree is checked.
     fn check_id(&mut self, id: Option<u64>, next: Option<u64>) {
         if id.zip(next).is_none_or(|(id, next)| id >= next) {
             self.renumber();
@@ -559,6 +573,139 @@ mod tests {
         let (dock, repairs) = read(&unreachable).expect("a repairable record");
         assert_eq!(repairs, [LayoutRepair::DroppedUnreachableNodes(1)]);
         assert!(!dock.names_window("z"));
+    }
+
+    /// Adds a tab and splits it off, as docking a window does, which needs
+    /// fresh tab and node ids.
+    fn dock_a_window(dock: &SavedDock) {
+        let mut tree = dock.tree().clone();
+        let (leaf, _) = tree.leaves().next().expect("a group");
+        let tab = tree.add_tab(leaf, "z").expect("a tab");
+        tree.split(leaf, DockEdge::Right, "y").expect("a split");
+        assert!(crate::dock::PanelTab::from(tab).to_int().is_some());
+        for (_, tab) in tree.tabs() {
+            assert!(crate::dock::PanelTab::from(tab.id).to_int().is_some());
+        }
+    }
+
+    #[test]
+    fn id_counters_near_the_end_of_their_range_are_built_again() {
+        for counter in ["next_tab", "next_node"] {
+            let mut late = record();
+            late["tree"][counter] = json!(u64::MAX);
+            let (dock, repairs) = read(&late).expect("a repairable record");
+            assert_eq!(repairs, [LayoutRepair::Renumbered], "{counter}");
+            assert_eq!(
+                windows(&dock),
+                windows(&read(&record()).expect("readable").0)
+            );
+            dock_a_window(&dock);
+            assert!(dock.validated().expect("sound").1.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_tab_id_past_the_integer_range_is_built_again() {
+        let mut large = record();
+        let left = leaf_of(&large, "a");
+        let past = 1_u64 << 63;
+        let leaf = &mut large["tree"]["nodes"][&left]["Leaf"];
+        leaf["tabs"][0]["id"] = json!(past);
+        leaf["active"] = json!(past);
+        large["tree"]["next_tab"] = json!(past + 1);
+        let (dock, repairs) = read(&large).expect("a repairable record");
+        assert_eq!(repairs, [LayoutRepair::Renumbered]);
+        dock_a_window(&dock);
+    }
+
+    #[test]
+    fn id_counters_at_the_largest_kept_value_read_with_no_repairs() {
+        let mut at_bound = record();
+        at_bound["tree"]["next_tab"] = json!(MAX_ID);
+        at_bound["tree"]["next_node"] = json!(MAX_ID);
+        let (dock, repairs) = read(&at_bound).expect("a readable record");
+        assert!(repairs.is_empty(), "{repairs:?}");
+        dock_a_window(&dock);
+    }
+
+    /// The sizes of the dock's root split.
+    fn root_sizes(dock: &SavedDock) -> Vec<f32> {
+        let tree = dock.tree();
+        let split = tree.node(tree.root()).and_then(DockNode::as_split);
+        let children = split.expect("a split").children();
+        children.iter().map(|child| child.size).collect()
+    }
+
+    /// Whether every split of `dock` has sizes with a finite sum and no
+    /// child below the smallest share.
+    fn shares_are_sound(dock: &SavedDock) -> bool {
+        (dock.tree().iter_dfs().into_iter()).all(|(id, _)| {
+            let Some(split) = dock.tree().node(id).and_then(DockNode::as_split) else {
+                return true;
+            };
+            let total: f32 = split.children().iter().map(|child| child.size).sum();
+            total.is_finite()
+                && (split.children().iter())
+                    .all(|child| child.size / total >= crate::dock_convert::MIN_SHARE)
+        })
+    }
+
+    #[test]
+    fn sizes_that_sum_past_the_float_range_are_set_to_their_shares() {
+        let mut huge = record();
+        root_split(&mut huge)[0]["size"] = json!(3e38);
+        root_split(&mut huge)[1]["size"] = json!(3e38);
+        let (dock, repairs) = read(&huge).expect("a repairable record");
+        let reset = LayoutRepair::ResetSize {
+            from: 3e38_f64 as f32,
+            to: 0.5,
+        };
+        assert_eq!(repairs, [reset.clone(), reset]);
+        assert_eq!(root_sizes(&dock), [0.5, 0.5]);
+        assert!(shares_are_sound(&dock));
+        assert!(dock.validated().expect("sound").1.is_empty());
+    }
+
+    #[test]
+    fn a_vanishing_share_is_raised() {
+        let mut tiny = record();
+        root_split(&mut tiny)[0]["size"] = json!(1e-30);
+        let (dock, repairs) = read(&tiny).expect("a repairable record");
+        let [LayoutRepair::ResetSize { from, to }] = repairs.as_slice() else {
+            panic!("one size is reset, got {repairs:?}");
+        };
+        assert_eq!(*from, 1e-30_f64 as f32);
+        assert!(*to > *from, "{to}");
+        assert!(shares_are_sound(&dock));
+        assert!(dock.validated().expect("sound").1.is_empty());
+
+        let mut all_tiny = record();
+        root_split(&mut all_tiny)[0]["size"] = json!(1e-40);
+        root_split(&mut all_tiny)[1]["size"] = json!(1e-40);
+        let (dock, _) = read(&all_tiny).expect("a repairable record");
+        assert!(shares_are_sound(&dock));
+    }
+
+    /// Shares that are each sound within their own split, but vanish once a
+    /// split nested in one of the same orientation merges into it.
+    #[test]
+    fn a_share_that_vanishes_when_nested_splits_merge_is_raised() {
+        let mut nested = record();
+        let root = nested["tree"]["root"].to_string();
+        let inner = root_split(&mut nested)[1]["node"].to_string();
+        let orientation = nested["tree"]["nodes"][&root]["Split"]["orientation"].clone();
+        nested["tree"]["nodes"][&inner]["Split"]["orientation"] = orientation;
+        root_split(&mut nested)[0]["size"] = json!(1.0);
+        root_split(&mut nested)[1]["size"] = json!(2e-4);
+        let (dock, repairs) = read(&nested).expect("a repairable record");
+        assert!(
+            (repairs.iter()).all(|repair| matches!(repair, LayoutRepair::ResetSize { .. })),
+            "{repairs:?}"
+        );
+        assert!(!repairs.is_empty());
+        assert!(shares_are_sound(&dock));
+        assert_eq!(root_sizes(&dock).len(), 3);
+        assert!(dock.validated().expect("sound").1.is_empty());
     }
 
     /// A layout saved without a version opens as the dock it described, and

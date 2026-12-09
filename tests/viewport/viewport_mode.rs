@@ -593,6 +593,31 @@ fn a_saved_layout_holding_only_the_canvas_loads_the_viewport() {
     assert_eq!(active.as_deref(), Some("jackdaw.viewport"));
 }
 
+/// A layout saved as one bare dock tree, with no workspace list and no
+/// version, opens in the active workspace.
+#[test]
+fn a_saved_bare_tree_loads_in_the_active_workspace() {
+    let mut app = util::editor_test_app();
+    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")
+        .build()
+        .expect("a valid layout");
+    load_layout(
+        &mut app,
+        serde_json::to_value(&tree).expect("the tree serializes"),
+    );
+
+    let (windows, active) = loaded_leaf(&app);
+    assert_eq!(windows, vec!["jackdaw.viewport".to_string()]);
+    assert_eq!(active.as_deref(), Some("jackdaw.viewport"));
+    let registry = app.world().resource::<jackdaw_panels::WorkspaceRegistry>();
+    let active = registry.active_workspace().expect("an active workspace");
+    let dock = active
+        .dock
+        .as_ref()
+        .expect("the active workspace keeps the dock");
+    assert!(dock.names_window("jackdaw.viewport"));
+}
+
 /// Routing a UI scene into the first panel regardless would leave the user
 /// looking at an empty stage while a panel they cannot see holds the scene.
 #[test]

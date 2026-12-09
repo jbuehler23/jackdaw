@@ -574,9 +574,9 @@ pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut command
 
 /// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
 /// show keeps its content. A workspace with no layout of its own takes
-/// the one on screen. A workspace whose saved layout cannot be read shows
-/// its built-in layout, else the one on screen, and keeps the saved one
-/// until the layout changes.
+/// the one on screen. A workspace whose saved layout cannot be read or
+/// shown shows its built-in layout, else the one on screen, and keeps the
+/// saved one until the user changes the layout.
 fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
     let live = crate::dock::saved_dock(world);
     let keep_old = old.is_some_and(|old| crate::dock::keeps_unread_layout(world, old));
@@ -598,23 +598,40 @@ fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
             Some(live)
         }
     };
-    match target {
-        Some(dock) => crate::dock::show_saved_dock(world, &dock)?,
-        None => {
-            let built_in = (world.resource::<WorkspaceRegistry>())
-                .built_in_dock(new)
-                .cloned();
-            match built_in {
-                Some(dock) => crate::dock::show_saved_dock(world, &dock)?,
-                None => warn!(
-                    "workspace {new} has no built-in layout to show in place of its saved one; keeping the layout on screen"
-                ),
-            }
-            crate::dock::keep_unread_layout(world, new);
-        }
+    let shown = target.is_some_and(|dock| {
+        crate::dock::show_saved_dock(world, &dock)
+            .inspect_err(|error| {
+                warn!(
+                    "the saved layout of workspace {new} cannot be shown ({error}); it is kept in the project"
+                );
+            })
+            .is_ok()
+    });
+    if !shown {
+        show_built_in_dock(world, new);
+        crate::dock::keep_unread_layout(world, new);
     }
     world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
     Ok(())
+}
+
+/// Show the layout workspace `id` was registered with, else keep the layout
+/// on screen.
+fn show_built_in_dock(world: &mut World, id: &str) {
+    let built_in = (world.resource::<WorkspaceRegistry>())
+        .built_in_dock(id)
+        .cloned();
+    let Some(dock) = built_in else {
+        warn!(
+            "workspace {id} has no built-in layout to show in place of its saved one; keeping the layout on screen"
+        );
+        return;
+    };
+    if let Err(error) = crate::dock::show_saved_dock(world, &dock) {
+        warn!(
+            "the built-in layout of workspace {id} cannot be shown ({error}); keeping the layout on screen"
+        );
+    }
 }
 
 pub fn update_workspace_tab_visuals(

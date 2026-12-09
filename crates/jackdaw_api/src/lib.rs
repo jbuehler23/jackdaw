@@ -73,7 +73,8 @@ pub use jackdaw_api_internal::{
 pub use jackdaw_api_internal::lifecycle::ExtensionKind;
 
 pub use jackdaw_panels::{
-    DockAreas, DockLayout, LayoutError, LayoutGroup, LayoutTab, SavedDock, WorkspaceDescriptor,
+    DockAreas, DockLayout, LayoutError, LayoutGroup, LayoutRepair, LayoutSplit, LayoutTab,
+    SavedDock, WorkspaceDescriptor,
 };
 
 pub use jackdaw_api_internal::{AppState, BackgroundTask, EditorEntity};

@@ -3,12 +3,12 @@
 //! Game runtime and editor-host plumbing are intentionally excluded.
 
 pub use jackdaw_api::{
-    AppState, DefinitionAssetType, DefinitionAssetTypes, DockLayout, EditorEntity,
+    AppState, DefinitionAssetType, DefinitionAssetTypes, DockAreas, DockLayout, EditorEntity,
     ExtensionInputContext, ExtensionKind, ExtensionPoint, ExtensionRegistrar, JackdawExtension,
-    LayoutError, LayoutGroup, MenuEntryDescriptor, PanelContext, SavedDock, TopLevelMenu,
-    WidgetDefinition, WidgetInstantiateContext, WidgetRegistry, WindowDescriptor,
-    WorkspaceDescriptor, brush, document, input, inspector, keymap, op, scene, selection, tools,
-    ui, viewport,
+    LayoutError, LayoutGroup, LayoutRepair, LayoutSplit, LayoutTab, MenuEntryDescriptor,
+    PanelContext, SavedDock, TopLevelMenu, WidgetDefinition, WidgetInstantiateContext,
+    WidgetRegistry, WindowDescriptor, WorkspaceDescriptor, brush, document, input, inspector,
+    keymap, op, scene, selection, tools, ui, viewport,
 };
 pub use jackdaw_api_macros::extension_operator as operator;
 

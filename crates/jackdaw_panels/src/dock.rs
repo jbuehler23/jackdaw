@@ -443,50 +443,33 @@ pub fn show_saved_dock(world: &mut World, dock: &SavedDock) -> Result<(), Layout
     set_layout(world, &dock.layout()?).map(|_| ())
 }
 
-/// A workspace whose saved layout could not be read, and the layout shown in
-/// its place.
+/// A workspace whose saved layout could not be read or shown, kept in the
+/// project until the user changes the layout.
 #[derive(Resource)]
-struct UnreadLayout {
+pub(crate) struct UnreadLayout {
     workspace: String,
-    shown: Option<DockLayout>,
 }
 
-/// The layout `world` shows, without the ids that tell its tabs apart.
-fn shown_layout(world: &World) -> Option<DockLayout> {
-    let layout = DockView::of(world)?.layout().ok()?;
-    Some(layout.flattened())
-}
-
-/// Keep the saved layout of `workspace`, which could not be read, until the
-/// layout on screen changes.
+/// Keep the saved layout of `workspace`, which could not be read or shown,
+/// until the user changes the layout.
 pub fn keep_unread_layout(world: &mut World, workspace: &str) {
-    let shown = shown_layout(world);
     world.insert_resource(UnreadLayout {
         workspace: workspace.to_string(),
-        shown,
     });
 }
 
-/// Let the layout on screen be saved over one that could not be read.
+/// Let the layout on screen be saved over one that could not be read. Called
+/// when the user changes the layout.
 pub fn forget_unread_layout(world: &mut World) {
     world.remove_resource::<UnreadLayout>();
 }
 
-/// Whether the saved layout of `workspace` could not be read and the dock
-/// still shows the layout put in its place, so the saved one is kept. Tabs
-/// opened again with new ids do not count as a change.
-pub fn keeps_unread_layout(world: &mut World, workspace: &str) -> bool {
-    let Some(unread) = world.get_resource::<UnreadLayout>() else {
-        return false;
-    };
-    if unread.workspace != workspace {
-        return false;
-    }
-    let unchanged = shown_layout(world) == unread.shown;
-    if !unchanged {
-        world.remove_resource::<UnreadLayout>();
-    }
-    unchanged
+/// Whether the saved layout of `workspace` could not be read or shown and
+/// the user has not changed the layout since, so the saved one is kept.
+pub fn keeps_unread_layout(world: &World, workspace: &str) -> bool {
+    world
+        .get_resource::<UnreadLayout>()
+        .is_some_and(|unread| unread.workspace == workspace)
 }
 
 /// The dock of `world` as a workspace keeps it.

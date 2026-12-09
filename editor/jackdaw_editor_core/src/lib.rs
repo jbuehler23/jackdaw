@@ -1179,6 +1179,7 @@ pub(crate) fn window_open(
     // second tab for it.
     commands.queue(move |world: &mut World| {
         open_window_in_default_area_if_absent(world, &window_id);
+        jackdaw_panels::dock::forget_unread_layout(world);
     });
     Some(OperatorResult::Finished)
 }
@@ -2167,7 +2168,9 @@ fn auto_save_layout_on_change(
 /// The project's `layout` field holds every workspace, each dock a
 /// [`SavedDock`] record, or a dock saved without a version, which is
 /// converted. A bare dock saved without a version is shown in the active
-/// workspace. Anything else gives the default layout.
+/// workspace. A workspace that cannot be read, or a field that is neither, is
+/// kept in the project until the user changes the layout, and the default
+/// layout is shown in its place.
 ///
 /// Public so a test can load a layout without driving the whole
 /// `OnEnter(AppState::Editor)` transition.
@@ -2179,16 +2182,14 @@ pub fn init_layout(world: &mut World) {
     let mut shown = None;
     let mut unread_workspace = None;
     if let Some(json) = layout_json {
-        let persist = serde_json::from_value::<jackdaw_panels::WorkspacesPersist>(json.clone())
-            .ok()
-            .filter(|persist| !persist.workspaces.is_empty());
-        match persist {
-            Some(persist) => {
+        match jackdaw_panels::WorkspacesPersist::read_entries(&json) {
+            Some((persist, unread)) => {
                 let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
                 persist.apply_to_registry(&mut registry);
+                registry.keep_unread_workspaces(unread);
                 for workspace in &mut registry.workspaces {
                     if let Some(dock) = &mut workspace.dock
-                        && let Err(error) = canonicalise_persisted_windows(dock)
+                        && let Err(error) = canonicalize_persisted_windows(dock)
                     {
                         warn!(
                             "the saved layout of workspace {} names retired windows: {error}",
@@ -2210,13 +2211,20 @@ pub fn init_layout(world: &mut World) {
                     for repair in repairs {
                         warn!("the saved dock layout: {repair}");
                     }
-                    if let Err(error) = canonicalise_persisted_windows(&mut dock) {
+                    if let Err(error) = canonicalize_persisted_windows(&mut dock) {
                         warn!("the saved dock layout names retired windows: {error}");
                     }
                     shown = Some(dock);
                 }
                 Ok(None) => {}
-                Err(error) => warn!("the saved dock layout cannot be read: {error}"),
+                Err(error) => {
+                    warn!(
+                        "the saved dock layout cannot be read ({error}); it is kept in the project until the layout is changed"
+                    );
+                    let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
+                    registry.keep_unread_field(json);
+                    unread_workspace = registry.active.clone();
+                }
             },
         }
     }
@@ -2245,7 +2253,7 @@ pub fn init_layout(world: &mut World) {
 /// a tab naming the retired canvas panel becomes a viewport tab, without
 /// giving a group two tabs on the same panel. A dock naming none of the
 /// retired windows is left as it is.
-fn canonicalise_persisted_windows(dock: &mut SavedDock) -> Result<(), jackdaw_panels::LayoutError> {
+fn canonicalize_persisted_windows(dock: &mut SavedDock) -> Result<(), jackdaw_panels::LayoutError> {
     let retired = [viewport::VIEWPORT_2D_WINDOW_ID]
         .into_iter()
         .chain(project_window::RETIRED_WINDOW_IDS)
@@ -2423,7 +2431,7 @@ mod retired_window_tests {
     fn a_layout_naming_the_retired_windows_loads_with_one_project_window() {
         let mut dock = dock_naming_the_retired_windows();
 
-        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
+        canonicalize_persisted_windows(&mut dock).expect("a readable dock");
 
         let windows = windows(&dock);
         let project = windows
@@ -2446,7 +2454,7 @@ mod retired_window_tests {
     fn a_layout_naming_a_withdrawn_window_loads_without_its_tab() {
         let mut dock = dock_naming_the_retired_windows();
 
-        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
+        canonicalize_persisted_windows(&mut dock).expect("a readable dock");
 
         assert!(!dock.names_window("jackdaw.terminal"));
     }
@@ -2461,7 +2469,7 @@ mod retired_window_tests {
         let saved = SavedDock::from_layout(&layout).expect("a valid layout");
         let mut dock = saved.clone();
 
-        canonicalise_persisted_windows(&mut dock).expect("a readable dock");
+        canonicalize_persisted_windows(&mut dock).expect("a readable dock");
 
         assert_eq!(dock, saved);
     }

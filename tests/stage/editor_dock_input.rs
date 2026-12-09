@@ -462,6 +462,21 @@ fn a_saved_layout_that_cannot_be_read_is_kept_until_the_layout_changes() {
 
     jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
     jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    assert_eq!(
+        saved_record(&app, "level_design"),
+        Some(unreadable_dock()),
+        "a window the editor docks is not a change the user made"
+    );
+
+    let result = app
+        .world_mut()
+        .operator("window.open")
+        .param("window_id", SECOND.to_string())
+        .call()
+        .expect("window.open dispatches");
+    assert_eq!(result, OperatorResult::Finished);
+    app.update();
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
     assert_ne!(saved_record(&app, "level_design"), Some(unreadable_dock()));
 }
 
