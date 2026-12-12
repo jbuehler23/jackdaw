@@ -203,9 +203,7 @@ pub fn propagate_into_reused_indices(app: &mut App) {
     }
     app.init_resource::<ReusedIndexTracking>().add_systems(
         PostUpdate,
-        mark_reused_index_trees
-            .in_set(bevy::transform::TransformSystems::Propagate)
-            .before(bevy::transform::systems::mark_dirty_trees),
+        mark_reused_index_trees.before(bevy::transform::TransformSystems::Propagate),
     );
 }
 
