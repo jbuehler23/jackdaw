@@ -70,7 +70,9 @@ pub fn run_all_checks(open_project: Option<PathBuf>) -> Vec<CheckResult> {
 /// A game builds with whatever its own folder selects, so when `project` is
 /// known its compiler is held to the version jackdaw needs.
 pub fn check_rust_toolchain(project: Option<&Path>) -> CheckResult {
-    let rustup = first_line(&mut user_toolchain_command("rustup"), &["--version"]).is_some();
+    // A toolchain directory stands in for what rustup would install.
+    let rustup = jackdaw_env::sdk_toolchain_dir().is_some()
+        || first_line(&mut user_toolchain_command("rustup"), &["--version"]).is_some();
     // Asked only once rustup lists it: running a toolchain that is not
     // installed has rustup download it on the spot.
     let editor = (jackdaw_env::sdk_toolchain_installed() != Some(false))
