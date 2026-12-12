@@ -1,4 +1,8 @@
-use std::{ffi::OsStr, process::Command};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub mod editor_endpoint;
 pub mod extensions_config;
@@ -24,10 +28,62 @@ pub const HOST_TRIPLE: &str = env!("JACKDAW_HOST_TRIPLE");
 /// runs the user's own project takes [`user_toolchain_command`]. Call
 /// [`ensure_sdk_toolchain`] before a build, so a missing toolchain is
 /// installed in the open instead of failing or downloading unannounced.
+///
+/// The compiler is [`sdk_toolchain_dir`]'s when there is one, otherwise
+/// rustup's [`RUSTUP_TOOLCHAIN`].
 pub fn sdk_toolchain_command<S: AsRef<OsStr>>(program: S) -> Command {
-    let mut command = Command::new(program);
-    command.env("RUSTUP_TOOLCHAIN", RUSTUP_TOOLCHAIN);
+    let mut command = match sdk_toolchain_dir() {
+        Some(dir) => toolchain_dir_command(&dir, program.as_ref()),
+        None => {
+            let mut command = Command::new(program);
+            command.env("RUSTUP_TOOLCHAIN", RUSTUP_TOOLCHAIN);
+            command
+        }
+    };
     without_console_window(&mut command);
+    command
+}
+
+/// The toolchain directory, holding `bin/cargo` and `bin/rustc`, that the
+/// SDK and extensions build with when rustup does not pick it. The first of:
+///
+/// 1. `toolchain/` beside the editor executable.
+/// 2. The directory `JACKDAW_SDK_TOOLCHAIN_DIR` names.
+/// 3. `None`: rustup picks [`RUSTUP_TOOLCHAIN`].
+///
+/// Either directory must hold the compiler that built the editor; nothing
+/// checks it.
+pub fn sdk_toolchain_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_sdk_toolchain_dir(
+        exe_dir.as_deref(),
+        std::env::var_os("JACKDAW_SDK_TOOLCHAIN_DIR").as_deref(),
+    )
+}
+
+fn resolve_sdk_toolchain_dir(exe_dir: Option<&Path>, env: Option<&OsStr>) -> Option<PathBuf> {
+    exe_dir
+        .map(|dir| dir.join("toolchain"))
+        .filter(|dir| dir.join("bin").is_dir())
+        .or_else(|| env.filter(|dir| !dir.is_empty()).map(PathBuf::from))
+}
+
+/// `program` from `dir/bin`, with that directory first on `PATH` and `RUSTC`
+/// naming its compiler, so a cargo started from it builds with its own rustc
+/// rather than whichever one `PATH` finds first.
+fn toolchain_dir_command(dir: &Path, program: &OsStr) -> Command {
+    let bin = dir.join("bin");
+    let mut command = Command::new(bin.join(program));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
+            .unwrap_or(path);
+    command
+        .env("PATH", path)
+        .env("RUSTC", bin.join("rustc"))
+        .env_remove("RUSTUP_TOOLCHAIN");
     command
 }
 
@@ -51,6 +107,9 @@ pub fn user_toolchain_command<S: AsRef<OsStr>>(program: S) -> Command {
 /// Asks rustup for its list rather than running the toolchain, which rustup
 /// would otherwise download on the spot.
 pub fn sdk_toolchain_installed() -> Option<bool> {
+    if let Some(dir) = sdk_toolchain_dir() {
+        return Some(dir.join("bin").is_dir());
+    }
     toolchain_installed(RUSTUP_TOOLCHAIN)
 }
 
@@ -150,6 +209,43 @@ pub fn without_console_window(command: &mut Command) -> &mut Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toolchain_beside_the_editor_wins_over_the_variable() {
+        let install = tempfile::tempdir().unwrap();
+        let bundled = install.path().join("toolchain");
+        std::fs::create_dir_all(bundled.join("bin")).unwrap();
+        assert_eq!(
+            resolve_sdk_toolchain_dir(Some(install.path()), Some(OsStr::new("/elsewhere"))),
+            Some(bundled)
+        );
+    }
+
+    #[test]
+    fn the_variable_is_used_when_nothing_ships_beside_the_editor() {
+        let install = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_sdk_toolchain_dir(Some(install.path()), Some(OsStr::new("/elsewhere"))),
+            Some(PathBuf::from("/elsewhere"))
+        );
+    }
+
+    #[test]
+    fn a_toolchain_dir_without_bin_is_not_a_toolchain() {
+        let install = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(install.path().join("toolchain")).unwrap();
+        assert_eq!(resolve_sdk_toolchain_dir(Some(install.path()), None), None);
+    }
+
+    #[test]
+    fn rustup_is_left_to_choose_when_neither_is_there() {
+        let install = tempfile::tempdir().unwrap();
+        assert_eq!(resolve_sdk_toolchain_dir(Some(install.path()), None), None);
+        assert_eq!(
+            resolve_sdk_toolchain_dir(Some(install.path()), Some(OsStr::new(""))),
+            None
+        );
+    }
 
     #[test]
     fn toolchain_file_channels_are_read_in_both_forms() {

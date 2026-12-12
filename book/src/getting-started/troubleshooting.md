@@ -35,7 +35,8 @@ is refreshed, and run `jd doctor` again.
 `[fail] rustup` or `[fail] Rust toolchain: ... without rustup` means Rust
 came from somewhere other than rustup, such as a distribution package.
 Jackdaw installs the toolchain extensions need through rustup, so install
-rustup from <https://rustup.rs>.
+rustup from <https://rustup.rs>, or provide the toolchain yourself; see
+[Toolchain](../reference/configuration.md#toolchain).
 
 ### Linux development packages
 
