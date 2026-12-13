@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use bevy::feathers::controls::FeathersButton;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input_focus::FocusedInput;
+use bevy::input_focus::{FocusedInput, InputFocus};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
@@ -34,7 +34,13 @@ pub(super) fn plugin(app: &mut App) {
         .add_observer(dispatch_selected_tab_key)
         .add_observer(update_operator_button_availability)
         .add_observer(seed_operator_button_on_add)
-        .add_systems(Update, refresh_buttons_on_selection_change);
+        .add_systems(
+            Update,
+            (
+                refresh_buttons_on_selection_change,
+                refresh_buttons_on_focus_change.run_if(resource_exists_and_changed::<InputFocus>),
+            ),
+        );
 }
 
 /// Queues the work that makes a [`ButtonOperatorCall`] run its operator.
@@ -221,6 +227,12 @@ fn refresh_buttons_on_selection_change(selection: Res<Selection>, mut commands: 
     if selection.is_changed() {
         commands.trigger(RefreshOperatorButtons);
     }
+}
+
+/// Availability that refuses while a text field has focus has to be read
+/// again when focus moves, or a button stays grayed out after the field lets go.
+fn refresh_buttons_on_focus_change(mut commands: Commands) {
+    commands.trigger(RefreshOperatorButtons);
 }
 
 #[derive(Default)]

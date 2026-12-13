@@ -209,9 +209,20 @@ pub fn tree_row_height() -> f32 {
 /// The size of the lock and eye buttons at the end of a row.
 const ROW_BUTTON_SIZE: ButtonSize = ButtonSize::IconSM;
 
+/// How much of a row's right end the lock and eye take, with the padding after
+/// them.
+fn trailing_actions_width() -> f32 {
+    let button = match ROW_BUTTON_SIZE.width() {
+        Val::Px(width) => width,
+        _ => 0.0,
+    };
+    2.0 * button + tokens::SPACING_SM
+}
+
 /// The strip standing for the gap above (`after == false`) or below
 /// (`after == true`) a row. Dropping there reorders the dragged entity among
-/// the row's siblings instead of making it the row's child.
+/// the row's siblings instead of making it the row's child. It stops short of
+/// the lock and eye so they take a click over their whole height.
 fn insertion_zone(after: bool) -> impl Bundle {
     (
         TreeViewRowPart,
@@ -219,7 +230,7 @@ fn insertion_zone(after: bool) -> impl Bundle {
         Node {
             position_type: PositionType::Absolute,
             left: px(0.0),
-            right: px(0.0),
+            right: px(trailing_actions_width()),
             top: if after { Val::Auto } else { px(0.0) },
             bottom: if after { px(0.0) } else { Val::Auto },
             height: px(INSERT_ZONE_HEIGHT),
@@ -645,7 +656,11 @@ pub(crate) fn plugin(app: &mut App) {
         .add_observer(click_lock_toggle)
         .add_observer(click_visibility_toggle)
         .add_observer(show_lock_of_locked_row)
-        .add_observer(hide_lock_of_unlocked_row);
+        .add_observer(hide_lock_of_unlocked_row)
+        .add_systems(
+            Update,
+            repaint_rows_on_theme_change.run_if(resource_exists_and_changed::<UiTheme>),
+        );
 }
 
 /// On a row's label line while the pointer is over it.
@@ -910,6 +925,7 @@ type RowPaint<'w, 's> = Query<
         &'static mut BorderColor,
         &'static Children,
         Has<TreeRowSelected>,
+        Has<TreeDropPainted>,
     ),
     (With<TreeRowContent>, With<TreeViewRowPart>),
 >;
@@ -922,6 +938,7 @@ type RowRepaint<'w, 's> = Query<
         &'static mut BorderColor,
         Has<TreeRowSelected>,
         Has<TreeRowHovered>,
+        Has<TreeDropPainted>,
     ),
     (With<TreeRowContent>, With<TreeViewRowPart>),
 >;
@@ -944,62 +961,146 @@ fn show_row_lock(children: &Children, hovered: bool, locks: &mut RowLocks) {
     }
 }
 
-type RowGaps<'w, 's> =
-    Query<'w, 's, &'static ChildOf, (With<TreeRowInsertZone>, With<TreeViewRowPart>)>;
+/// On a gap strip while the pointer is over it: the label line the strip
+/// hovers, which is the line under the pointer when the strip came under it.
+#[derive(Component, Clone, Copy)]
+struct TreeGapHover(Entity);
 
-/// The label line a pointer event over `target` is for: `target` itself, or the
-/// label line of the row whose gap strip `target` is, since a strip lies over
-/// the top and bottom of its row.
-fn hovered_line(
-    target: Entity,
-    gaps: &RowGaps,
-    children: &Query<&Children>,
-    rows: &RowPaint,
-) -> Entity {
-    let Ok(&ChildOf(row)) = gaps.get(target) else {
-        return target;
-    };
-    children
-        .get(row)
-        .ok()
-        .and_then(|row_children| row_children.iter().find(|child| rows.contains(*child)))
-        .unwrap_or(target)
+/// What finding the label line under a gap strip reads.
+#[derive(bevy::ecs::system::SystemParam)]
+struct GapLines<'w, 's> {
+    gaps: Query<'w, 's, (&'static ChildOf, &'static TreeRowInsertZone), With<TreeViewRowPart>>,
+    hovers: Query<'w, 's, &'static TreeGapHover>,
+    children: Query<'w, 's, &'static Children>,
+    tree_nodes: Query<'w, 's, &'static TreeNode>,
+    expanded: Query<'w, 's, &'static TreeNodeExpanded>,
+    row_children: Query<'w, 's, (), With<TreeRowChildren>>,
+    contents: Query<'w, 's, (), (With<TreeRowContent>, With<TreeViewRowPart>)>,
+    transforms: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
+}
+
+impl GapLines<'_, '_> {
+    fn line_of(&self, row: Entity) -> Option<Entity> {
+        self.children
+            .get(row)
+            .ok()?
+            .iter()
+            .find(|child| self.contents.contains(*child))
+    }
+
+    /// Whether `line` is drawn across `cursor_y`, in logical pixels.
+    fn spans(&self, line: Entity, cursor_y: f32) -> bool {
+        let Ok((computed, transform)) = self.transforms.get(line) else {
+            return false;
+        };
+        let scale = computed.inverse_scale_factor();
+        let half = computed.size().y / 2.0;
+        let top = (transform.translation.y - half) * scale;
+        let bottom = (transform.translation.y + half) * scale;
+        (top..bottom).contains(&cursor_y)
+    }
+
+    /// The label line under the pointer at `cursor` while it is over `gap`.
+    ///
+    /// The strip above a row lies over that row's line. The strip below an
+    /// expanded row lies over the line of its last descendant drawn, so the
+    /// line is found by where the pointer is among the row and those
+    /// descendants.
+    fn under(&self, gap: Entity, cursor: Vec2) -> Option<Entity> {
+        let (&ChildOf(row), side) = self.gaps.get(gap).ok()?;
+        let own = self.line_of(row);
+        if !side.after {
+            return own;
+        }
+        let mut candidates = vec![row];
+        let mut current = row;
+        // The bound guards against a cycle rather than limiting tree depth.
+        for _ in 0..64 {
+            let Some(last) = last_visible_child_row(
+                current,
+                &self.children,
+                &self.tree_nodes,
+                &self.expanded,
+                &self.row_children,
+            ) else {
+                break;
+            };
+            candidates.push(last);
+            current = last;
+        }
+        candidates
+            .iter()
+            .rev()
+            .filter_map(|&candidate| self.line_of(candidate))
+            .find(|&line| self.spans(line, cursor.y))
+            .or(own)
+    }
 }
 
 fn hover_row(
     hover: On<PointerOver>,
-    gaps: RowGaps,
-    children: Query<&Children>,
+    lines: GapLines,
     mut rows: RowPaint,
     mut locks: RowLocks,
     theme: Option<Res<UiTheme>>,
     mut commands: Commands,
 ) {
-    let content = hovered_line(hover.event_target(), &gaps, &children, &rows);
-    let Ok((mut bg, mut border, line, selected)) = rows.get_mut(content) else {
+    let target = hover.event_target();
+    let content = if lines.gaps.contains(target) {
+        let Some(line) = lines.under(target, hover.pointer.position) else {
+            return;
+        };
+        commands.entity(target).insert(TreeGapHover(line));
+        line
+    } else {
+        target
+    };
+    let Ok((mut bg, mut border, line, selected, drop_painted)) = rows.get_mut(content) else {
         return;
     };
-    paint_tree_row(theme.as_deref(), selected, true, &mut bg, &mut border);
+    if !drop_painted {
+        paint_tree_row(theme.as_deref(), selected, true, &mut bg, &mut border);
+    }
     show_row_lock(line, true, &mut locks);
     commands.entity(content).insert(TreeRowHovered);
 }
 
 fn unhover_row(
     out: On<PointerOut>,
-    gaps: RowGaps,
-    children: Query<&Children>,
+    lines: GapLines,
     mut rows: RowPaint,
     mut locks: RowLocks,
     theme: Option<Res<UiTheme>>,
     mut commands: Commands,
 ) {
-    let content = hovered_line(out.event_target(), &gaps, &children, &rows);
-    let Ok((mut bg, mut border, line, selected)) = rows.get_mut(content) else {
+    let target = out.event_target();
+    let content = if lines.gaps.contains(target) {
+        let Ok(&TreeGapHover(line)) = lines.hovers.get(target) else {
+            return;
+        };
+        commands.entity(target).remove::<TreeGapHover>();
+        line
+    } else {
+        target
+    };
+    let Ok((mut bg, mut border, line, selected, drop_painted)) = rows.get_mut(content) else {
         return;
     };
-    paint_tree_row(theme.as_deref(), selected, false, &mut bg, &mut border);
+    if !drop_painted {
+        paint_tree_row(theme.as_deref(), selected, false, &mut bg, &mut border);
+    }
     show_row_lock(line, false, &mut locks);
     commands.entity(content).remove::<TreeRowHovered>();
+}
+
+/// Paint every row's label line again when the theme changes, keeping the
+/// lines a drag is over tinted.
+fn repaint_rows_on_theme_change(theme: Res<UiTheme>, mut rows: RowRepaint) {
+    for (mut bg, mut border, selected, hovered, drop_painted) in &mut rows {
+        if !drop_painted {
+            paint_tree_row(Some(&theme), selected, hovered, &mut bg, &mut border);
+        }
+    }
 }
 
 /// A lock set on a row stays shown.
@@ -1058,7 +1159,7 @@ fn drag_leave_row(
     mut commands: Commands,
 ) {
     let content = drag_leave.event_target();
-    let Ok((mut bg, mut border, selected, hovered)) = query.get_mut(content) else {
+    let Ok((mut bg, mut border, selected, hovered, _)) = query.get_mut(content) else {
         return;
     };
     drag_leave.propagate(false);
@@ -1081,7 +1182,7 @@ fn drop_on_row(
     mut cancelled: ResMut<TreeDragCancelled>,
 ) {
     let target_content = drag_drop.event_target();
-    let Ok((mut bg, mut border, selected, hovered)) = query.get_mut(target_content) else {
+    let Ok((mut bg, mut border, selected, hovered, _)) = query.get_mut(target_content) else {
         return;
     };
     drag_drop.propagate(false);
@@ -1383,8 +1484,8 @@ pub fn cancel_tree_drag_on_escape(
     for entity in &painted {
         if let Ok((mut bg, mut border, selected, hovered)) = rows.get_mut(entity) {
             paint_tree_row(theme.as_deref(), selected, hovered, &mut bg, &mut border);
-        } else if let Ok(mut colour) = lists.get_mut(entity) {
-            colour.0 = Color::NONE;
+        } else if let Ok(mut color) = lists.get_mut(entity) {
+            color.0 = Color::NONE;
         }
         commands.entity(entity).remove::<TreeDropPainted>();
     }

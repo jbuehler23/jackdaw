@@ -2785,6 +2785,7 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
         .register_operator::<RenameBeginOp>()
         .register_operator::<HierarchyOpenContextMenuOp>()
         .register_operator::<HierarchyToggleShowAllOp>()
+        .register_operator::<HierarchyAddEntityOp>()
         .register_operator::<PrefabSaveAsPrefabOp>()
         .register_operator::<PrefabSaveSceneAsPrefabOp>()
         .register_operator::<PrefabSaveAsVariantOp>()
@@ -3325,6 +3326,28 @@ pub(crate) fn hierarchy_toggle_show_all(
     OperatorResult::Finished
 }
 
+/// Open the Add Entity picker from the outliner. Unlike `entity.add_picker`,
+/// which answers a keyboard chord, it stays available while a text field has
+/// focus and in brush edit mode, since it is only reached by a click.
+#[operator(
+    id = "hierarchy.add_entity",
+    label = "Add Entity",
+    description = "Open the searchable Add Entity picker from the outliner.",
+    allows_undo = false
+)]
+pub(crate) fn hierarchy_add_entity(
+    _: In<OperatorParameters>,
+    mut commands: Commands,
+) -> OperatorResult {
+    commands.queue(|world: &mut World| {
+        if let Err(err) = world.run_system_cached(crate::add_entity_picker::open_add_entity_picker)
+        {
+            warn!("hierarchy.add_entity: {err}");
+        }
+    });
+    OperatorResult::Finished
+}
+
 /// Choosing the Show All Entities entry runs its operator.
 fn on_show_all_entry_chosen(
     chosen: On<ValueChange<bool>>,
@@ -3377,7 +3400,14 @@ fn spawn_outliner_header_controls(world: &mut World, header: Entity) -> Result {
                 }
                 ButtonVariant::Plain
             })
-            .insert((OutlinerFilterMenuButton, ChildOf(menu)));
+            .insert((
+                OutlinerFilterMenuButton,
+                jackdaw_feathers::tooltip::Tooltip::title("Filter options").with_description(
+                    "Choose which entities the outliner lists. Show All Entities adds \
+                     editor-internal and unnamed entities.",
+                ),
+                ChildOf(menu),
+            ));
         let popup = commands
             .spawn_scene(bsn! { @FeathersMenuPopup })
             .insert((
@@ -3396,7 +3426,7 @@ fn spawn_outliner_header_controls(world: &mut World, header: Entity) -> Result {
         }
         commands
             .spawn_scene(crate::layout::toolbar_op_button(
-                crate::add_entity_picker::EntityAddPickerOp::ID,
+                HierarchyAddEntityOp::ID,
                 Icon::Plus,
             ))
             .insert((crate::add_entity_picker::AddEntityButton, ChildOf(header)));
