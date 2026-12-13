@@ -155,7 +155,7 @@ fn build_registered_again(world: &mut World) -> Result {
 }
 
 /// A document tab's file name, else its window's name, else its window id.
-fn panel_title(window_id: &str, payload: Option<&str>, name: Option<&str>) -> String {
+pub(crate) fn panel_title(window_id: &str, payload: Option<&str>, name: Option<&str>) -> String {
     payload
         .and_then(document_title)
         .or(name)

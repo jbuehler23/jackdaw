@@ -1,17 +1,23 @@
 //! The editor dock driven the way the user drives it: changes Bevy's dock
-//! UI sends, the close and add buttons, group minimums, panel resizing and
-//! saved layouts that cannot be read.
+//! UI sends, the close buttons, each group's menu, group minimums, panel
+//! resizing and saved layouts that cannot be read.
+
+use std::sync::Arc;
 
 use super::editor_dock::{DOCUMENT, FIRST, SECOND, app_with_dock};
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+use bevy::feathers::controls::{FeathersMenuDivider, FeathersMenuPopup, FeathersTabList};
+use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
 use bevy::picking::{
     backend::HitData,
-    events::{Pointer, PointerClick, PointerPress},
+    events::{Pointer, PointerClick, PointerPress, PointerRelease},
     pointer::{Location, PointerButton, PointerId},
 };
 use bevy::prelude::*;
+use bevy::ui::{Checked, ComputedNode, UiGlobalTransform};
+use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverSide};
 use bevy::ui_widgets::{
     DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTabBinding, DockTree, Pane,
     SplitPane,
@@ -19,9 +25,9 @@ use bevy::ui_widgets::{
 use bevy::window::{PrimaryWindow, WindowRef};
 use jackdaw_api::prelude::*;
 use jackdaw_panels::{
-    AddWindowButton, DockLayout, DockTabClose, DockView, EditorDock, LayoutGroup, LiveDock,
-    MIN_GROUP_SIZE, PanelTab, SavedDock, WorkspaceChanged, WorkspacePersist, WorkspaceRegistry,
-    WorkspacesPersist,
+    AddWindowButton, AddWindowMenuItem, DockLayout, DockTabClose, DockView, DockWindowDescriptor,
+    EditorDock, GroupTabMenuItem, LayoutGroup, LiveDock, MIN_GROUP_SIZE, PanelTab, SavedDock,
+    WindowRegistry, WorkspaceChanged, WorkspacePersist, WorkspaceRegistry, WorkspacesPersist,
 };
 
 fn host(app: &mut App) -> Entity {
@@ -273,6 +279,373 @@ fn each_group_has_one_add_button_that_goes_with_it() {
         app.update();
     }
     assert_eq!(buttons_per_group(&mut app), [1]);
+}
+
+const LISTED: &str = "dock_test.listed";
+
+/// Register a window that group menus offer.
+fn register_listed_window(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<WindowRegistry>()
+        .register(DockWindowDescriptor {
+            id: LISTED.to_string(),
+            name: "Listed".to_string(),
+            icon: None,
+            default_area: "center".to_string(),
+            priority: 0,
+            build: Arc::new(|panel| {
+                panel.spawn(Text::new("listed"));
+            }),
+            unlisted: false,
+        });
+    app.update();
+}
+
+/// Press, click and release the primary button on `entity`, as the pointer
+/// does, and run two frames.
+fn click(app: &mut App, entity: Entity) {
+    let pointer = pointer(app);
+    let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+    let world = app.world_mut();
+    world.trigger(PointerPress {
+        entity,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        hit: hit.clone(),
+        count: 1,
+    });
+    world.flush();
+    world.trigger(PointerClick {
+        entity,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        hit: hit.clone(),
+        duration: core::time::Duration::ZERO,
+        count: 1,
+    });
+    world.flush();
+    world.trigger(PointerRelease {
+        entity,
+        pointer,
+        button: PointerButton::Primary,
+        hit,
+    });
+    for _ in 0..2 {
+        app.update();
+    }
+}
+
+/// The add button of the group `leaf`.
+fn add_button(app: &mut App, leaf: DockNodeId) -> Entity {
+    let world = app.world_mut();
+    let buttons: Vec<(Entity, Entity)> = world
+        .query::<(Entity, &AddWindowButton)>()
+        .iter(world)
+        .map(|(entity, button)| (entity, button.group))
+        .collect();
+    buttons
+        .into_iter()
+        .find(|(_, group)| {
+            world
+                .get::<DockNodeBinding>(*group)
+                .is_some_and(|binding| binding.node == leaf)
+        })
+        .map(|(button, _)| button)
+        .expect("the group's add button")
+}
+
+/// The menu popup that `button` opens.
+fn popup_of(app: &App, button: Entity) -> Entity {
+    let world = app.world();
+    let menu = world.get::<ChildOf>(button).expect("a menu").parent();
+    world
+        .get::<Children>(menu)
+        .expect("the menu's children")
+        .iter()
+        .find(|child| world.entity(*child).contains::<FeathersMenuPopup>())
+        .expect("the menu's popup")
+}
+
+fn is_open(app: &App, popup: Entity) -> bool {
+    app.world().get::<Visibility>(popup) == Some(&Visibility::Visible)
+}
+
+/// One entry of a group's menu, in menu order.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Tab(PanelTab, bool),
+    Divider,
+    Window(String),
+}
+
+fn entries(app: &App, popup: Entity) -> Vec<Entry> {
+    let world = app.world();
+    let Some(children) = world.get::<Children>(popup) else {
+        return Vec::new();
+    };
+    children
+        .iter()
+        .filter_map(|child| {
+            let entity = world.entity(child);
+            if let Some(GroupTabMenuItem(tab)) = entity.get::<GroupTabMenuItem>() {
+                Some(Entry::Tab(*tab, entity.contains::<Checked>()))
+            } else if let Some(item) = entity.get::<AddWindowMenuItem>() {
+                Some(Entry::Window(item.window_id.clone()))
+            } else if entity.contains::<FeathersMenuDivider>() {
+                Some(Entry::Divider)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn window_item(app: &App, popup: Entity, window_id: &str) -> Entity {
+    let world = app.world();
+    world
+        .get::<Children>(popup)
+        .expect("menu items")
+        .iter()
+        .find(|child| {
+            world
+                .get::<AddWindowMenuItem>(*child)
+                .is_some_and(|item| item.window_id == window_id)
+        })
+        .expect("the window's menu item")
+}
+
+fn tab_item(app: &App, popup: Entity, tab: PanelTab) -> Entity {
+    let world = app.world();
+    world
+        .get::<Children>(popup)
+        .expect("menu items")
+        .iter()
+        .find(|child| {
+            world
+                .get::<GroupTabMenuItem>(*child)
+                .is_some_and(|item| item.0 == tab)
+        })
+        .expect("the tab's menu item")
+}
+
+/// The tab strip of the group whose add button is `button`.
+fn tab_strip(app: &mut App, button: Entity) -> Entity {
+    let group = app
+        .world()
+        .get::<AddWindowButton>(button)
+        .expect("an add button")
+        .group;
+    let world = app.world();
+    world
+        .get::<Children>(group)
+        .expect("the group's children")
+        .iter()
+        .find(|child| world.entity(*child).contains::<FeathersTabList>())
+        .expect("the group's tab strip")
+}
+
+fn left_edge(app: &App, entity: Entity) -> f32 {
+    let world = app.world();
+    let computed = world.get::<ComputedNode>(entity).expect("a laid out node");
+    let transform = world
+        .get::<UiGlobalTransform>(entity)
+        .expect("a placed node");
+    transform.translation.x - computed.size().x / 2.0
+}
+
+fn right_edge(app: &App, entity: Entity) -> f32 {
+    let world = app.world();
+    let computed = world.get::<ComputedNode>(entity).expect("a laid out node");
+    let transform = world
+        .get::<UiGlobalTransform>(entity)
+        .expect("a placed node");
+    transform.translation.x + computed.size().x / 2.0
+}
+
+#[test]
+fn a_groups_menu_opens_right_aligned_under_its_button_first() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    let popover = app.world().get::<Popover>(popup).expect("a popover");
+    let first = popover.positions.first().expect("a placement");
+    assert_eq!(first.side, PopoverSide::Bottom);
+    assert_eq!(first.align, PopoverAlign::End);
+    assert!((popover.positions.iter()).any(
+        |placement| placement.side == PopoverSide::Top && placement.align == PopoverAlign::End
+    ));
+}
+
+#[test]
+fn a_groups_menu_closes_when_the_dock_changes_while_it_is_open() {
+    let mut app = app_with_dock();
+    let [first, _, _] = two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    assert!(is_open(&app, popup));
+
+    jackdaw_panels::dock::open_in_group(app.world_mut(), first, SECOND).expect("a tab");
+    for _ in 0..2 {
+        app.update();
+    }
+    assert!(!is_open(&app, popup));
+}
+
+#[test]
+fn keyboard_focus_on_a_groups_add_button_is_kept() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(button, FocusCause::Navigated);
+    for _ in 0..2 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(button));
+}
+
+#[test]
+fn a_groups_add_button_opens_a_menu_of_its_tabs_then_the_windows_it_can_add() {
+    let mut app = app_with_dock();
+    let [_, second, document] = two_groups(&mut app);
+    register_listed_window(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    assert!(!is_open(&app, popup));
+
+    click(&mut app, button);
+    assert!(is_open(&app, popup), "the click opened the menu");
+    let entries = entries(&app, popup);
+    let front = view(&app).group_front(second).expect("a front tab");
+    assert_eq!(
+        entries[..3],
+        [
+            Entry::Tab(second, front == second),
+            Entry::Tab(document, front == document),
+            Entry::Divider,
+        ]
+    );
+    let windows: Vec<&str> = (entries[3..].iter())
+        .map(|entry| match entry {
+            Entry::Window(id) => id.as_str(),
+            other => panic!("{other:?} after the divider"),
+        })
+        .collect();
+    let mut listed: Vec<_> = (app.world().resource::<WindowRegistry>().iter())
+        .filter(|window| !window.unlisted)
+        .collect();
+    listed.sort_by_key(|window| window.name.to_lowercase());
+    let listed: Vec<String> = listed.iter().map(|window| window.id.clone()).collect();
+    assert_eq!(windows, listed, "every listed window, ordered by name");
+    assert!(windows.contains(&LISTED) && !windows.contains(&FIRST));
+}
+
+#[test]
+fn choosing_a_window_in_a_groups_menu_opens_it_there_in_front_and_closes_the_menu() {
+    let mut app = app_with_dock();
+    let [first, second, _] = two_groups(&mut app);
+    register_listed_window(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    let item = window_item(&app, popup, LISTED);
+
+    click(&mut app, item);
+    let dock = view(&app);
+    let opened = dock.window_tab(LISTED).expect("the window opened");
+    assert!(
+        dock.group_tabs(second).contains(&opened),
+        "in the chosen group"
+    );
+    assert!(!dock.group_tabs(first).contains(&opened));
+    assert!(dock.is_in_front(opened));
+    assert!(!is_open(&app, popup), "the choice closed the menu");
+    assert_eq!(
+        app.world().resource::<InputFocus>().get(),
+        None,
+        "no keyboard focus is left on the dock"
+    );
+}
+
+#[test]
+fn choosing_a_tab_in_a_groups_menu_brings_it_to_the_front_and_closes_the_menu() {
+    let mut app = app_with_dock();
+    let [_, second, document] = two_groups(&mut app);
+    assert!(jackdaw_panels::dock::activate(app.world_mut(), second));
+    app.update();
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    assert!(entries(&app, popup).contains(&Entry::Tab(second, true)));
+    let item = tab_item(&app, popup, document);
+
+    click(&mut app, item);
+    assert!(view(&app).is_in_front(document));
+    assert!(!is_open(&app, popup), "the choice closed the menu");
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+
+    click(&mut app, button);
+    assert!(entries(&app, popup).contains(&Entry::Tab(document, true)));
+    assert!(entries(&app, popup).contains(&Entry::Tab(second, false)));
+}
+
+#[test]
+fn a_group_too_narrow_for_its_tabs_offers_every_tab_in_its_menu() {
+    let mut app = app_with_dock();
+    let layout = DockLayout::row([
+        (0.97, LayoutGroup::new("left", [FIRST]).persistent().into()),
+        (
+            0.03,
+            LayoutGroup::new("narrow", [SECOND]).persistent().into(),
+        ),
+    ]);
+    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout).expect("a layout");
+    for window in [DOCUMENT, FIRST, DOCUMENT, SECOND, DOCUMENT] {
+        jackdaw_panels::dock::open_in_group(app.world_mut(), tabs[1], window).expect("a tab");
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    let narrow = view(&app).group_tabs(tabs[1]);
+    assert_eq!(narrow.len(), 6);
+    let leaf = group(&app, "narrow");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    let strip = tab_strip(&mut app, button);
+    let strip_right = right_edge(&app, strip);
+    let headers: Vec<Entity> = app
+        .world()
+        .get::<Children>(strip)
+        .expect("tab headers")
+        .iter()
+        .filter(|child| app.world().entity(*child).contains::<DockTabBinding>())
+        .collect();
+    assert_eq!(headers.len(), 6);
+    assert!(
+        headers
+            .iter()
+            .any(|header| left_edge(&app, *header) >= strip_right),
+        "a tab lies past the strip's right edge"
+    );
+
+    click(&mut app, button);
+    let offered: Vec<PanelTab> = (entries(&app, popup).into_iter())
+        .filter_map(|entry| match entry {
+            Entry::Tab(tab, _) => Some(tab),
+            Entry::Divider | Entry::Window(_) => None,
+        })
+        .collect();
+    assert_eq!(offered, narrow);
 }
 
 #[test]
