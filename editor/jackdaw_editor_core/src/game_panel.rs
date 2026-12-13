@@ -713,7 +713,7 @@ mod tests {
         world.insert_resource(GamePanelSurfaced {
             shown: true,
             failed: false,
-            previous: Some(PanelTab::from_int(3)),
+            previous: PanelTab::from_int(3),
         });
         world.add_observer(forget_tab_behind_game_on_switch);
         world.trigger(jackdaw_panels::WorkspaceChanged {

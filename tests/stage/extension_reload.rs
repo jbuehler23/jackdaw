@@ -149,10 +149,7 @@ fn a_reloaded_panel_shows_what_the_new_build_registers() {
     app.register_extension::<PanelExtension>();
     enable_extension(app.world_mut(), "reload_sample");
     app.update();
-    app.world_mut().spawn((
-        jackdaw_panels::reconcile::DockTreeHost::default(),
-        Node::default(),
-    ));
+    app.world_mut().spawn(jackdaw_panels::EditorDock);
     panel_beside_build(&mut app);
     app.update();
     assert_eq!(panel_texts(&mut app), vec!["Sample panel".to_string()]);

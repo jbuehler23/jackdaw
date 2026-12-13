@@ -137,7 +137,9 @@ fn reconcile_leaf(world: &mut World, entity: Entity, node_id: NodeId, leaf: &Doc
     let current_binding = world.entity(entity).get::<NodeBinding>().map(|b| b.0);
     let was_split = world.entity(entity).contains::<PanelGroup>();
     let current_tabs = collect_content_tab_ids(world, entity);
-    let leaf_tabs: Vec<crate::tree::TabId> = leaf.windows.iter().map(|t| t.id).collect();
+    let leaf_tabs: Vec<bevy::ui_widgets::DockTabId> = (leaf.windows.iter())
+        .filter_map(|t| t.id.to_dock_tab())
+        .collect();
 
     let needs_rebuild = was_split || current_binding != Some(node_id) || current_tabs != leaf_tabs;
 
@@ -340,15 +342,18 @@ fn spawn_leaf_ui(world: &mut World, entity: Entity, leaf: &DockLeaf) {
 
     for (tab_id, window_id, _name, _icon, build) in &snapshot {
         let is_active = leaf.active == Some(*tab_id);
+        let Some(tab_id) = tab_id.to_dock_tab() else {
+            continue;
+        };
         let content_entity = world
             .spawn((
                 DockWindow {
                     descriptor_id: window_id.clone(),
-                    tab_id: *tab_id,
+                    tab_id,
                 },
                 DockTabContent {
                     window_id: window_id.clone(),
-                    tab_id: *tab_id,
+                    tab_id,
                 },
                 tab_body(if is_active {
                     Display::Flex
@@ -416,7 +421,7 @@ fn rebuild_reregistered_tabs(world: &mut World, entity: Entity) {
     }
 }
 
-fn collect_content_tab_ids(world: &mut World, entity: Entity) -> Vec<crate::tree::TabId> {
+fn collect_content_tab_ids(world: &mut World, entity: Entity) -> Vec<bevy::ui_widgets::DockTabId> {
     let children: Vec<Entity> = world
         .entity(entity)
         .get::<Children>()
@@ -662,7 +667,8 @@ fn sync_leaf_visuals(
             if child_of.parent() != area_entity {
                 continue;
             }
-            let should_show = leaf.active == Some(content.tab_id);
+            let should_show =
+                leaf.active.and_then(crate::tree::TabId::to_dock_tab) == Some(content.tab_id);
             let target = if should_show {
                 Display::Flex
             } else {

@@ -270,7 +270,9 @@ fn insert_group(
     if let Some(leaf) = tree.get_mut(id).and_then(DockNode::as_leaf_mut) {
         for (entry, tab) in leaf.windows.iter_mut().zip(&group.tabs) {
             entry.payload = tab.payload.clone();
-            entry.title = tab.payload.as_deref().and_then(crate::dock::document_title);
+            entry.title = (tab.payload.as_deref())
+                .and_then(crate::dock::document_title)
+                .map(str::to_string);
         }
         if let Some(front) = leaf.windows.get(group.front) {
             leaf.active = Some(front.id);

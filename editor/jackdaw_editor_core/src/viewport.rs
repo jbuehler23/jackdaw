@@ -221,10 +221,9 @@ impl Plugin for ViewportPlugin {
             .add_systems(Startup, init_axis_indicator_asset)
             .add_systems(
                 OnEnter(crate::AppState::Editor),
-                // Runs after init_layout so the dock-tree reconciler
-                // has had a chance to instantiate `jackdaw.viewport`
-                // panels (and the cameras + SceneViewport nodes that
-                // come with them) before any global viewport setup.
+                // The `jackdaw.viewport` panels, with their cameras, are
+                // built by the dock in the `PostUpdate` after init_layout,
+                // so they do not exist yet when this runs.
                 setup_viewport.after(crate::init_layout),
             )
             .add_observer(on_viewport_panel_despawn)

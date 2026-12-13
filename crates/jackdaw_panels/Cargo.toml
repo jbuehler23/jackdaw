@@ -10,12 +10,10 @@ repository = "https://github.com/jbuehler23/jackdaw"
 [dependencies]
 bevy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 jackdaw_commands.workspace = true
 jackdaw_feathers.workspace = true
 lucide-icons.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -741,10 +741,9 @@ fn a_panel_built_while_the_canvas_is_showing_opens_on_the_canvas() {
     );
 }
 
-/// The same rule through the machinery that rebuilds panels: adding a tab to
-/// the leaf tears the panel down and builds it again.
+/// Adding a tab to the viewport's group keeps the panel and its mode.
 #[test]
-fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
+fn a_panel_keeps_its_mode_when_its_group_takes_a_tab() {
     use jackdaw_api::prelude::JackdawExtension as _;
     use jackdaw_panels::{DockView, LayoutGroup};
 
@@ -755,10 +754,7 @@ fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
     );
     app.update();
 
-    app.world_mut().spawn((
-        jackdaw_panels::reconcile::DockTreeHost::default(),
-        Node::default(),
-    ));
+    app.world_mut().spawn(jackdaw_panels::EditorDock);
     let layout = LayoutGroup::new("center", [jackdaw::viewport::VIEWPORT_WINDOW_ID]);
     let viewport_tab = jackdaw_panels::dock::set_layout(app.world_mut(), &layout.into())
         .expect("a valid layout")[0];
@@ -775,14 +771,13 @@ fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
     assert_eq!(
         DockView::of(app.world()).map(|dock| dock.group_tabs(viewport_tab).len()),
         Some(2),
-        "the group really did change, or the rebuild never happened",
+        "the group really did change",
     );
-    let rebuilt = only_panel(&mut app);
-    assert_ne!(rebuilt, before, "the reconciler built a fresh panel");
-    assert_showing(&app, rebuilt, ViewportMode::TwoD);
+    assert_eq!(only_panel(&mut app), before);
+    assert_showing(&app, before, ViewportMode::TwoD);
 }
 
-/// The one panel in the world, which a rebuild replaces with a new entity.
+/// The one panel in the world.
 fn only_panel(app: &mut App) -> Entity {
     let panels: Vec<Entity> = app
         .world_mut()

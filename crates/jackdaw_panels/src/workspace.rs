@@ -21,14 +21,28 @@ pub struct WorkspaceDescriptor {
 pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceDescriptor>,
     pub active: Option<String>,
+    built_in: Vec<(String, DockTree)>,
 }
 
 impl WorkspaceRegistry {
+    /// Add a workspace. A layout it comes with is its built-in layout, shown
+    /// when the one saved for it cannot be read.
     pub fn register(&mut self, descriptor: WorkspaceDescriptor) {
         if self.active.is_none() {
             self.active = Some(descriptor.id.clone());
         }
+        if descriptor.tree.root.is_some() {
+            self.built_in
+                .push((descriptor.id.clone(), descriptor.tree.clone()));
+        }
         self.workspaces.push(descriptor);
+    }
+
+    /// The layout workspace `id` was registered with.
+    pub fn built_in_tree(&self, id: &str) -> Option<&DockTree> {
+        (self.built_in.iter())
+            .find(|(workspace, _)| workspace == id)
+            .map(|(_, tree)| tree)
     }
 
     /// Remove a workspace by id. If it was the active workspace, falls
