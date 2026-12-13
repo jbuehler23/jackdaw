@@ -1,6 +1,6 @@
 //! Panel cards fold and unfold from a real click on the chevron or the title,
-//! and a click on a header button, or with another button, leaves the card as
-//! it was.
+//! and a click on the header's menu button, or with another button, leaves the
+//! card as it was.
 
 use crate::util;
 use crate::util::OperatorResultExt as _;
@@ -11,7 +11,7 @@ use bevy::window::{PrimaryWindow, WindowResolution};
 use jackdaw::test_input::SyntheticInput;
 use jackdaw_feathers::icons::IconFont;
 use jackdaw_feathers::panel_card::{
-    InspectorCardEntities, InspectorCardOpts, spawn_inspector_card,
+    InspectorCardEntities, InspectorCardOpts, PanelCardMenuButton, spawn_inspector_card,
 };
 
 fn settle(app: &mut App) {
@@ -117,6 +117,20 @@ fn title(app: &mut App, card: &InspectorCardEntities) -> Entity {
     entity
 }
 
+/// The "..." button that opens the card's menu.
+fn menu_button(app: &mut App, card: &InspectorCardEntities) -> Entity {
+    let mut stack = vec![card.header];
+    while let Some(entity) = stack.pop() {
+        if app.world().get::<PanelCardMenuButton>(entity).is_some() {
+            return entity;
+        }
+        if let Some(children) = app.world().get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+    }
+    panic!("the card has a menu button");
+}
+
 #[test]
 fn clicking_the_chevron_or_the_title_folds_and_unfolds_the_card() {
     let mut app = util::editor_test_app();
@@ -135,10 +149,11 @@ fn clicking_the_chevron_or_the_title_folds_and_unfolds_the_card() {
 }
 
 #[test]
-fn clicking_a_header_button_leaves_the_card_open() {
+fn clicking_the_menu_button_leaves_the_card_open() {
     let mut app = util::editor_test_app();
     let card = removable_card(&mut app);
-    click_on(&mut app, card.remove_button.expect("the card is removable"));
+    let button = menu_button(&mut app, &card);
+    click_on(&mut app, button);
     assert!(is_open(&app, &card));
 }
 
@@ -146,12 +161,9 @@ fn clicking_a_header_button_leaves_the_card_open() {
 fn a_secondary_click_on_the_header_or_its_buttons_leaves_the_card_as_it_is() {
     let mut app = util::editor_test_app();
     let card = removable_card(&mut app);
-    click_with(
-        &mut app,
-        card.remove_button.expect("the card is removable"),
-        "secondary",
-    );
-    assert!(is_open(&app, &card), "a right click on a header button");
+    let button = menu_button(&mut app, &card);
+    click_with(&mut app, button, "secondary");
+    assert!(is_open(&app, &card), "a right click on the menu button");
     let title = title(&mut app, &card);
     click_with(&mut app, title, "secondary");
     assert!(is_open(&app, &card), "a right click on the title");

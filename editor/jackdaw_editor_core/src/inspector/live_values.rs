@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use jackdaw_feathers::tokens;
 use serde_json::Value;
 
-use jackdaw_feathers::panel_card::{PanelCardHeader, PanelCardToggled, panel_card_open};
+use jackdaw_feathers::panel_card::{PanelCardToggled, panel_card_actions, panel_card_open};
 use jackdaw_pie_protocol::HighlightPlace;
 
 use super::InspectorFieldRow;
@@ -221,22 +221,19 @@ fn refresh_card_markers(world: &mut World) {
             }
         }
     }
-    let mut cards = world.query_filtered::<(Entity, &Children), With<super::ComponentDisplay>>();
+    let mut cards = world.query_filtered::<Entity, With<super::ComponentDisplay>>();
     let cards: Vec<(Entity, bool, Option<Entity>)> = cards
         .iter(world)
-        .map(|(card, children)| {
-            let header = children
-                .iter()
-                .find(|child| world.get::<PanelCardHeader>(*child).is_some());
+        .map(|card| {
             let collapsed = panel_card_open(world, card) == Some(false);
-            (card, collapsed, header)
+            (card, collapsed, panel_card_actions(world, card))
         })
         .collect();
-    for (card, collapsed, header) in cards {
-        let Some(header) = header else {
+    for (card, collapsed, actions) in cards {
+        let Some(actions) = actions else {
             continue;
         };
-        let marker = world.get::<Children>(header).and_then(|children| {
+        let marker = world.get::<Children>(actions).and_then(|children| {
             children
                 .iter()
                 .find(|child| world.get::<LiveCardMarker>(*child).is_some())
@@ -250,7 +247,7 @@ fn refresh_card_markers(world: &mut World) {
                     live_badge("Live"),
                     jackdaw_feathers::tooltip::Tooltip::title("Live value")
                         .with_description("A field in this component differs in the running game."),
-                    ChildOf(header),
+                    ChildOf(actions),
                 ));
             }
             _ => {}

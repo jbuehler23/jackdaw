@@ -17,13 +17,15 @@ use crate::selection::Selection;
 
 pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
     ctx.register_operator::<ComponentAddOp>()
+        .register_operator::<super::component_picker::ComponentAddPickerOp>()
         .register_operator::<ComponentRemoveOp>()
         .register_operator::<ComponentRevertBaselineOp>()
         .register_operator::<FieldSetOp>()
         .register_operator::<super::bindings_card::BindingAddOp>()
         .register_operator::<super::bindings_card::BindingSetOp>()
         .register_operator::<InspectorCategoryOp>()
-        .register_operator::<InspectorCardOp>();
+        .register_operator::<InspectorCardOp>()
+        .register_operator::<super::type_metadata_pane::InspectorTypeSettingsOp>();
 }
 
 /// Open or close one inspector card, writing the same collapse state the

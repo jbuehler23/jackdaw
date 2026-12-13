@@ -173,7 +173,6 @@ impl Plugin for InspectorPlugin {
             .add_plugins(prefab_menu::plugin)
             .add_plugins(type_metadata_pane::plugin)
             .add_observer(material_card_routing::on_refresh_inspector_card_body)
-            .add_observer(component_picker::on_add_component_button_click)
             .add_observer(reflect_fields::on_checkbox_commit)
             .add_observer(reflect_fields::on_text_edit_commit)
             .add_observer(reflect_fields::on_numeric_value_change_f64)
@@ -391,7 +390,7 @@ pub(super) struct ComponentPicker(pub Entity);
 
 /// Marker for the search input in the inspector.
 #[derive(Component)]
-pub(super) struct InspectorSearch;
+pub struct InspectorSearch;
 
 /// Stores the component short name on a `ComponentDisplay` for search filtering.
 #[derive(Component)]

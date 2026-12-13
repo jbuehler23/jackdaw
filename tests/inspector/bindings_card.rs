@@ -656,7 +656,7 @@ fn the_type_settings_still_open_after_the_card_refills_its_body() {
         .iter()
         .copied()
         .find(|&entity| app.world().get::<TypeMetadataToggle>(entity).is_some())
-        .expect("the card header has a type settings button");
+        .expect("the card menu has a type settings entry");
     let pane = under_card
         .iter()
         .copied()
@@ -669,7 +669,7 @@ fn the_type_settings_still_open_after_the_card_refills_its_body() {
     assert_eq!(
         app.world().get::<Node>(pane).map(|node| node.display),
         Some(Display::Flex),
-        "the button shows the type settings",
+        "the entry shows the type settings",
     );
 }
 

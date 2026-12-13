@@ -108,7 +108,7 @@ fn spawn_entry_card(
     ));
 
     let card = card_ents.body;
-    let header = card_ents.header;
+    let header_actions = card_ents.actions;
 
     let flags = commands
         .spawn((
@@ -118,7 +118,7 @@ fn spawn_entry_card(
                 column_gap: px(tokens::SPACING_XS),
                 ..Default::default()
             },
-            ChildOf(header),
+            ChildOf(header_actions),
         ))
         .id();
 

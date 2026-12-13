@@ -1,8 +1,11 @@
+use bevy::feathers::controls::FeathersButton;
+use bevy::feathers::theme::ThemedText;
 use bevy::prelude::*;
 use jackdaw_api_internal::inspector::InspectorChip;
 use jackdaw_feathers::{
     button::{ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button},
     combobox::{ComboBoxChangeEvent, ComboBoxOptionData, combobox_with_selected},
+    icons::{Icon, icon_scene},
     tokens,
 };
 
@@ -11,7 +14,7 @@ use crate::selection::Selection;
 use jackdaw_api::prelude::*;
 
 use super::category_strip::ActiveInspectorCategory;
-use super::component_picker::InspectorAddComponentButton;
+use super::component_picker::{ComponentAddPickerOp, InspectorAddComponentButton};
 
 /// Marker placed on the add-header host entity in the content column.
 /// `on_add_header_mount_added` installs layout; [`rebuild_add_header`]
@@ -32,7 +35,6 @@ pub(crate) fn on_add_header_mount_added(
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Center,
         width: Val::Percent(100.0),
-        padding: UiRect::all(Val::Px(tokens::SPACING_SM)),
         flex_shrink: 0.0,
         ..Default::default()
     });
@@ -117,15 +119,38 @@ fn refresh_add_header(world: &mut World, host: Entity, category: &str) {
             spawn_material_header(world, host, entries.clone(), *selected);
         }
         AddHeaderShown::AddComponent => {
-            world.spawn((
-                button(ButtonProps::new("Add Component").align_left()),
-                InspectorAddComponentButton,
-                ChildOf(host),
-            ));
+            world
+                .commands()
+                .spawn_scene(add_component_button())
+                .insert((
+                    InspectorAddComponentButton,
+                    ButtonOperatorCall::new(ComponentAddPickerOp::ID),
+                    ChildOf(host),
+                ));
+            world.flush();
         }
         AddHeaderShown::Chips(chips) => spawn_chip_row(world, host, chips.clone()),
     }
     world.entity_mut(host).insert(shown);
+}
+
+/// The Add Component button: an icon and caption centered across the header.
+fn add_component_button() -> impl Scene {
+    let glyph = String::from(Icon::PackagePlus.unicode());
+    let caption = String::from("Add Component");
+    bsn! {
+        @FeathersButton {
+            @caption: bsn_list! {
+                @icon_scene(glyph, tokens::TEXT_SIZE_SM_PX)
+                --
+                Text(caption) ThemedText
+            },
+        }
+        Node {
+            flex_grow: 1.0,
+            column_gap: px(tokens::SPACING_SM),
+        }
+    }
 }
 
 /// What the header for `category` shows given the world as it stands: the

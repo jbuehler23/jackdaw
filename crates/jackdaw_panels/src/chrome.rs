@@ -12,7 +12,7 @@ use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
+use bevy::ui_widgets::popover::PopoverAlign;
 use bevy::ui_widgets::{
     Activate, ControlOrientation, DockEdge, DockNode, DockNodeBinding, DockNodeId, DockSplit,
     DockTabBinding, DockTabTitle, DockTree, MenuAction, MenuEvent, Pane, SplitPane, TabDragging,
@@ -20,6 +20,7 @@ use bevy::ui_widgets::{
 };
 use jackdaw_feathers::button::spawn_tab_close_button;
 use jackdaw_feathers::icons::{Icon, IconFont, icon_scene};
+use jackdaw_feathers::menu::menu_popover;
 use jackdaw_feathers::tokens;
 
 use crate::dock::{self, LiveDock, PanelTab};
@@ -50,7 +51,6 @@ const TAB_MIN_WIDTH: f32 = 44.0;
 /// The border at each side of a feathers tab strip.
 const TAB_STRIP_BORDER: f32 = 1.0;
 const MENU_ICON_SIZE: f32 = 16.0;
-const MENU_Z_INDEX: i32 = 1000;
 
 /// The close button on a tab of the editor dock.
 #[derive(Component, Clone, Copy, Debug)]
@@ -323,8 +323,7 @@ pub(crate) fn add_group_add_buttons(
             .observe(fill_group_menu);
         commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
             GroupMenuPopup,
-            group_menu_placement(PopoverAlign::End, PopoverAlign::Start),
-            GlobalZIndex(MENU_Z_INDEX),
+            menu_popover(PopoverAlign::End, PopoverAlign::Start),
             ChildOf(menu),
         ));
     }
@@ -384,8 +383,7 @@ pub(crate) fn add_pane_menu_buttons(
             .observe(fill_pane_menu);
         commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
             GroupMenuPopup,
-            group_menu_placement(PopoverAlign::Start, PopoverAlign::End),
-            GlobalZIndex(MENU_Z_INDEX),
+            menu_popover(PopoverAlign::Start, PopoverAlign::End),
             ChildOf(menu),
         ));
     }
@@ -400,25 +398,6 @@ pub(crate) fn round_groups(
         if docks.contains(binding.dock) {
             node.border_radius = BorderRadius::all(tokens::CORNER_RADIUS_LG);
         }
-    }
-}
-
-/// Where a group's menu opens: under or over its button, with the edges
-/// `first` names aligned, then those `then` names.
-fn group_menu_placement(first: PopoverAlign, then: PopoverAlign) -> Popover {
-    let placement = |side, align| PopoverPlacement {
-        side,
-        align,
-        gap: 2.0,
-    };
-    Popover {
-        positions: vec![
-            placement(PopoverSide::Bottom, first),
-            placement(PopoverSide::Top, first),
-            placement(PopoverSide::Bottom, then),
-            placement(PopoverSide::Top, then),
-        ],
-        window_margin: 10.0,
     }
 }
 

@@ -1,4 +1,4 @@
-//! The inspector: value editing, panel width, the preview guard and the
+//! The inspector: component cards, value editing, panel width, the preview guard and the
 //! bindings card.
 
 mod asset_row;
@@ -6,6 +6,7 @@ mod bindings_card;
 mod bindings_link;
 mod card_header_width;
 mod colour_rows;
+mod component_cards;
 mod definition_card;
 mod enum_menu;
 mod enum_rows;
