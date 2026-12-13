@@ -6,8 +6,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use bevy::feathers::controls::FeathersScrollbar;
 use bevy::prelude::*;
-use bevy::ui_widgets::observe;
+use bevy::ui_widgets::{ControlOrientation, observe};
 use jackdaw_api::prelude::*;
 use jackdaw_api::{
     DefaultArea,
@@ -349,7 +350,16 @@ fn build_game_output_window(world: &mut World, parent: Entity) {
             ChildOf(body),
         ))
         .id();
-    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(list)) {
+    match world.spawn_scene(bsn! {
+        @FeathersScrollbar {
+            @target: {list},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }) {
         Ok(mut bar) => {
             bar.insert(ChildOf(body));
         }

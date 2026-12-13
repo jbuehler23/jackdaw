@@ -3,19 +3,18 @@
 //! a stamp, flip and rotate of a loaded tile or stamp, and the Bucket's
 //! Contiguous toggle. Every change goes through an operator.
 
-use bevy::feathers::controls::FeathersCheckbox;
+use bevy::feathers::controls::{FeathersCheckbox, FeathersScrollbar};
 use bevy::feathers::theme::ThemedText;
 use bevy::picking::events::{PointerDragEnd, PointerDragEnter, PointerDragStart};
 use bevy::prelude::*;
 use bevy::ui::Checked;
-use bevy::ui_widgets::{Button, ValueChange};
+use bevy::ui_widgets::{Button, ControlOrientation, ValueChange};
 use jackdaw_api::DefaultArea;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::operator::{RefreshOperatorButtons, warn_caller};
 use jackdaw_feathers::button::{ButtonOperatorCall, ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::icons::Icon;
-use jackdaw_feathers::scroll::scrollbar;
 use jackdaw_feathers::tokens;
 use jackdaw_panels::area::DockWindow;
 use jackdaw_scene_types::{Tilemap, TilemapLayerKind};
@@ -602,7 +601,16 @@ fn fill(world: &mut World, root: Entity) {
             ChildOf(row),
         ))
         .id();
-    match world.spawn_scene(scrollbar(body)) {
+    match world.spawn_scene(bsn! {
+        @FeathersScrollbar {
+            @target: {body},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }) {
         Ok(mut bar) => {
             bar.insert(ChildOf(row));
         }

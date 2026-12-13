@@ -7,7 +7,7 @@
 use crate::util;
 use crate::util::OperatorResultExt as _;
 
-use bevy::feathers::controls::FeathersNumberInput;
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
@@ -262,6 +262,24 @@ fn a_drag_over_a_number_field_is_one_undo_entry() {
 
     assert!(height(&app, blocks[0]) > 1.0, "the drag moved the value");
     assert_eq!(undo_depth(&app), before + 1, "one drag, one entry");
+}
+
+#[test]
+fn a_hard_limit_clamps_typed_and_dragged_values() {
+    let (mut app, blocks) = inspected_blocks(&[1.0]);
+    let y = field(&mut app, "translation.y");
+    app.world_mut()
+        .entity_mut(y)
+        .insert(HardLimit::f64(0.0..=1.25));
+    settle(&mut app);
+
+    drag_right(&mut app, y, 60.0);
+    assert_eq!(height(&app, blocks[0]), 1.25, "the drag stops at the limit");
+    assert_eq!(shown(&app, y), 1.25);
+
+    type_and_enter(&mut app, y, "-50");
+    assert_eq!(height(&app, blocks[0]), 0.0, "a typed value is clamped");
+    assert_eq!(shown(&app, y), 0.0);
 }
 
 #[test]

@@ -14,11 +14,24 @@ use bevy::picking::{
     pointer::{Location, PointerId},
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{ListBox, ScrollArea, Scrollbar, ScrollbarThumb};
+use bevy::ui_widgets::{ControlOrientation, ListBox, ScrollArea, Scrollbar, ScrollbarThumb};
 use bevy::window::{PrimaryWindow, WindowRef};
 
 use jackdaw_editor_remote::debug::style::spawn_rows_list;
-use jackdaw_feathers::scroll::scrollbar;
+
+/// A vertical feathers scrollbar for `container`, sized to sit beside it in a row.
+fn scrollbar_beside(container: Entity) -> impl Scene {
+    bsn! {
+        @FeathersScrollbar {
+            @target: {container},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(jackdaw_feathers::tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }
+}
 
 fn window_target(app: &mut App) -> NormalizedRenderTarget {
     let window = app
@@ -154,7 +167,7 @@ fn a_scrollbar_is_the_widget_aimed_at_its_container() {
         .id();
     let bar = app
         .world_mut()
-        .spawn_scene(scrollbar(container))
+        .spawn_scene(scrollbar_beside(container))
         .expect("the scrollbar scene spawns")
         .id();
     app.update();
@@ -282,7 +295,7 @@ fn a_scrollbar_shows_only_while_its_container_overflows() {
         .id();
     let bar = app
         .world_mut()
-        .spawn_scene(scrollbar(container))
+        .spawn_scene(scrollbar_beside(container))
         .expect("the scrollbar scene spawns")
         .insert(ChildOf(row))
         .id();
