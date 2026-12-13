@@ -27,8 +27,10 @@ use crate::dock_convert::parse_panel_key;
 use crate::panels::{EditorDock, panel_title};
 use crate::registry::WindowRegistry;
 
-/// The smallest a group of the editor dock may be dragged, in logical pixels.
-pub const MIN_GROUP_SIZE: f32 = 80.0;
+/// The smallest a group of the editor dock may be dragged, in logical pixels:
+/// room for one tab of the smallest width between the header buttons.
+pub const MIN_GROUP_SIZE: f32 =
+    PANE_MENU_SPACE + TAB_MIN_WIDTH + ADD_BUTTON_SPACE + 2.0 * TAB_STRIP_BORDER;
 
 /// The width of the handle between two children of a split.
 pub const SPLIT_HANDLE_SIZE: f32 = 5.0;
@@ -41,6 +43,12 @@ const HEADER_BUTTON_SIZE: f32 = 20.0;
 const HEADER_BUTTON_INSET: f32 = 4.0;
 const HEADER_BUTTON_TOP: f32 = 6.0;
 const PANE_MENU_BUTTON_WIDTH: f32 = 32.0;
+const PANE_MENU_SPACE: f32 = PANE_MENU_BUTTON_WIDTH + 2.0 * HEADER_BUTTON_INSET;
+const ADD_BUTTON_SPACE: f32 = HEADER_BUTTON_SIZE + 2.0 * HEADER_BUTTON_INSET;
+/// The narrowest a feathers tab shrinks to.
+const TAB_MIN_WIDTH: f32 = 44.0;
+/// The border at each side of a feathers tab strip.
+const TAB_STRIP_BORDER: f32 = 1.0;
 const MENU_ICON_SIZE: f32 = 16.0;
 const MENU_Z_INDEX: i32 = 1000;
 const CLOSE_BUTTON_SIZE: f32 = 16.0;
@@ -702,8 +710,8 @@ pub(crate) fn fit_tab_strips(
         let in_editor_dock =
             (groups.get(parent.parent())).is_ok_and(|binding| docks.contains(binding.dock));
         if in_editor_dock {
-            node.padding.left = px(PANE_MENU_BUTTON_WIDTH + 2.0 * HEADER_BUTTON_INSET);
-            node.padding.right = px(HEADER_BUTTON_SIZE + 2.0 * HEADER_BUTTON_INSET);
+            node.padding.left = px(PANE_MENU_SPACE);
+            node.padding.right = px(ADD_BUTTON_SPACE);
             node.border_radius = BorderRadius::top(tokens::CORNER_RADIUS_LG);
         }
     }

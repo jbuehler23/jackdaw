@@ -1039,7 +1039,7 @@ pub fn editor_status_bar() -> impl Bundle {
             justify_content: JustifyContent::SpaceBetween,
             width: Val::Percent(100.0),
             height: Val::Px(tokens::STATUS_BAR_HEIGHT),
-            padding: UiRect::horizontal(Val::Px(tokens::SPACING_MD)),
+            padding: UiRect::horizontal(Val::Px(jackdaw_panels::PANE_GAP + tokens::SPACING_MD)),
             flex_shrink: 0.0,
             ..Default::default()
         },
