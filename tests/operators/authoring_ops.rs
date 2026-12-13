@@ -590,6 +590,7 @@ const ENTITY_PARAM_OPS: &[(&str, &[&str], bool)] = &[
     ("environment.bake_probe", &["entity"], true),
     ("field.set", &["entity"], true),
     ("hierarchy.rename_begin", &["entity"], true),
+    ("inspector.type_settings", &["card"], false),
     ("lod.revert_override", &["entity"], false),
     ("material.override", &["entity"], true),
     ("mesh.add_brush", &["parent"], false),
