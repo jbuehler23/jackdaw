@@ -611,7 +611,7 @@ fn label_shape(app: &mut App, entity: Entity) -> (FlexDirection, Color) {
 }
 
 #[test]
-fn the_colour_row_labels_itself_like_the_other_rows() {
+fn the_color_row_labels_itself_like_the_other_rows() {
     let (mut app, _dir, _sprite) = app_with_sprite();
     let anchor = one::<SpriteAnchorCombo>(&mut app);
     let swatch = one::<bevy::feathers::controls::ColorSwatchValue>(&mut app);

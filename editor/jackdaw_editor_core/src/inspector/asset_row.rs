@@ -176,6 +176,15 @@ pub(crate) fn spawn_asset_row(
             });
         (field.row, field.control)
     };
+    commands
+        .entity(control)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.flex_wrap = FlexWrap::Wrap;
+            node.row_gap = Val::Px(tokens::SPACING_XS);
+        });
+    // The name gives way first. Once it is down to its floor the buttons move
+    // under it as one group.
     let name_box = commands
         .spawn((
             Node {
@@ -183,7 +192,8 @@ pub(crate) fn spawn_asset_row(
                 align_items: AlignItems::Center,
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
-                min_width: Val::Px(0.0),
+                flex_basis: Val::Px(0.0),
+                min_width: Val::Px(tokens::FIELD_NAME_MIN_WIDTH),
                 overflow: Overflow::clip(),
                 ..default()
             },

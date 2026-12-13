@@ -1,16 +1,20 @@
 //! Field rows laid out in a docked inspector: a field's label sits above its
-//! control, the control spans the row, a row's trailing buttons stay inside
-//! the card at the narrowest a pane can be, and a vector keeps its label above
-//! one line of axis inputs.
+//! control, the control spans the row, a long name gives way to the row's
+//! trailing buttons, the buttons stay inside the card at the narrowest a pane
+//! can be, and a vector keeps its label above one line of axis inputs.
 
 use crate::util;
 
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use jackdaw::selection::Selection;
+use jackdaw_api::prelude::*;
+use jackdaw_api_internal::operator::{CallOperatorSettings, ExecutionContext};
 use jackdaw_feathers::button::EditorButton;
 use jackdaw_feathers::field_row::FieldRowNode;
 use jackdaw_feathers::panel_card::PanelCardBody;
+use jackdaw_feathers::tokens;
+use jackdaw_scene_types::PropertyValue;
 
 /// The shipped right sidebar's width.
 const PANEL_WIDTH: f32 = 231.0;
@@ -186,15 +190,79 @@ fn a_scalar_fields_label_sits_above_a_control_spanning_the_row() {
     );
 }
 
-#[test]
-fn a_rows_trailing_buttons_stay_inside_the_card_at_the_narrowest_pane() {
-    let (mut app, leaf) = inspector_showing(
-        jackdaw_panels::chrome::MIN_GROUP_SIZE,
-        (
+/// A material file name of 24 characters, before its extension.
+const LONG_NAME: &str = "weathered_oak_plank_trim";
+
+/// What a real font measures that name at. A headless app has no font, so a
+/// stand-in of this width rides beside the name's text.
+const LONG_NAME_WIDTH: f32 = 180.0;
+
+fn call(app: &mut App, id: &'static str, params: &[(&'static str, PropertyValue)]) {
+    let mut call = app.world_mut().operator(id).settings(CallOperatorSettings {
+        execution_context: ExecutionContext::Invoke,
+        creates_history_entry: true,
+    });
+    for (name, value) in params {
+        call = call.param(*name, value.clone());
+    }
+    let result = call.call().expect("the operator dispatched");
+    assert_eq!(result, OperatorResult::Finished, "{id} ran");
+    settle(app);
+}
+
+/// An inspector in a dock leaf showing a mesh that wears a material file with
+/// a long name, whose text is given the width a font would measure. Returns
+/// the app, the project folder, the leaf and the material row.
+fn inspector_wearing_a_long_material() -> (App, tempfile::TempDir, Entity, Entity) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/definition_project/jackdaw.toml"),
+        tmp.path().join("jackdaw.toml"),
+    )
+    .expect("the manifest copies");
+    std::fs::create_dir_all(tmp.path().join("assets/materials")).expect("a materials folder");
+
+    let (mut app, leaf) = inspector_showing(PANEL_WIDTH, Visibility::default());
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config: default(),
+        });
+    app.world_mut()
+        .resource_mut::<NextState<jackdaw::AppState>>()
+        .set(jackdaw::AppState::Editor);
+    settle(&mut app);
+    call(
+        &mut app,
+        "asset.new",
+        &[
+            ("type", "material".into()),
+            ("name", LONG_NAME.into()),
+            ("path", "materials".into()),
+        ],
+    );
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            Name::new("crate"),
             Mesh3d::default(),
             MeshMaterial3d(Handle::<StandardMaterial>::default()),
-        ),
+        ))
+        .id();
+    jackdaw::scene_io::register_entity_in_ast(app.world_mut(), entity);
+    app.world_mut().resource_mut::<Selection>().entities = vec![entity];
+    settle(&mut app);
+    call(
+        &mut app,
+        "asset.pick",
+        &[
+            ("field", "material".into()),
+            ("value", format!("materials/{LONG_NAME}.bsn").into()),
+        ],
     );
+
     let row = all_entities(&mut app)
         .into_iter()
         .filter(|&entity| inside(&app, entity, leaf))
@@ -205,29 +273,116 @@ fn a_rows_trailing_buttons_stay_inside_the_card_at_the_narrowest_pane() {
         .expect("a mesh entity shows the material it wears");
     unfold(&mut app, row);
 
-    let card = rect(&app, ancestor_with::<PanelCardBody>(&app, row));
-    let row_at = rect(&app, row);
-    let label = app
+    let name = descendants(&app, row)
+        .into_iter()
+        .find(|&entity| {
+            app.world()
+                .get::<Text>(entity)
+                .is_some_and(|text| text.0.contains(LONG_NAME))
+        })
+        .expect("the row names the file it points at");
+    let name_box = app
         .world()
-        .get::<Children>(row)
-        .expect("a row has children")[0];
-    let buttons: Vec<Entity> = descendants(&app, row)
+        .get::<ChildOf>(name)
+        .map(ChildOf::parent)
+        .expect("the name rides in its box");
+    app.world_mut().spawn((
+        Node {
+            width: Val::Px(LONG_NAME_WIDTH),
+            height: Val::Px(1.0),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        ChildOf(name_box),
+    ));
+    settle(&mut app);
+    (app, tmp, leaf, row)
+}
+
+/// Resize the dock leaf and lay the inspector out again.
+fn resize(app: &mut App, leaf: Entity, width: f32) {
+    if let Some(mut node) = app.world_mut().get_mut::<Node>(leaf) {
+        node.width = Val::Px(width);
+    }
+    settle(app);
+}
+
+/// The row's buttons and the box its name is clipped to.
+fn buttons_and_name_box(app: &App, row: Entity) -> (Vec<Entity>, Entity) {
+    let buttons: Vec<Entity> = descendants(app, row)
         .into_iter()
         .filter(|&entity| app.world().get::<EditorButton>(entity).is_some())
         .collect();
     assert_eq!(buttons.len(), 3, "browse, clear and add");
+    let name_box = descendants(app, row)
+        .into_iter()
+        .find(|&entity| {
+            app.world()
+                .get::<Text>(entity)
+                .is_some_and(|text| text.0.contains(LONG_NAME))
+        })
+        .and_then(|name| app.world().get::<ChildOf>(name).map(ChildOf::parent))
+        .expect("the name rides in its box");
+    (buttons, name_box)
+}
 
-    for button in buttons {
+#[test]
+fn a_long_name_gives_way_to_the_buttons_on_one_line() {
+    let (mut app, _tmp, leaf, row) = inspector_wearing_a_long_material();
+    resize(&mut app, leaf, PANEL_WIDTH);
+    let card = rect(&app, ancestor_with::<PanelCardBody>(&app, row));
+    let (buttons, name_box) = buttons_and_name_box(&app, row);
+    let name_at = rect(&app, name_box);
+    let stand_in = app.world().get::<Children>(name_box).expect("children")[1];
+
+    assert!(
+        rect(&app, stand_in).max.x > name_at.max.x,
+        "the name is clipped at its box: {:?} in {name_at:?}",
+        rect(&app, stand_in),
+    );
+    assert!(
+        name_at.width() >= tokens::FIELD_NAME_MIN_WIDTH - 0.5,
+        "the name keeps its floor: {name_at:?}",
+    );
+    let first = rect(&app, buttons[0]);
+    for &button in &buttons {
         let at = rect(&app, button);
-        assert!(at.width() > 0.0, "a button keeps its size: {at:?}");
+        assert!(
+            (at.center().y - first.center().y).abs() <= 0.5,
+            "the buttons share one line: {at:?} against {first:?}",
+        );
+        assert!(
+            at.min.x >= name_at.max.x - 0.5,
+            "a button sits after the name: {at:?} after {name_at:?}",
+        );
         assert!(
             at.min.x >= card.min.x - 0.5 && at.max.x <= card.max.x + 0.5,
             "a button stays inside the card: {at:?} in {card:?}",
         );
+    }
+}
+
+#[test]
+fn a_rows_trailing_buttons_stay_inside_the_card_at_the_narrowest_pane() {
+    let (mut app, _tmp, leaf, row) = inspector_wearing_a_long_material();
+    resize(&mut app, leaf, jackdaw_panels::chrome::MIN_GROUP_SIZE);
+    let card = rect(&app, ancestor_with::<PanelCardBody>(&app, row));
+    let (buttons, _) = buttons_and_name_box(&app, row);
+    let placed: Vec<Rect> = buttons.iter().map(|&button| rect(&app, button)).collect();
+
+    for at in &placed {
         assert!(
-            at.min.y >= rect(&app, label).max.y - 0.5 && at.max.y <= row_at.max.y + 0.5,
-            "a button sits under the label, in the row: {at:?} in {row_at:?}",
+            at.min.x >= card.min.x - 0.5 && at.max.x <= card.max.x + 0.5,
+            "a button stays inside the card: {at:?} in {card:?}",
         );
+    }
+    for (index, at) in placed.iter().enumerate() {
+        for other in &placed[index + 1..] {
+            assert!(
+                at.intersect(*other).is_empty(),
+                "no two buttons overlap: {at:?} and {other:?}",
+            );
+        }
     }
 }
 

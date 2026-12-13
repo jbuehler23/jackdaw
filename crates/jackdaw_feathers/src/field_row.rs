@@ -59,28 +59,45 @@ pub struct FieldRowNode;
 /// diamond. Goes on the mark's own absolutely-positioned
 /// wrapper, a direct child of the row.
 ///
-/// A mark anchors to the row's right edge, so a row showing one has to give up
-/// that strip. Most rows never show one, so the strip is taken only while a mark
-/// is present rather than reserved on every row.
+/// A mark anchors to the top right of the row, on the label line of a stacked
+/// row. The label gives up that strip while a mark is present, and the control
+/// under it keeps the full width. An inline row gives up the strip on its one
+/// line.
 #[derive(Component)]
 pub struct FieldRowDecoration;
 
-/// Take [`tokens::FIELD_DECORATION_GUTTER`] out of a row showing a mark and
-/// give it back when the mark goes.
+/// Take [`tokens::FIELD_DECORATION_GUTTER`] out of the line a mark sits on and
+/// give it back when the mark goes: the label of a stacked row, the whole of an
+/// inline row.
 pub fn reserve_decoration_gutters(
     marks: Query<&ChildOf, With<FieldRowDecoration>>,
-    mut rows: Query<(Entity, &mut Node), With<FieldRowNode>>,
+    mut rows: Query<(Entity, &Children, &mut Node), With<FieldRowNode>>,
+    mut labels: Query<&mut Node, Without<FieldRowNode>>,
 ) {
     let decorated: bevy::platform::collections::HashSet<Entity> =
         marks.iter().map(ChildOf::parent).collect();
-    for (entity, mut node) in &mut rows {
-        let wanted = if decorated.contains(&entity) {
+    for (entity, children, mut node) in &mut rows {
+        let gutter = if decorated.contains(&entity) {
             Val::Px(tokens::FIELD_DECORATION_GUTTER)
         } else {
             Val::Px(0.0)
         };
-        if node.padding.right != wanted {
-            node.padding.right = wanted;
+        let stacked = node.flex_direction == FlexDirection::Column;
+        let (row_side, label_side) = if stacked {
+            (Val::Px(0.0), gutter)
+        } else {
+            (gutter, Val::Px(0.0))
+        };
+        if node.padding.right != row_side {
+            node.padding.right = row_side;
+        }
+        let Some(&label) = children.first() else {
+            continue;
+        };
+        if let Ok(mut label) = labels.get_mut(label)
+            && label.margin.right != label_side
+        {
+            label.margin.right = label_side;
         }
     }
 }
@@ -124,7 +141,19 @@ fn spawn_stacked_row(commands: &mut Commands, parent: Entity, props: FieldRowPro
         ))
         .id();
 
-    commands.spawn((label_text(props.label), ChildOf(row)));
+    commands.spawn((
+        label_text(props.label),
+        TextLayout {
+            linebreak: bevy::text::LineBreak::NoWrap,
+            ..Default::default()
+        },
+        Node {
+            min_width: Val::Px(0.0),
+            overflow: Overflow::clip(),
+            ..Default::default()
+        },
+        ChildOf(row),
+    ));
 
     let control = commands
         .spawn((
@@ -280,40 +309,60 @@ mod tests {
         }
     }
 
-    /// The strip is taken when a mark appears and given back when it goes.
-    /// That the control really stops short of it is measured against a
-    /// layout pass in the editor's `inspector_val` suite.
-    #[test]
-    fn the_gutter_comes_and_goes_with_the_mark() {
-        let mut app = spawn(FieldRowProps::new("Metallic"));
-        let (row, _) = app.world().resource::<Spawned>().0.unwrap();
-        let gutter = Val::Px(tokens::FIELD_DECORATION_GUTTER);
-
+    fn run_gutters(app: &mut App) {
         let id = app.world_mut().register_system(reserve_decoration_gutters);
         app.world_mut().run_system(id).unwrap();
-        assert_eq!(
-            app.world().get::<Node>(row).unwrap().padding.right,
-            Val::Px(0.0),
-            "an unmarked row keeps its full width",
-        );
+    }
+
+    /// The strip comes out of a stacked row's label line, so the control under
+    /// it keeps the full width, and comes back when the mark goes. That the
+    /// control keeps its width is measured against a layout pass in the
+    /// editor's `inspector_val` suite.
+    #[test]
+    fn a_stacked_row_takes_the_gutter_from_its_label_while_marked() {
+        let mut app = spawn(FieldRowProps::new("Metallic"));
+        let (row, _) = app.world().resource::<Spawned>().0.unwrap();
+        let label = label_of(&app, row);
+        let gutter = Val::Px(tokens::FIELD_DECORATION_GUTTER);
+        let sides = |app: &App| {
+            (
+                app.world().get::<Node>(row).unwrap().padding.right,
+                app.world().get::<Node>(label).unwrap().margin.right,
+            )
+        };
+
+        run_gutters(&mut app);
+        assert_eq!(sides(&app), (Val::Px(0.0), Val::Px(0.0)));
 
         let mark = app
             .world_mut()
             .spawn((FieldRowDecoration, ChildOf(row)))
             .id();
-        app.world_mut().run_system(id).unwrap();
+        run_gutters(&mut app);
         assert_eq!(
-            app.world().get::<Node>(row).unwrap().padding.right,
-            gutter,
-            "a marked row clears the strip the mark lands in",
+            sides(&app),
+            (Val::Px(0.0), gutter),
+            "the label clears the strip the mark lands in, the row does not",
         );
 
         app.world_mut().entity_mut(mark).despawn();
-        app.world_mut().run_system(id).unwrap();
+        run_gutters(&mut app);
+        assert_eq!(
+            sides(&app),
+            (Val::Px(0.0), Val::Px(0.0)),
+            "the strip comes back when the mark goes",
+        );
+    }
+
+    #[test]
+    fn an_inline_row_takes_the_gutter_from_its_one_line_while_marked() {
+        let mut app = spawn(FieldRowProps::new("Enabled").inline());
+        let (row, _) = app.world().resource::<Spawned>().0.unwrap();
+        app.world_mut().spawn((FieldRowDecoration, ChildOf(row)));
+        run_gutters(&mut app);
         assert_eq!(
             app.world().get::<Node>(row).unwrap().padding.right,
-            Val::Px(0.0),
-            "the strip comes back when the mark goes",
+            Val::Px(tokens::FIELD_DECORATION_GUTTER),
         );
     }
 
