@@ -280,6 +280,10 @@ pub(crate) fn add_group_add_buttons(
                     @arrow: {false}
                 }
                 FeathersButtonVariant::Plain
+                bevy::feathers::font_styles::InheritableFont {
+                    font: bevy::text::FontSourceTemplate::Handle(jackdaw_feathers::icons::font_paths::LUCIDE),
+                    font_size: bevy::text::FontSize::Px(tokens::TEXT_SIZE_SM_PX),
+                }
             })
             .insert((
                 AddWindowButton { group },
@@ -374,7 +378,8 @@ fn fill_group_menu(
         .leaf(leaf)
         .map(|leaf| (leaf.tabs(), leaf.active()));
     let (tabs, front) = tabs.unwrap_or_default();
-    let windows: Vec<_> = registry.iter().filter(|window| !window.unlisted).collect();
+    let mut windows: Vec<_> = registry.iter().filter(|window| !window.unlisted).collect();
+    windows.sort_by_key(|window| window.name.to_lowercase());
     if tabs.is_empty() && windows.is_empty() {
         opened.propagate(false);
         return Ok(());

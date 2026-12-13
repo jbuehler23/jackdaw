@@ -539,11 +539,12 @@ fn a_groups_add_button_opens_a_menu_of_its_tabs_then_the_windows_it_can_add() {
             other => panic!("{other:?} after the divider"),
         })
         .collect();
-    let listed: Vec<String> = (app.world().resource::<WindowRegistry>().iter())
+    let mut listed: Vec<_> = (app.world().resource::<WindowRegistry>().iter())
         .filter(|window| !window.unlisted)
-        .map(|window| window.id.clone())
         .collect();
-    assert_eq!(windows, listed, "every listed window in registry order");
+    listed.sort_by_key(|window| window.name.to_lowercase());
+    let listed: Vec<String> = listed.iter().map(|window| window.id.clone()).collect();
+    assert_eq!(windows, listed, "every listed window, ordered by name");
     assert!(windows.contains(&LISTED) && !windows.contains(&FIRST));
 }
 
