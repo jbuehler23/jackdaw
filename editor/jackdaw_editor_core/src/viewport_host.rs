@@ -162,7 +162,7 @@ pub(crate) fn apply_viewport_mode(
 
 /// Put every open panel, and the tab's intent, in `mode`. `chosen` says whether
 /// the user asked or the scene's kind implied it; only a chosen mode is stored
-/// in the tab's view state. The dock is untouched, so this costs no reconcile;
+/// in the tab's view state. The dock is untouched, so no panel is rebuilt;
 /// use [`focus_viewport`] when the panel also has to come forward.
 pub fn set_viewport_mode(world: &mut World, mode: ViewportMode, chosen: bool) {
     world.insert_resource(ViewportModeIntent { mode, chosen });
