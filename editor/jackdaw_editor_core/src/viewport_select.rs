@@ -53,8 +53,9 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
 ///
 /// Escape is the universal back-out, so nearly everything on screen has a
 /// prior claim on it: a modal operator cancels, a dialog closes, an open
-/// menu or radial menu closes, a running gesture on the canvas or in a
-/// viewport is abandoned, and a keybind being recorded stops recording.
+/// menu or radial menu closes, a running gesture on the canvas, in a
+/// viewport or over the outliner's rows is abandoned, and a keybind being
+/// recorded stops recording.
 /// Only with none of those in flight, and something actually selected,
 /// does the press reach this far.
 ///
@@ -76,8 +77,8 @@ fn escape_is_free(
     recording: Res<crate::keybind_settings::KeybindRecordingState>,
     add_entity_picker: Query<(), With<crate::add_entity_picker::AddEntityPicker>>,
     menu_popups: Query<&bevy::ui_widgets::MenuFocusState, With<bevy::ui_widgets::MenuPopup>>,
-    menu_took_escape: Res<MenuTookEscape>,
-    frame: Res<bevy::diagnostic::FrameCount>,
+    (menu_took_escape, frame): (Res<MenuTookEscape>, Res<bevy::diagnostic::FrameCount>),
+    tree_drag: Query<(), With<jackdaw_feathers::tree_view::TreeDropPainted>>,
 ) -> bool {
     if selection.entities.is_empty() || guards.is_any_interaction_active() {
         return false;
@@ -93,6 +94,7 @@ fn escape_is_free(
         || guide_gesture.position().is_some()
         || marquee.corners().is_some()
         || box_select.active
+        || !tree_drag.is_empty()
     {
         return false;
     }
