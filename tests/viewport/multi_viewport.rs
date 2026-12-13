@@ -2,9 +2,8 @@
 //! camera `ActiveViewport` names, and `view.set_axis` rotates only that
 //! viewport's own `InfiniteGrid`.
 //!
-//! `MainViewportCamera` entities are attached by hand, because the dock-tree
-//! reconciler that normally spawns them only runs after entering
-//! `AppState::Editor`.
+//! `MainViewportCamera` entities are attached by hand, because the dock that
+//! normally builds them only runs after entering `AppState::Editor`.
 
 use crate::util;
 
