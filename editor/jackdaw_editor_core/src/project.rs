@@ -93,10 +93,51 @@ pub struct ProjectConfig {
     /// `jackdaw.toml` when the project opens rather than stored here.
     #[serde(skip)]
     pub assets_dir: Option<PathBuf>,
+    /// Fields this editor does not read, such as layout backups, written
+    /// back as they were read.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// The field the first layout that could not be read is kept in.
+pub const LAYOUT_BACKUP: &str = "layout_backup";
+
+/// The most layout backups kept: [`LAYOUT_BACKUP`], then numbered ones from
+/// `layout_backup_2`.
+pub const LAYOUT_BACKUPS: usize = 5;
+
+impl ProjectConfig {
+    /// Keep `layout` among the layout backups and return the field it is in.
+    /// A layout already kept stays where it is. [`LAYOUT_BACKUP`] is never
+    /// replaced. When every numbered backup is taken, the oldest goes, the
+    /// others move down a number, and `layout` takes the last.
+    pub fn back_up_layout(&mut self, layout: serde_json::Value) -> String {
+        let fields: Vec<String> = std::iter::once(LAYOUT_BACKUP.to_string())
+            .chain((2..=LAYOUT_BACKUPS).map(|number| format!("{LAYOUT_BACKUP}_{number}")))
+            .collect();
+        if let Some(kept) = fields
+            .iter()
+            .find(|field| self.other.get(*field) == Some(&layout))
+        {
+            return kept.clone();
+        }
+        if let Some(free) = fields.iter().find(|field| !self.other.contains_key(*field)) {
+            self.other.insert(free.clone(), layout);
+            return free.clone();
+        }
+        for pair in fields[1..].windows(2) {
+            if let Some(newer) = self.other.remove(&pair[1]) {
+                self.other.insert(pair[0].clone(), newer);
+            }
+        }
+        let last = fields[fields.len() - 1].clone();
+        self.other.insert(last.clone(), layout);
+        last
+    }
 }
 
 /// Legacy on-disk shape: `.jackdaw/project.json` and `project.jsn` files
@@ -486,5 +527,40 @@ mod tests {
         let project = ProjectRoot::new(root, ProjectConfig::default());
         assert_eq!(project.assets_dir(), root.join("content"));
         assert_eq!(project_assets_dir(root), root.join("content"));
+    }
+}
+
+#[cfg(test)]
+mod layout_backup_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn fields_the_editor_does_not_read_survive_a_load_and_save() {
+        let text = r#"{"name":"Demo","layout_backup":{"workspaces":3},"future":[1,2]}"#;
+        let config = parse_project_config(text).expect("a readable config");
+        assert_eq!(config.other["layout_backup"], json!({ "workspaces": 3 }));
+        let written = serde_json::to_value(&config).expect("serializes");
+        assert_eq!(written["layout_backup"], json!({ "workspaces": 3 }));
+        assert_eq!(written["future"], json!([1, 2]));
+        assert_eq!(written["name"], json!("Demo"));
+    }
+
+    #[test]
+    fn layout_backups_keep_the_first_and_the_latest_numbered_ones() {
+        let mut config = ProjectConfig::default();
+        assert_eq!(config.back_up_layout(json!(0)), "layout_backup");
+        assert_eq!(config.back_up_layout(json!(0)), "layout_backup");
+        for number in 1..LAYOUT_BACKUPS {
+            let field = config.back_up_layout(json!(number));
+            assert_eq!(field, format!("layout_backup_{}", number + 1));
+        }
+        assert_eq!(config.back_up_layout(json!(99)), "layout_backup_5");
+        assert_eq!(config.other["layout_backup"], json!(0));
+        assert_eq!(config.other["layout_backup_2"], json!(2));
+        assert_eq!(config.other["layout_backup_4"], json!(4));
+        assert_eq!(config.other["layout_backup_5"], json!(99));
+        assert_eq!(config.other.len(), LAYOUT_BACKUPS);
     }
 }

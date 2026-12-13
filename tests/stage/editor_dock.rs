@@ -9,7 +9,7 @@ use crate::util;
 use bevy::prelude::*;
 use bevy::ui_widgets::DockPanelTitle;
 use jackdaw_panels::{
-    DockLayout, DockTabContent, DockView, DockWindowDescriptor, EditorDock, LayoutGroup, PanelTab,
+    DockTabContent, DockView, DockWindowDescriptor, EditorDock, LayoutGroup, PanelTab, SavedDock,
     WindowRegistry, WorkspaceChanged, WorkspaceRegistry,
 };
 
@@ -193,8 +193,208 @@ fn a_saved_layout_opens_in_the_dock() {
         .expect("the tileset document tab");
     let document = content(&mut app, document).expect("the document's content");
     assert_eq!(title(&app, document).as_deref(), Some("grass.tileset.ron"));
-    let saved = jackdaw_panels::dock::saved_tree(app.world()).expect("a saved tree");
-    let (read, repairs) = DockLayout::repaired_from_tree(&saved).expect("a readable tree");
+    let saved = serde_json::to_value(jackdaw_panels::dock::saved_dock(app.world()))
+        .expect("the dock serializes");
+    let (read, repairs) = SavedDock::read(&saved).expect("a readable record");
     assert!(repairs.is_empty(), "{repairs:?}");
-    assert_eq!(read.groups(), layout.groups());
+    assert_eq!(read.layout().expect("a layout").groups(), layout.groups());
+}
+
+/// The saved layout of `app`'s project as written to disk.
+fn project_file(app: &App) -> String {
+    let root = &app.world().resource::<jackdaw::project::ProjectRoot>().root;
+    let path = root.join(".jackdaw").join("project.json");
+    std::fs::read_to_string(&path).expect("the project file")
+}
+
+/// A layout saved without a version is written back as records with a
+/// version, which open as the same dock, with nothing to repair, and save to
+/// the same bytes.
+#[test]
+fn a_layout_saved_without_a_version_is_saved_with_one_and_reads_back_the_same() {
+    let saved: serde_json::Value = serde_json::from_str(include_str!(
+        "../../crates/jackdaw_panels/src/saved_layout.json"
+    ))
+    .expect("the saved layout");
+    let open = |layout: serde_json::Value| {
+        let mut app = app_with_dock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        app.world_mut()
+            .insert_resource(jackdaw::project::ProjectRoot {
+                root: tmp.path().to_path_buf(),
+                config: jackdaw::project::ProjectConfig {
+                    layout: Some(layout),
+                    ..default()
+                },
+            });
+        jackdaw::init_layout(app.world_mut());
+        app.update();
+        jackdaw::scene_io::save_layout_to_project(app.world_mut());
+        (app, tmp)
+    };
+
+    let (first, _first_dir) = open(saved);
+    let written = (first.world().resource::<jackdaw::project::ProjectRoot>())
+        .config
+        .layout
+        .clone()
+        .expect("a saved layout");
+    let workspaces = written["workspaces"].as_array().expect("a workspace list");
+    let mut docks = 0;
+    for workspace in workspaces {
+        assert!(workspace.get("tree").is_none(), "{workspace}");
+        if let Some(dock) = workspace.get("dock") {
+            assert_eq!(dock["version"], serde_json::json!(SavedDock::VERSION));
+            let (_, repairs) = SavedDock::read(dock).expect("a readable record");
+            assert!(repairs.is_empty(), "{repairs:?}");
+            docks += 1;
+        }
+    }
+    assert!(docks > 0, "no workspace was written with a dock: {written}");
+    assert!(
+        !project_file(&first).contains("layout_backup"),
+        "a layout read with repairs is not backed up"
+    );
+
+    let (second, _second_dir) = open(written.clone());
+    assert_eq!(
+        DockView::of(second.world()).expect("a dock").layout(),
+        DockView::of(first.world()).expect("a dock").layout()
+    );
+    assert_eq!(project_file(&second), project_file(&first));
+}
+
+/// Opens a project whose `layout` field is `layout`, in a folder of its own.
+fn open_project(layout: serde_json::Value) -> (App, tempfile::TempDir) {
+    let mut app = app_with_dock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config: jackdaw::project::ProjectConfig {
+                layout: Some(layout),
+                ..default()
+            },
+        });
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+    (app, tmp)
+}
+
+/// The `layout` field `app` saves.
+fn saved_layout(app: &mut App) -> serde_json::Value {
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    (app.world().resource::<jackdaw::project::ProjectRoot>())
+        .config
+        .layout
+        .clone()
+        .expect("a saved layout")
+}
+
+/// The project settings `app` wrote to disk.
+fn written_settings(app: &App) -> serde_json::Value {
+    serde_json::from_str(&project_file(app)).expect("readable settings")
+}
+
+/// Whether `backup` is `original` as JSON text.
+fn same_json(backup: &serde_json::Value, original: &serde_json::Value) -> bool {
+    serde_json::to_string(backup).ok() == serde_json::to_string(original).ok()
+}
+
+/// A saved workspace with a field missing or of the wrong type sends the
+/// whole layout to `layout_backup`, and the workspaces beside it open and
+/// save as usual.
+#[test]
+fn a_saved_workspace_that_cannot_be_read_is_backed_up_with_the_layout() {
+    let dock = SavedDock::from_layout(&LayoutGroup::new("center", [FIRST, SECOND]).into())
+        .expect("a valid layout");
+    let layout = serde_json::json!({
+        "active": "custom",
+        "workspaces": [
+            { "id": "sketch", "accent_color": [1.0, 1.0, 1.0, 1.0] },
+            {
+                "id": "custom",
+                "name": "Custom",
+                "accent_color": [0.5, 0.5, 0.5, 1.0],
+                "dock": serde_json::to_value(&dock).expect("the dock serializes"),
+            },
+            { "name": "Unnamed", "accent_color": "red" },
+        ],
+    });
+
+    let (mut app, _project) = open_project(layout.clone());
+    let view = DockView::of(app.world()).expect("a dock");
+    assert!(view.window_tab(FIRST).is_some() && view.window_tab(SECOND).is_some());
+
+    let written = saved_layout(&mut app);
+    let settings = written_settings(&app);
+    assert!(same_json(&settings["layout_backup"], &layout), "{settings}");
+    let workspaces = written["workspaces"].as_array().expect("a workspace list");
+    assert!(
+        !workspaces
+            .iter()
+            .any(|workspace| workspace["id"] == "sketch")
+    );
+    let custom = (workspaces.iter())
+        .find(|workspace| workspace["id"] == "custom")
+        .expect("the custom workspace");
+    let (read, repairs) = SavedDock::read(&custom["dock"]).expect("a readable record");
+    assert!(repairs.is_empty(), "{repairs:?}");
+    assert_eq!(
+        read.layout().expect("a layout").groups(),
+        dock.layout().expect("a layout").groups()
+    );
+
+    saved_layout(&mut app);
+    assert!(same_json(&written_settings(&app)["layout_backup"], &layout));
+}
+
+/// A `layout` field that is not a workspace list or a dock goes to
+/// `layout_backup`, the default layout shows, and saves write it.
+#[test]
+fn a_saved_layout_field_that_cannot_be_read_is_backed_up() {
+    let unreadable = serde_json::json!({ "workspaces": "every one", "active": 3 });
+    let (mut app, _project) = open_project(unreadable.clone());
+    assert!(
+        DockView::of(app.world()).is_some_and(|view| !view.groups().is_empty()),
+        "the default layout shows"
+    );
+    let written = saved_layout(&mut app);
+    assert!(written["workspaces"].is_array(), "{written}");
+    assert!(same_json(
+        &written_settings(&app)["layout_backup"],
+        &unreadable
+    ));
+}
+
+/// A second layout that cannot be read, different from the one already
+/// backed up, goes to `layout_backup_2` and leaves the first as it was.
+#[test]
+fn a_second_unreadable_layout_is_backed_up_beside_the_first() {
+    let first = serde_json::json!({ "workspaces": "first" });
+    let second = serde_json::json!({ "workspaces": "second" });
+    let mut app = app_with_dock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = jackdaw::project::ProjectConfig {
+        layout: Some(second.clone()),
+        ..default()
+    };
+    config
+        .other
+        .insert("layout_backup".to_string(), first.clone());
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config,
+        });
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+
+    saved_layout(&mut app);
+    let settings = written_settings(&app);
+    assert!(same_json(&settings["layout_backup"], &first), "{settings}");
+    assert!(
+        same_json(&settings["layout_backup_2"], &second),
+        "{settings}"
+    );
 }

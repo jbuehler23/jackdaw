@@ -245,9 +245,22 @@ holds project-scoped editor settings:
 - `last_open_tabs`: scene paths, relative to the project root,
   restored in order on the next open. `last_active_tab` indexes
   into it and is clamped on load.
-- `layout`: persisted dock layout, parsed as
-  `jackdaw_panels::LayoutState`. Editing this by hand is
-  not recommended; let the editor write it.
+- `layout`: the workspaces and their dock layouts. Each workspace
+  has an `id`, `name`, `icon`, `accent_color` and a `dock` record
+  with a `version`, the dock `tree` and the `areas` that name its
+  groups. The editor checks a record when it reads it and logs
+  what it repairs. When any part of `layout` cannot be read, such
+  as a workspace with a missing field or a dock written by a later
+  editor, the whole field is copied as it was to `layout_backup` in
+  the same file, and the editor carries on with what it could read.
+  A workspace the editor ships shows its built-in layout in place
+  of one it could not read. A further backup that differs goes to
+  `layout_backup_2` and so on, up to `layout_backup_5`, after which
+  the oldest numbered one is replaced. The editor never reads a
+  backup back. To restore one, close the editor and
+  copy its value over `layout`. A layout saved without a version is
+  converted on first open and saved with one. Editing this by hand
+  is not recommended; let the editor write it.
 - `name`, `description`: free-form metadata, shown in the
   launcher.
 - `default_scene`: reserved. The field is read and written, but

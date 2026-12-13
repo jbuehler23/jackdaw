@@ -499,6 +499,13 @@ fn saved_layout(windows: &[&str], fronted: &str) -> jackdaw_panels::DockLayout {
         .into()
 }
 
+/// The saved record of [`saved_layout`].
+fn saved_dock(windows: &[&str], fronted: &str) -> serde_json::Value {
+    let dock = jackdaw_panels::SavedDock::from_layout(&saved_layout(windows, fronted))
+        .expect("a valid layout");
+    serde_json::to_value(&dock).expect("the dock serializes")
+}
+
 /// Load `layout` the way opening a project does.
 fn load_layout(app: &mut App, layout: serde_json::Value) {
     app.world_mut()
@@ -540,17 +547,16 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
             name: "Authoring".to_string(),
             icon: None,
             accent_color: [0.0, 0.0, 0.0, 1.0],
-            tree: saved_layout(
+            dock: Some(saved_dock(
                 &["jackdaw.viewport", "jackdaw.viewport_2d"],
                 "jackdaw.viewport_2d",
-            )
-            .build()
-            .expect("a valid layout"),
+            )),
+            tree: None,
         }],
     };
     load_layout(
         &mut app,
-        serde_json::to_value(&persist).expect("the persist serialises"),
+        serde_json::to_value(&persist).expect("the persist serializes"),
     );
 
     let (windows, active) = loaded_leaf(&app);
@@ -566,17 +572,50 @@ fn a_saved_layout_holding_both_viewports_loads_as_one_tab() {
 #[test]
 fn a_saved_layout_holding_only_the_canvas_loads_the_viewport() {
     let mut app = util::editor_test_app();
-    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")
-        .build()
-        .expect("a valid layout");
+    let persist = jackdaw_panels::WorkspacesPersist {
+        active: Some("authoring".to_string()),
+        workspaces: vec![jackdaw_panels::WorkspacePersist {
+            id: "authoring".to_string(),
+            name: "Authoring".to_string(),
+            icon: None,
+            accent_color: [0.0, 0.0, 0.0, 1.0],
+            dock: Some(saved_dock(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")),
+            tree: None,
+        }],
+    };
     load_layout(
         &mut app,
-        serde_json::to_value(&tree).expect("the tree serialises"),
+        serde_json::to_value(&persist).expect("the persist serializes"),
     );
 
     let (windows, active) = loaded_leaf(&app);
     assert_eq!(windows, vec!["jackdaw.viewport".to_string()]);
     assert_eq!(active.as_deref(), Some("jackdaw.viewport"));
+}
+
+/// A layout saved as one bare dock tree, with no workspace list and no
+/// version, opens in the active workspace.
+#[test]
+fn a_saved_bare_tree_loads_in_the_active_workspace() {
+    let mut app = util::editor_test_app();
+    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")
+        .build()
+        .expect("a valid layout");
+    load_layout(
+        &mut app,
+        serde_json::to_value(&tree).expect("the tree serializes"),
+    );
+
+    let (windows, active) = loaded_leaf(&app);
+    assert_eq!(windows, vec!["jackdaw.viewport".to_string()]);
+    assert_eq!(active.as_deref(), Some("jackdaw.viewport"));
+    let registry = app.world().resource::<jackdaw_panels::WorkspaceRegistry>();
+    let active = registry.active_workspace().expect("an active workspace");
+    let dock = active
+        .dock
+        .as_ref()
+        .expect("the active workspace keeps the dock");
+    assert!(dock.names_window("jackdaw.viewport"));
 }
 
 /// Routing a UI scene into the first panel regardless would leave the user

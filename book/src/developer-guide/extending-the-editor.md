@@ -53,6 +53,30 @@ loads it. **Rebuild Project** builds and loads it again after a change, and so
 does `jd build` in a terminal while the project is open, unless **Hot Reload** is
 turned off in the File menu.
 
+### Workspaces
+
+An extension can ship a workspace: a named dock layout in the title bar's
+workspace list. Describe the layout with `DockLayout` and `LayoutGroup`, naming
+windows by id and groups by the area windows open in:
+
+```rust
+let layout = DockLayout::row([
+    (0.2, LayoutGroup::new("left", ["jackdaw.hierarchy"]).persistent().into()),
+    (0.8, LayoutGroup::new("center", ["example.my-tool.panel"]).into()),
+]);
+match WorkspaceDescriptor::new("example.my-tool", "My Tool", &layout) {
+    Ok(workspace) => {
+        registrar.register_workspace(workspace);
+    }
+    Err(error) => error!("the workspace cannot be built: {error}"),
+}
+```
+
+`WorkspaceDescriptor` holds the workspace's dock as a `SavedDock`, Bevy's dock
+tree with its named groups, so a dock built some other way can be given too.
+The editor checks it when the workspace is registered. The workspace goes when
+the extension is disabled.
+
 ### Adding Bevy plugins at launch
 
 `register` runs against a live world, so it cannot add plugin groups,

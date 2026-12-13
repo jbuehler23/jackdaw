@@ -343,8 +343,28 @@ impl<'a> ExtensionContext<'a> {
         self
     }
 
-    /// Register a workspace.
-    pub fn register_workspace(&mut self, descriptor: WorkspaceDescriptor) -> &mut Self {
+    /// Register a workspace, usually made with [`WorkspaceDescriptor::new`]
+    /// from a [`DockLayout`](jackdaw_panels::DockLayout). Its dock is checked
+    /// as a saved one is: repairs are logged, and a workspace whose dock
+    /// cannot be shown is logged and left out.
+    pub fn register_workspace(&mut self, mut descriptor: WorkspaceDescriptor) -> &mut Self {
+        if let Some(dock) = descriptor.dock.take() {
+            match dock.validated() {
+                Ok((dock, repairs)) => {
+                    for repair in repairs {
+                        warn!("the layout of workspace `{}`: {repair}", descriptor.id);
+                    }
+                    descriptor.dock = Some(dock);
+                }
+                Err(error) => {
+                    error!(
+                        "the layout of workspace `{}` cannot be shown, so it is not registered: {error}",
+                        descriptor.id
+                    );
+                    return self;
+                }
+            }
+        }
         let ext = self.extension_entity;
         let id = descriptor.id.clone();
         self.world

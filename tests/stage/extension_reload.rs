@@ -8,7 +8,7 @@ use jackdaw_api_internal::lifecycle::{
     DockLayoutSnapshot, ExtensionAppExt as _, disable_extension, enable_extension,
     load_static_extension,
 };
-use jackdaw_panels::{DockTabContent, DockView, LayoutGroup, PanelTab};
+use jackdaw_panels::{DockTabContent, DockView, PanelTab};
 
 const PANEL: &str = "reload_sample.panel";
 
@@ -165,4 +165,80 @@ fn a_reloaded_panel_shows_what_the_new_build_registers() {
         vec!["Rebuilt panel".to_string()],
         "the open panel is built again from the new registration"
     );
+}
+
+/// An extension's workspace comes and goes with the extension, and shows
+/// the layout it was registered with.
+#[test]
+fn an_extension_workspace_is_registered_while_the_extension_is_enabled() {
+    let mut app = util::editor_test_app();
+    app.register_extension::<WorkspaceExtension>();
+    jackdaw::init_layout(app.world_mut());
+    let registered = |app: &App| {
+        (app.world()
+            .resource::<jackdaw_panels::WorkspaceRegistry>()
+            .iter())
+        .filter(|workspace| workspace.id == WORKSPACE)
+        .count()
+    };
+    assert_eq!(registered(&app), 0);
+
+    for _ in 0..2 {
+        enable_extension(app.world_mut(), "workspace_sample");
+        app.update();
+        assert_eq!(registered(&app), 1);
+        app.world_mut().trigger(jackdaw_panels::WorkspaceChanged {
+            old: Some("layout".to_string()),
+            new: WORKSPACE.to_string(),
+        });
+        app.update();
+        let dock = DockView::of(app.world()).expect("a dock");
+        assert_eq!(dock.groups().len(), 2);
+        assert!(dock.window_tab(PANEL).is_some());
+        assert!(dock.find_group("bottom_dock").is_some());
+
+        app.world_mut().trigger(jackdaw_panels::WorkspaceChanged {
+            old: Some(WORKSPACE.to_string()),
+            new: "layout".to_string(),
+        });
+        app.update();
+        disable_extension(app.world_mut(), "workspace_sample");
+        app.update();
+        assert_eq!(registered(&app), 0);
+    }
+}
+
+const WORKSPACE: &str = "workspace_sample.workspace";
+
+#[derive(Default)]
+struct WorkspaceExtension;
+
+impl JackdawExtension for WorkspaceExtension {
+    fn id(&self) -> String {
+        "workspace_sample".to_string()
+    }
+
+    fn register(&self, ctx: &mut ExtensionContext) {
+        ctx.register_window(
+            WindowDescriptor::new(PANEL)
+                .with_name("Sample Panel")
+                .with_default_area(DefaultArea::BottomDock),
+        );
+        let layout = DockLayout::column([
+            (
+                0.7,
+                LayoutGroup::new("center", [jackdaw::viewport::VIEWPORT_WINDOW_ID]).into(),
+            ),
+            (
+                0.3,
+                LayoutGroup::new("bottom_dock", [PANEL]).persistent().into(),
+            ),
+        ]);
+        match WorkspaceDescriptor::new(WORKSPACE, "Sample", &layout) {
+            Ok(workspace) => {
+                ctx.register_workspace(workspace);
+            }
+            Err(error) => error!("the sample workspace cannot be built: {error}"),
+        }
+    }
 }
