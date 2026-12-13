@@ -1797,7 +1797,7 @@ pub(crate) fn viewport_2d_target_image() -> Image {
 /// and hides.
 ///
 /// The despawn observer on `parent` (via [`Viewport2dPanelHost`]) cleans
-/// the camera up when the reconciler tears the panel down.
+/// the camera up when the dock despawns the panel.
 pub(crate) fn build_2d_presentation(world: &mut World, parent: Entity) -> Entity {
     let image_handle = world
         .resource_mut::<Assets<Image>>()

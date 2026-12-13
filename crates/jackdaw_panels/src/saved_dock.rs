@@ -11,6 +11,7 @@ use crate::dock_convert::{
     DockAreas, LayoutRepair, is_valid_window_id, parse_panel_key, repaired_shares, visit,
 };
 use crate::dock_layout::{DockLayout, LayoutError, LayoutGroup, LayoutSplit, LayoutTab};
+use crate::saved_tree::SavedTree;
 
 /// A dock as a workspace keeps it and a project saves it: Bevy's dock tree,
 /// the groups windows name as their default area, and the version of the
@@ -102,13 +103,12 @@ impl SavedDock {
         dock.checked(tree)
     }
 
-    /// Read a dock saved without a version, as the editor's own tree, and
+    /// Read a dock saved without a version, as a binary tree of splits, and
     /// what was repaired to read it. `None` when it holds no layout.
     pub fn read_without_version(
         tree: &Value,
     ) -> Result<Option<(Self, Vec<LayoutRepair>)>, LayoutError> {
-        let tree: crate::tree::DockTree =
-            serde_json::from_value(tree.clone()).map_err(unreadable)?;
+        let tree: SavedTree = serde_json::from_value(tree.clone()).map_err(unreadable)?;
         if tree.root.is_none() {
             return Ok(None);
         }
@@ -816,7 +816,7 @@ mod tests {
         let mut registry = WorkspaceRegistry::default();
         persist.apply_to_registry(&mut registry);
 
-        let tree: crate::tree::DockTree =
+        let tree: SavedTree =
             serde_json::from_value(saved["workspaces"][0]["tree"].clone()).expect("a tree");
         let (layout, _) = DockLayout::repaired_from_tree(&tree).expect("a readable tree");
         let converted = SavedDock::from_layout(&layout).expect("a buildable layout");

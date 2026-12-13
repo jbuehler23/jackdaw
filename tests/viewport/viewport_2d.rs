@@ -2587,7 +2587,7 @@ fn a_ui_scene_opened_before_the_workspace_exists_is_still_fronted_and_framed() {
         "a focus the dock cannot honour yet is held, not dropped",
     );
 
-    // Then the workspace materialises, with the panel the reconciler builds.
+    // Then the workspace appears, with the panel the dock builds.
     let leaf = dock_leaf(&mut app, &["jackdaw.outliner", VIEWPORT_WINDOW_ID]);
     let panel = fit_panel(&mut app);
     for _ in 0..3 {

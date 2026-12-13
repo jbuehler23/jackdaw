@@ -531,7 +531,7 @@ pub(crate) fn build_3d_presentation(world: &mut World, parent: Entity) -> Entity
     }
 
     // Tag the panel content entity so the despawn observer can find
-    // and clean up the camera when the reconciler tears the panel down.
+    // and clean up the camera when the dock despawns the panel.
     world.entity_mut(parent).insert(ViewportPanelHost {
         camera,
         grid,
@@ -559,8 +559,7 @@ fn find_descendant_with<T: Component>(world: &mut World, root: Entity) -> Option
 }
 
 /// When a viewport panel's content entity is despawned (panel closed,
-/// leaf rebuilt by reconciler, workspace switch), tear down the
-/// camera that was spawned for it.
+/// workspace switch), tear down the camera that was spawned for it.
 pub(crate) fn on_viewport_panel_despawn(
     trigger: On<Despawn<ViewportPanelHost>>,
     hosts: Query<&ViewportPanelHost>,

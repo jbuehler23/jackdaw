@@ -20,8 +20,7 @@ use jackdaw_feathers::tokens;
 
 use crate::util::OperatorResultExt as _;
 
-/// A viewport panel on a fresh editor app, built the way the dock reconciler
-/// builds one.
+/// A viewport panel on a fresh editor app, built the way the dock builds one.
 fn panel(app: &mut App) -> Entity {
     let parent = app
         .world_mut()
@@ -598,13 +597,23 @@ fn a_saved_layout_holding_only_the_canvas_loads_the_viewport() {
 #[test]
 fn a_saved_bare_tree_loads_in_the_active_workspace() {
     let mut app = util::editor_test_app();
-    let tree = saved_layout(&["jackdaw.viewport_2d"], "jackdaw.viewport_2d")
-        .build()
-        .expect("a valid layout");
-    load_layout(
-        &mut app,
-        serde_json::to_value(&tree).expect("the tree serializes"),
-    );
+    let tree = serde_json::json!({
+        "nodes": {
+            "0": {
+                "Leaf": {
+                    "area_id": "center",
+                    "style": "TabBar",
+                    "windows": [{ "window_id": "jackdaw.viewport_2d", "id": 1 }],
+                    "active": 1,
+                    "persistent": true
+                }
+            }
+        },
+        "root": 0,
+        "next_id": 1,
+        "next_tab_id": 1
+    });
+    load_layout(&mut app, tree);
 
     let (windows, active) = loaded_leaf(&app);
     assert_eq!(windows, vec!["jackdaw.viewport".to_string()]);
@@ -759,9 +768,9 @@ fn a_3d_capture_accepts_a_pixel_region_and_refuses_a_world_one() {
     }
 }
 
-/// The dock reconciler rebuilds a leaf whenever its tabs change, it is split,
-/// or the workspace switches, so a panel that always started in the 3D world
-/// would drop a screen's canvas on any of them.
+/// The dock builds a panel again when its tab is opened or the workspace
+/// switches, so a panel that always started in the 3D world would drop a
+/// screen's canvas on any of them.
 #[test]
 fn a_panel_built_while_the_canvas_is_showing_opens_on_the_canvas() {
     let mut app = util::editor_test_app();

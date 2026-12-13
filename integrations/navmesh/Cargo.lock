@@ -4574,7 +4574,6 @@ name = "jackdaw_panels"
 version = "0.21.0-dev"
 dependencies = [
  "bevy",
- "jackdaw_commands",
  "jackdaw_feathers",
  "lucide-icons",
  "serde",
