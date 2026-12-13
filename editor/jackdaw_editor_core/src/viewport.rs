@@ -65,7 +65,7 @@ pub struct ViewportPanelHost {
     /// with the camera on panel teardown.
     pub grid: Entity,
     /// Per-viewport axis-orientation indicator (the small XYZ gizmo
-    /// in the bottom-left). Lives on the same private `RenderLayers`
+    /// in the top-right). Lives on the same private `RenderLayers`
     /// as the camera so adjacent viewports don't see each other's
     /// indicators leaking through their shared world space.
     pub axis_indicator: Entity,

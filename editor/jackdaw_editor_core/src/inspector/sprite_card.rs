@@ -248,7 +248,7 @@ pub(crate) fn fill_sprite_card_body(world: &mut World, source: Entity, body: Ent
                 };
                 spawn_sampling_row(&mut commands, body, combo, project, own);
             } else if card_row == CardRow::Flip {
-                let row = spawn_field_row(&mut commands, body, FieldRowProps::new("Flip"));
+                let row = spawn_field_row(&mut commands, body, FieldRowProps::new("Flip").inline());
                 spaced_controls(&mut commands, row.control);
                 for (caption, value, field) in [
                     ("X", sprite.flip_x, "flip_x"),

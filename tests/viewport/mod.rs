@@ -1,6 +1,7 @@
 //! Viewports: 2D and 3D modes, chrome, several at once, and the preview
 //! context a panel renders through.
 
+mod axis_indicator;
 mod extension_tooling;
 mod fly_cursor;
 mod multi_viewport;

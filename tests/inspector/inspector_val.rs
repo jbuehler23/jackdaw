@@ -22,7 +22,6 @@ use jackdaw_bsn::{BsnValue, SceneBsnAst};
 use jackdaw_commands::CommandHistory;
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, EditorComboBox};
 use jackdaw_feathers::panel_card::PanelCardKey;
-use jackdaw_feathers::tokens;
 
 const NODE: &str = "bevy_ui::ui_node::Node";
 
@@ -585,10 +584,10 @@ fn field_rows(app: &mut App, root: Entity) -> usize {
         .count()
 }
 
-/// The width of a field row's label column: the row's first child.
-fn row_label_width(app: &mut App, row: Entity) -> Val {
-    let label = app.world().get::<Children>(row).expect("row has children")[0];
-    app.world().get::<Node>(label).expect("label node").width
+/// A field row's label and control slot: its first two children.
+fn label_and_control(app: &mut App, row: Entity) -> (Entity, Entity) {
+    let children = app.world().get::<Children>(row).expect("row has children");
+    (children[0], children[1])
 }
 
 #[test]
@@ -614,24 +613,37 @@ fn a_ui_rect_is_one_row_not_a_column_of_five() {
 }
 
 #[test]
-fn a_long_label_does_not_push_its_control_out_of_the_column() {
-    // The label column is the alignment contract for the whole panel: a
-    // `flex_basis` row and a `top` row must put their inputs at the same x.
+fn a_long_label_sits_above_its_control_and_narrows_nothing() {
+    // A `flex_basis` row and a `top` row put their labels above their inputs,
+    // so a long name takes no width from its control.
     let (mut app, entity) = app_with_node(Node::default());
-    let short = spawn_val(&mut app, entity, "top", Val::Px(1.0));
-    let long = spawn_val(&mut app, entity, "flex_basis", Val::Px(1.0));
-
-    let short_width = row_label_width(&mut app, short);
-    assert_eq!(
-        short_width,
-        Val::Px(tokens::FIELD_LABEL_WIDTH),
-        "a length row takes the shared label column",
-    );
-    assert_eq!(
-        row_label_width(&mut app, long),
-        short_width,
-        "a long name narrows nothing and moves no control",
-    );
+    for (name, row) in [
+        ("top", spawn_val(&mut app, entity, "top", Val::Px(1.0))),
+        (
+            "flex_basis",
+            spawn_val(&mut app, entity, "flex_basis", Val::Px(1.0)),
+        ),
+    ] {
+        let direction = app
+            .world()
+            .get::<Node>(row)
+            .expect("row node")
+            .flex_direction;
+        assert_eq!(
+            direction,
+            FlexDirection::Column,
+            "the `{name}` row stacks its label above the control",
+        );
+        let (_, control) = label_and_control(&mut app, row);
+        assert_eq!(
+            app.world()
+                .get::<Node>(control)
+                .expect("control node")
+                .width,
+            Val::Percent(100.0),
+            "the `{name}` control spans the row",
+        );
+    }
 }
 
 #[test]
@@ -1288,10 +1300,7 @@ fn an_auto_track_list_is_edited_rather_than_counted() {
 // ---------------------------------------------------------------------------
 
 /// Widths the rows are measured at, from the shipped docked inspector down to
-/// where a mark's strip costs the control the room it was using. What a control
-/// gets is not monotonic in the panel's width: 212 px is the widest panel that
-/// still keeps label and control on one line, and 150 px covers the wrap point
-/// where the control drops onto its own line with more room.
+/// where a mark's strip costs the control the room it was using.
 const PANEL_WIDTHS: [f32; 5] = [260.0, 212.0, 150.0, 120.0, 100.0];
 
 /// The width a unit dropdown stops reading at: "vmin" plus the chevron.

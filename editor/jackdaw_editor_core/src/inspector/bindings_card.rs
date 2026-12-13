@@ -1406,13 +1406,7 @@ fn spawn_path_row(
     let (is_resource, type_path, field) = decompose(&raw);
     let (types, fields) = ctx.resolve(&raw, slot);
 
-    // The row asks for a picker's width, so a panel that cannot give it that
-    // drops the whole control onto its own line and the pickers wrap within it.
-    let row = spawn_field_row(
-        commands,
-        parent,
-        FieldRowProps::new(label).with_control_min_width(PICKER_MIN_WIDTH),
-    );
+    let row = spawn_field_row(commands, parent, FieldRowProps::new(label));
     commands
         .entity(row.control)
         .entry::<Node>()
@@ -1678,7 +1672,7 @@ fn spawn_checkbox(
     label: &str,
     value: bool,
 ) {
-    let row = spawn_field_row(commands, parent, FieldRowProps::new(label));
+    let row = spawn_field_row(commands, parent, FieldRowProps::new(label).inline());
     let mut entity = commands.spawn_scene(bsn! { @FeathersCheckbox });
     entity.insert((
         BindingControl::new(source, index, control),

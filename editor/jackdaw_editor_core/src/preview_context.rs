@@ -1643,7 +1643,11 @@ fn spawn_scrub_row(
     let binding = PreviewField::new(entry.type_path.clone(), field.path.clone());
     let value = read_scratch_value(world, &binding);
     let mut queue = world.commands();
-    let row = spawn_field_row(&mut queue, panel, FieldRowProps::new(field.name.clone()));
+    let props = FieldRowProps {
+        inline: field.kind == PreviewFieldKind::Bool,
+        ..FieldRowProps::new(field.name.clone())
+    };
+    let row = spawn_field_row(&mut queue, panel, props);
     match field.kind {
         PreviewFieldKind::Number => {
             let number = match value {

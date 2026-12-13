@@ -174,7 +174,10 @@ fn spawn_input_row(
     let row = spawn_field_row(
         commands,
         body,
-        FieldRowProps::new(super::sentence(&spec.name)),
+        FieldRowProps {
+            inline: spec.kind == InputKind::Bool,
+            ..FieldRowProps::new(super::sentence(&spec.name))
+        },
     );
     let field = |component| RecipeInputField {
         root,

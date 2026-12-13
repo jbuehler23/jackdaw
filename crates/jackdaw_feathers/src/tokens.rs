@@ -362,9 +362,8 @@ pub const SPACING_LG: f32 = 12.0;
 pub const ROW_HEIGHT: f32 = 24.0;
 pub const HEADER_HEIGHT: f32 = 30.0;
 
-/// Label column of a label-left/control-right field row. One width for
-/// every such row in the editor, so labels line up down a panel and
-/// across panels.
+/// Label column of an inline field row, a checkbox with its label at the
+/// left. One width for every such row, so the boxes line up down a panel.
 pub const FIELD_LABEL_WIDTH: f32 = 96.0;
 /// How far the label column may give way in a panel too narrow for
 /// [`FIELD_LABEL_WIDTH`], before the control starts losing room instead.
@@ -383,8 +382,8 @@ pub const SLIDER_MIN_WIDTH: f32 = 76.0;
 /// off a property, so a mark never lands on top of the control it describes.
 pub const FIELD_DECORATION_GUTTER: f32 = 44.0;
 /// Horizontal inset per nesting level, for a sub-value shown under the
-/// feature it belongs to. The label column shrinks by the same amount, so
-/// the controls stay aligned.
+/// feature it belongs to. An inline row's label column shrinks by the same
+/// amount, so its control stays aligned.
 pub const FIELD_INDENT: f32 = 12.0;
 /// Edge of the square asset swatch leading a swatch row.
 pub const SWATCH_SIZE: f32 = 24.0;

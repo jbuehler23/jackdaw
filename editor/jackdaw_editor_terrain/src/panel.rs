@@ -2042,11 +2042,7 @@ fn spawn_slot_surface_row(
     field: SlotSurfaceSlider,
     value: Option<f32>,
 ) {
-    let FieldRow { row, control } = spawn_field_row(
-        commands,
-        parent,
-        FieldRowProps::new(label).with_control_min_width(tokens::SLIDER_MIN_WIDTH),
-    );
+    let FieldRow { row, control } = spawn_field_row(commands, parent, FieldRowProps::new(label));
     commands.entity(row).insert((
         Tooltip::title(label).with_description(tooltip),
         Hovered::default(),

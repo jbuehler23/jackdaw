@@ -10,6 +10,7 @@ mod component_cards;
 mod definition_card;
 mod enum_menu;
 mod enum_rows;
+mod field_rows;
 mod inspector_panel_width;
 mod inspector_preview_guard;
 mod inspector_rebuilds;

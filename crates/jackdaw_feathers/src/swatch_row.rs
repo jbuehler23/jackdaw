@@ -32,8 +32,6 @@ pub struct SwatchRowProps {
     /// Dim the value text: nothing is bound, so the text is a placeholder
     /// rather than a name.
     pub unbound: bool,
-    /// Room the swatch, the name and the buttons need before the row wraps.
-    pub control_min_width: Option<f32>,
 }
 
 impl SwatchRowProps {
@@ -44,7 +42,6 @@ impl SwatchRowProps {
             image: None,
             indent: 0,
             unbound: true,
-            control_min_width: None,
         }
     }
 
@@ -65,13 +62,6 @@ impl SwatchRowProps {
         self.indent = levels;
         self
     }
-
-    /// Raise the floor under the control, so a row carrying more than a name
-    /// wraps rather than squeezing the name away.
-    pub fn with_control_min_width(mut self, width: f32) -> Self {
-        self.control_min_width = Some(width);
-        self
-    }
 }
 
 pub fn spawn_swatch_row(
@@ -79,11 +69,11 @@ pub fn spawn_swatch_row(
     parent: Entity,
     props: SwatchRowProps,
 ) -> SwatchRow {
-    let mut row_props = FieldRowProps::new(props.label).indented(props.indent);
-    if let Some(width) = props.control_min_width {
-        row_props = row_props.with_control_min_width(width);
-    }
-    let field = spawn_field_row(commands, parent, row_props);
+    let field = spawn_field_row(
+        commands,
+        parent,
+        FieldRowProps::new(props.label).indented(props.indent),
+    );
 
     let mut swatch = commands.spawn((
         Node {
@@ -143,8 +133,11 @@ pub fn spawn_swatch_row(
             Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: Val::Px(tokens::SPACING_XS),
-                flex_shrink: 0.0,
+                row_gap: Val::Px(tokens::SPACING_XS),
+                flex_shrink: 1.0,
+                min_width: Val::Px(0.0),
                 ..Default::default()
             },
             ChildOf(field.control),
