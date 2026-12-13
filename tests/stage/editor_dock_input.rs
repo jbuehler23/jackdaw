@@ -8,15 +8,16 @@ use super::editor_dock::{DOCUMENT, FIRST, SECOND, app_with_dock};
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
-use bevy::feathers::controls::{FeathersMenuDivider, FeathersMenuPopup};
-use bevy::input_focus::InputFocus;
+use bevy::feathers::controls::{FeathersMenuDivider, FeathersMenuPopup, FeathersTabList};
+use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerClick, PointerPress, PointerRelease},
     pointer::{Location, PointerButton, PointerId},
 };
 use bevy::prelude::*;
-use bevy::ui::Checked;
+use bevy::ui::{Checked, ComputedNode, UiGlobalTransform};
+use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverSide};
 use bevy::ui_widgets::{
     DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTabBinding, DockTree, Pane,
     SplitPane,
@@ -427,6 +428,89 @@ fn tab_item(app: &App, popup: Entity, tab: PanelTab) -> Entity {
         .expect("the tab's menu item")
 }
 
+/// The tab strip of the group whose add button is `button`.
+fn tab_strip(app: &mut App, button: Entity) -> Entity {
+    let group = app
+        .world()
+        .get::<AddWindowButton>(button)
+        .expect("an add button")
+        .group;
+    let world = app.world();
+    world
+        .get::<Children>(group)
+        .expect("the group's children")
+        .iter()
+        .find(|child| world.entity(*child).contains::<FeathersTabList>())
+        .expect("the group's tab strip")
+}
+
+fn left_edge(app: &App, entity: Entity) -> f32 {
+    let world = app.world();
+    let computed = world.get::<ComputedNode>(entity).expect("a laid out node");
+    let transform = world
+        .get::<UiGlobalTransform>(entity)
+        .expect("a placed node");
+    transform.translation.x - computed.size().x / 2.0
+}
+
+fn right_edge(app: &App, entity: Entity) -> f32 {
+    let world = app.world();
+    let computed = world.get::<ComputedNode>(entity).expect("a laid out node");
+    let transform = world
+        .get::<UiGlobalTransform>(entity)
+        .expect("a placed node");
+    transform.translation.x + computed.size().x / 2.0
+}
+
+#[test]
+fn a_groups_menu_opens_right_aligned_under_its_button_first() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    let popover = app.world().get::<Popover>(popup).expect("a popover");
+    let first = popover.positions.first().expect("a placement");
+    assert_eq!(first.side, PopoverSide::Bottom);
+    assert_eq!(first.align, PopoverAlign::End);
+    assert!((popover.positions.iter()).any(
+        |placement| placement.side == PopoverSide::Top && placement.align == PopoverAlign::End
+    ));
+}
+
+#[test]
+fn a_groups_menu_closes_when_the_dock_changes_while_it_is_open() {
+    let mut app = app_with_dock();
+    let [first, _, _] = two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    assert!(is_open(&app, popup));
+
+    jackdaw_panels::dock::open_in_group(app.world_mut(), first, SECOND).expect("a tab");
+    for _ in 0..2 {
+        app.update();
+    }
+    assert!(!is_open(&app, popup));
+}
+
+#[test]
+fn keyboard_focus_on_a_groups_add_button_is_kept() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(button, FocusCause::Navigated);
+    for _ in 0..2 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(button));
+}
+
 #[test]
 fn a_groups_add_button_opens_a_menu_of_its_tabs_then_the_windows_it_can_add() {
     let mut app = app_with_dock();
@@ -536,6 +620,22 @@ fn a_group_too_narrow_for_its_tabs_offers_every_tab_in_its_menu() {
     let leaf = group(&app, "narrow");
     let button = add_button(&mut app, leaf);
     let popup = popup_of(&app, button);
+    let strip = tab_strip(&mut app, button);
+    let strip_right = right_edge(&app, strip);
+    let headers: Vec<Entity> = app
+        .world()
+        .get::<Children>(strip)
+        .expect("tab headers")
+        .iter()
+        .filter(|child| app.world().entity(*child).contains::<DockTabBinding>())
+        .collect();
+    assert_eq!(headers.len(), 6);
+    assert!(
+        headers
+            .iter()
+            .any(|header| left_edge(&app, *header) >= strip_right),
+        "a tab lies past the strip's right edge"
+    );
 
     click(&mut app, button);
     let offered: Vec<PanelTab> = (entries(&app, popup).into_iter())

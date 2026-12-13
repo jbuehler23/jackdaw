@@ -12,8 +12,8 @@ pub mod workspace_tabs;
 
 pub use area::{DockTabContent, DockWindow, IconFontHandle};
 pub use chrome::{
-    AddWindowButton, AddWindowMenuItem, DockTabClose, GroupTabMenuItem, MIN_GROUP_SIZE,
-    SPLIT_HANDLE_SIZE, minimum_extent,
+    AddWindowButton, AddWindowMenuItem, DockTabClose, GroupMenuPopup, GroupTabMenuItem,
+    MIN_GROUP_SIZE, SPLIT_HANDLE_SIZE, minimum_extent,
 };
 pub use dock::{Dock, DockSnapshot, DockView, LiveDock, PanelTab};
 pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
@@ -49,6 +49,9 @@ impl Plugin for EditorDockPlugin {
                     workspace_tabs::update_workspace_tab_visuals,
                     chrome::release_tab_focus
                         .run_if(resource_changed::<bevy::input_focus::InputFocus>),
+                    chrome::close_group_menus
+                        .run_if(resource_changed::<LiveDock>)
+                        .before(chrome::release_tab_focus),
                 ),
             )
             .add_systems(

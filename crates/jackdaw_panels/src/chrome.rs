@@ -11,6 +11,7 @@ use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Checked;
+use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
     Activate, ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockSplit, DockTabBinding,
     DockTabTitle, DockTree, MenuAction, MenuEvent, Pane, SplitPane, TabDragging, ValueChange,
@@ -34,6 +35,7 @@ const ADD_BUTTON_SIZE: f32 = 20.0;
 const ADD_BUTTON_INSET: f32 = 4.0;
 const ADD_BUTTON_TOP: f32 = 6.0;
 const MENU_ICON_SIZE: f32 = 16.0;
+const MENU_Z_INDEX: i32 = 1000;
 const CLOSE_BUTTON_SIZE: f32 = 16.0;
 const CLOSE_BUTTON_GAP: f32 = 6.0;
 
@@ -56,6 +58,10 @@ pub struct AddWindowMenuItem {
     pub window_id: String,
     leaf: DockNodeId,
 }
+
+/// The popup of a group's menu.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct GroupMenuPopup;
 
 /// An item of a group's menu that brings one of the group's tabs to the front.
 #[derive(Component, Clone, Copy, Debug)]
@@ -288,16 +294,60 @@ pub(crate) fn add_group_add_buttons(
                 ChildOf(menu),
             ))
             .observe(fill_group_menu);
-        commands
-            .spawn_scene(bsn! { @FeathersMenuPopup })
-            .insert(ChildOf(menu));
+        commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
+            GroupMenuPopup,
+            group_menu_placement(),
+            GlobalZIndex(MENU_Z_INDEX),
+            ChildOf(menu),
+        ));
+    }
+}
+
+/// Where a group's menu opens: under or over its button, right edges aligned
+/// first, since the button sits at the right of its group.
+fn group_menu_placement() -> Popover {
+    let placement = |side, align| PopoverPlacement {
+        side,
+        align,
+        gap: 2.0,
+    };
+    Popover {
+        positions: vec![
+            placement(PopoverSide::Bottom, PopoverAlign::End),
+            placement(PopoverSide::Top, PopoverAlign::End),
+            placement(PopoverSide::Bottom, PopoverAlign::Start),
+            placement(PopoverSide::Top, PopoverAlign::Start),
+        ],
+        window_margin: 10.0,
+    }
+}
+
+/// Closes every open group menu when the editor dock changes, so no item
+/// names a tab or group that has moved or gone.
+pub(crate) fn close_group_menus(
+    popups: Query<(Entity, &Visibility), With<GroupMenuPopup>>,
+    mut commands: Commands,
+) {
+    for (popup, visibility) in &popups {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        commands.trigger(MenuEvent {
+            source: popup,
+            action: MenuAction::CloseAll,
+        });
+        commands.trigger(MenuEvent {
+            source: popup,
+            action: MenuAction::FocusRoot,
+        });
     }
 }
 
 /// Fills a group's menu as it opens: an item per tab of the group, the one
-/// in front checked, then an item per window that can be added to it.
+/// in front checked, then an item per window that can be added to it. A
+/// menu with nothing to list does not open.
 fn fill_group_menu(
-    opened: On<MenuEvent>,
+    mut opened: On<MenuEvent>,
     buttons: Query<(&AddWindowButton, &ChildOf)>,
     children: Query<&Children>,
     popups: Query<&Visibility, With<FeathersMenuPopup>>,
@@ -319,13 +369,18 @@ fn fill_group_menu(
         return Ok(());
     };
     let leaf = groups.get(button.group)?.node;
-    commands.entity(popup).despawn_related::<Children>();
-
     let tabs = live
         .tree
         .leaf(leaf)
         .map(|leaf| (leaf.tabs(), leaf.active()));
     let (tabs, front) = tabs.unwrap_or_default();
+    let windows: Vec<_> = registry.iter().filter(|window| !window.unlisted).collect();
+    if tabs.is_empty() && windows.is_empty() {
+        opened.propagate(false);
+        return Ok(());
+    }
+    commands.entity(popup).despawn_related::<Children>();
+
     for tab in tabs {
         let (window_id, payload) = parse_panel_key(tab.panel.as_str());
         let name = registry.get(window_id).map(|window| window.name.as_str());
@@ -341,7 +396,6 @@ fn fill_group_menu(
         }
     }
 
-    let windows: Vec<_> = registry.iter().filter(|window| !window.unlisted).collect();
     if !tabs.is_empty() && !windows.is_empty() {
         commands
             .spawn_scene(bsn! { @FeathersMenuDivider })
@@ -394,15 +448,23 @@ fn window_menu_item(name: String, icon: Option<String>, reserve_icon: bool) -> i
 }
 
 /// Opens the window a group's menu item names as a new tab in the group, in
-/// front.
+/// front, unless the window is no longer registered.
 pub(crate) fn open_chosen_window(
     chosen: On<Activate>,
     items: Query<&AddWindowMenuItem>,
+    registry: Res<WindowRegistry>,
     mut commands: Commands,
 ) {
     let Ok(item) = items.get(chosen.entity) else {
         return;
     };
+    if registry.get(&item.window_id).is_none() {
+        warn!(
+            "{} is no longer registered, so it was not opened",
+            item.window_id
+        );
+        return;
+    }
     let (leaf, window_id) = (item.leaf, item.window_id.clone());
     commands.queue(move |world: &mut World| {
         if dock::open_in_leaf(world, leaf, &window_id).is_none() {
