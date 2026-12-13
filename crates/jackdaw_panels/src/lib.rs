@@ -1,4 +1,3 @@
-pub mod add_window_popup;
 pub mod area;
 pub mod chrome;
 pub mod dock;
@@ -13,7 +12,8 @@ pub mod workspace_tabs;
 
 pub use area::{DockTabContent, DockWindow, IconFontHandle};
 pub use chrome::{
-    AddWindowButton, DockTabClose, MIN_GROUP_SIZE, SPLIT_HANDLE_SIZE, minimum_extent,
+    AddWindowButton, AddWindowMenuItem, DockTabClose, GroupTabMenuItem, MIN_GROUP_SIZE,
+    SPLIT_HANDLE_SIZE, minimum_extent,
 };
 pub use dock::{Dock, DockSnapshot, DockView, LiveDock, PanelTab};
 pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
@@ -35,8 +35,7 @@ pub struct EditorDockPlugin;
 
 impl Plugin for EditorDockPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(add_window_popup::AddWindowPopupPlugin)
-            .init_resource::<LiveDock>()
+        app.init_resource::<LiveDock>()
             .init_resource::<WindowRegistry>()
             .init_resource::<WorkspaceRegistry>()
             .init_resource::<workspace_tabs::WorkspaceClickTracker>()
@@ -76,6 +75,8 @@ impl Plugin for EditorDockPlugin {
             .add_observer(chrome::keep_close_press_off_the_tab)
             .add_observer(chrome::keep_close_click_off_the_tab)
             .add_observer(chrome::keep_close_drag_off_the_tab)
+            .add_observer(chrome::open_chosen_window)
+            .add_observer(chrome::front_chosen_tab)
             .add_observer(workspace_tabs::on_workspace_tab_chosen)
             .add_observer(workspace_tabs::on_add_workspace_activated)
             .add_observer(workspace_tabs::on_workspace_changed_swap_tree)
