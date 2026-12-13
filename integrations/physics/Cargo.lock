@@ -4811,7 +4811,6 @@ version = "0.21.0-dev"
 dependencies = [
  "bevy",
  "jackdaw_feathers",
- "lucide-icons",
  "serde",
  "serde_json",
 ]

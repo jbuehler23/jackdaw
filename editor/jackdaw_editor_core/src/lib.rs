@@ -574,7 +574,7 @@ impl Plugin for EditorCorePlugin {
         .add_plugins(game_panel_header::GamePanelHeaderPlugin)
         .add_plugins(pie_menu::PieMenuPlugin)
         .add_plugins(dock_ops::DockOpsPlugin)
-        .add_systems(Startup, (register_workspaces, sync_icon_font))
+        .add_systems(Startup, register_workspaces)
         .configure_sets(
             Update,
             EditorInteractionSystems
@@ -635,7 +635,6 @@ impl Plugin for EditorCorePlugin {
                 send_scroll_events,
                 layout::update_grid_size_label,
                 layout::update_active_document_display,
-                layout::update_tab_strip_highlights,
                 layout::update_playing_edge,
                 layout::update_play_controls,
                 layout::theme_transport_text,
@@ -2372,15 +2371,6 @@ fn apply_default_layout(world: &mut World) {
     if let Err(error) = jackdaw_panels::dock::set_layout(world, &fallback.into()) {
         error!("the fallback dock layout cannot be built: {error}");
         jackdaw_panels::dock::clear(world);
-    }
-}
-
-fn sync_icon_font(
-    icon_font: Option<Res<jackdaw_feathers::icons::IconFont>>,
-    mut commands: Commands,
-) {
-    if let Some(font) = icon_font {
-        commands.insert_resource(jackdaw_panels::IconFontHandle(font.0.clone()));
     }
 }
 

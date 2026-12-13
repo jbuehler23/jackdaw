@@ -8,7 +8,7 @@ use jackdaw_feathers::{
         ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant as EditorButtonVariant,
         IconButtonProps, button, icon_button,
     },
-    icons::{EditorFont, IconFont, icon_scene},
+    icons::{IconFont, icon_scene},
     menu_bar, status_bar,
     text_edit::{self, TextEditProps},
     tokens,
@@ -85,16 +85,6 @@ pub struct ActiveDocument {
     pub kind: TabKind,
 }
 
-/// Marker on the tab strip row container so the tab styling system can
-/// find its children.
-#[derive(Component)]
-pub struct DocumentTabStrip;
-
-/// Marker on an individual document tab button, tagged with the
-/// `TabKind` it activates when clicked.
-#[derive(Component)]
-pub struct DocumentTabButton(pub TabKind);
-
 /// Marker on a document content container. The per-frame
 /// `update_active_document_display` system toggles `Node::display` on
 /// these so only the matching-kind container is visible.
@@ -153,17 +143,12 @@ pub fn spawn_editor(
     title_bar: Entity,
     body: Entity,
     icon_font: Handle<Font>,
-    editor_font: Handle<Font>,
     jackdaw_icon: Handle<Image>,
 ) {
     commands
         .entity(title_bar)
         .with_children(|title_bar_parent| {
-            title_bar_parent.spawn(window_title_bar_content(
-                icon_font.clone(),
-                editor_font.clone(),
-                jackdaw_icon,
-            ));
+            title_bar_parent.spawn(window_title_bar_content(icon_font.clone(), jackdaw_icon));
         });
     commands.entity(body).insert((
         EditorEntity,
@@ -186,7 +171,6 @@ pub fn spawn_editor_layout(
     mut commands: Commands,
     theme: Res<WindowChromeTheme>,
     icon_font: Res<IconFont>,
-    editor_font: Res<EditorFont>,
     jackdaw_icon: Res<JackdawIcon>,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "freebsd"))]
     caption_font: Res<CaptionFont>,
@@ -203,16 +187,11 @@ pub fn spawn_editor_layout(
         slots.title_bar,
         slots.body,
         icon_font.0.clone(),
-        editor_font.0.clone(),
         jackdaw_icon.0.clone(),
     );
 }
 
-fn window_title_bar_content(
-    icon_font: Handle<Font>,
-    editor_font: Handle<Font>,
-    jackdaw_icon: Handle<Image>,
-) -> impl Bundle {
+fn window_title_bar_content(icon_font: Handle<Font>, jackdaw_icon: Handle<Image>) -> impl Bundle {
     (
         EditorEntity,
         Node {
@@ -245,7 +224,7 @@ fn window_title_bar_content(
                 },
                 ScrollPosition::default(),
             ),
-            crate::workspace_dropdown::workspace_dropdown_trigger(editor_font, icon_font.clone()),
+            crate::workspace_dropdown::workspace_dropdown_trigger(),
             play_pause_controls(icon_font),
         ],
     )
@@ -979,52 +958,6 @@ pub fn update_active_document_display(
         } else {
             Display::None
         };
-    }
-}
-
-/// Refresh tab-strip styling. Active tab gets its bg + border; inactive
-/// tabs go transparent.
-pub fn update_tab_strip_highlights(
-    active: Res<ActiveDocument>,
-    mut tabs: Query<(
-        &DocumentTabButton,
-        &mut BackgroundColor,
-        &mut BorderColor,
-        &Children,
-    )>,
-    mut texts: Query<&mut TextColor>,
-) {
-    if !active.is_changed() {
-        return;
-    }
-    for (tab, mut tab_bg, mut tab_border, children) in &mut tabs {
-        let is_active = tab.0 == active.kind;
-
-        tab_bg.0 = if is_active {
-            tokens::DOC_TAB_ACTIVE_BG
-        } else {
-            Color::NONE
-        };
-        *tab_border = BorderColor::all(if is_active {
-            tokens::DOC_TAB_ACTIVE_BORDER
-        } else {
-            Color::NONE
-        });
-
-        let label_color = if is_active {
-            tokens::DOC_TAB_ACTIVE_LABEL
-        } else {
-            tokens::DOC_TAB_INACTIVE_LABEL
-        };
-
-        // First child is the accent strip; skip it (its color is
-        // type-fixed). Second and third children are the icon and
-        // label text; refresh their colors.
-        for child in children.iter().skip(1) {
-            if let Ok(mut tc) = texts.get_mut(child) {
-                tc.0 = label_color;
-            }
-        }
     }
 }
 

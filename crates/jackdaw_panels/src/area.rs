@@ -3,9 +3,6 @@ use bevy::ui_widgets::DockTabId;
 
 use crate::dock::PanelTab;
 
-#[derive(Resource, Clone, Default)]
-pub struct IconFontHandle(pub Handle<Font>);
-
 #[derive(Component, Clone, Debug)]
 pub struct DockWindow {
     pub descriptor_id: String,

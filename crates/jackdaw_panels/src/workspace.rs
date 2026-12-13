@@ -108,18 +108,84 @@ impl WorkspaceRegistry {
     }
 }
 
-#[derive(Component)]
-pub struct WorkspaceTabStrip;
-
-#[derive(Component)]
-pub struct WorkspaceTab {
-    pub workspace_id: String,
-}
-
 #[derive(Event, Clone, Debug)]
 pub struct WorkspaceChanged {
     pub old: Option<String>,
     pub new: String,
+}
+
+/// Append a workspace that starts as a copy of the dock on screen, and switch
+/// to it. The switch saves the workspace it leaves. Returns the new id.
+pub fn add_workspace(world: &mut World) -> String {
+    let dock = crate::dock::saved_dock(world);
+    let mut registry = world.resource_mut::<WorkspaceRegistry>();
+    let mut next_index = registry.workspaces.len() + 1;
+    while registry.get(&format!("workspace_{next_index}")).is_some() {
+        next_index += 1;
+    }
+    let new_id = format!("workspace_{next_index}");
+    registry.workspaces.push(WorkspaceDescriptor {
+        id: new_id.clone(),
+        name: format!("Workspace {next_index}"),
+        icon: None,
+        accent_color: DEFAULT_WORKSPACE_ACCENT,
+        dock: Some(dock),
+    });
+    let old = registry.active.clone();
+    world.trigger(WorkspaceChanged {
+        old,
+        new: new_id.clone(),
+    });
+    new_id
+}
+
+/// Switch the dock to the incoming workspace's layout, saving the outgoing
+/// one's, then make the incoming workspace active.
+pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut commands: Commands) {
+    let event = trigger.event().clone();
+    commands
+        .queue(move |world: &mut World| switch_workspace(world, event.old.as_deref(), &event.new));
+}
+
+/// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
+/// show keeps its content. A workspace with no layout of its own takes
+/// the one on screen. A workspace whose layout cannot be shown shows its
+/// built-in layout, else keeps the one on screen.
+fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
+    let live = crate::dock::saved_dock(world);
+    let mut registry = world.resource_mut::<WorkspaceRegistry>();
+    if let Some(old) = old {
+        registry.save_dock(old, live.clone());
+    }
+    let Some(ws) = registry.get_mut(new) else {
+        return Ok(());
+    };
+    let dock = ws.dock.get_or_insert(live).clone();
+    if let Err(error) = crate::dock::show_saved_dock(world, &dock) {
+        warn!("the layout of workspace {new} cannot be shown ({error})");
+        show_built_in_dock(world, new);
+    }
+    world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
+    Ok(())
+}
+
+/// Show the layout workspace `id` was registered with, else keep the layout
+/// on screen.
+fn show_built_in_dock(world: &mut World, id: &str) {
+    let built_in = (world.resource::<WorkspaceRegistry>())
+        .built_in_dock(id)
+        .cloned();
+    let Some(dock) = built_in else {
+        warn!(
+            "workspace {id} has no built-in layout to show in place of its saved one; keeping the layout on screen"
+        );
+        return;
+    };
+    if let Err(error) = crate::dock::show_saved_dock(world, &dock) {
+        warn!(
+            "the built-in layout of workspace {id} cannot be shown ({error}); keeping the layout on screen"
+        );
+    }
 }
 
 /// Every workspace of the registry as the project's `layout` field saves it.
