@@ -161,11 +161,21 @@ impl ProjectRoot {
     }
 
     /// `path` as an asset path under the project's assets folder, in either
-    /// spelling of a symlinked root. `None` for a path outside it.
+    /// spelling of a symlinked root or assets folder. `None` for a path
+    /// outside it.
     pub fn to_asset_path(&self, path: impl AsRef<Path>) -> Option<String> {
-        let assets = self.to_relative(self.assets_dir());
-        let path = self.to_relative(path);
-        let relative = path.strip_prefix(assets).ok()?;
+        let path = self.root.join(path);
+        let assets = self.assets_dir();
+        let relative = self
+            .to_relative(&path)
+            .strip_prefix(self.to_relative(&assets))
+            .map(Path::to_path_buf)
+            .or_else(|_| {
+                resolve_existing(&path)
+                    .strip_prefix(resolve_existing(&assets))
+                    .map(Path::to_path_buf)
+            })
+            .ok()?;
         (!relative.as_os_str().is_empty()).then(|| relative.to_slash_lossy().into_owned())
     }
 }

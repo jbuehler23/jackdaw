@@ -284,6 +284,19 @@ shared type graph to line up, so setup installs that release
 through rustup rather than using whatever is selected. A bundle
 records its release in `toolchain.txt`.
 
+Where there is no rustup to install it, the toolchain can be provided
+externally instead. The SDK and extension builds take the first of:
+
+1. A `toolchain/` directory next to the editor executable, beside its
+   `sdk/`, holding `bin/cargo` and `bin/rustc`. A package that ships
+   its compiler puts it here and needs no configuration.
+2. `JACKDAW_SDK_TOOLCHAIN_DIR`, naming a directory of the same shape.
+3. rustup, with the release that built the editor.
+
+The toolchain there has to be the one that built the editor, and
+jackdaw does not check this. When one is found, `jd doctor` reports
+rustup as not needed.
+
 This affects the editor and the extensions it builds in-process.
 Your game's own `cargo build` and `cargo run` use your own
 toolchain, untouched.
