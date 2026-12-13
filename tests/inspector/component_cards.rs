@@ -1,7 +1,8 @@
 //! Component cards driven the way the user drives them: the chevron folds and
 //! unfolds a card, "Remove component" in its "..." menu opens inside the window
-//! and takes the component off, and undo brings it back, the Add Component button under the filter opens the
-//! picker, and the filter hides the cards that do not match.
+//! and takes the component off, and undo brings it back, "Type settings" shows
+//! the settings of that card alone, the Add Component button under the filter
+//! opens the picker, and the filter hides the cards that do not match.
 
 use crate::util::{self, OperatorResultExt as _};
 
@@ -9,14 +10,18 @@ use bevy::feathers::controls::{FeathersDisclosureToggle, FeathersMenuItem};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::{PrimaryWindow, WindowResolution};
+use jackdaw::inspector::component_display::{ComponentDisplaySpec, spawn_component_display};
 use jackdaw::inspector::component_picker::InspectorAddComponentButton;
+use jackdaw::inspector::type_metadata_pane::{TypeMetadataPane, TypeMetadataToggle};
 use jackdaw::inspector::{ComponentDisplay, InspectorSearch};
 use jackdaw::selection::Selection;
 use jackdaw::test_input::SyntheticInput;
+use jackdaw::type_metadata::{TypeChrome, TypeMetadata};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::panel_card::{PanelCardBody, PanelCardMenuButton, panel_card_open};
 use jackdaw_feathers::picker::Picker;
+use jackdaw_feathers::tooltip::Tooltip;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default)]
@@ -291,6 +296,109 @@ fn remove_component_in_the_card_menu_removes_it_and_undo_brings_it_back() {
         "undo brings the component back"
     );
     assert!(card_for(&mut app, panel, CardLantern::type_path()).is_some());
+}
+
+/// A second card for the lantern on `entity`, outside the inspector, at the
+/// left of the window.
+fn spawn_second_lantern_card(app: &mut App, entity: Entity) -> Entity {
+    let spawn = app.world_mut().register_system(
+        move |mut commands: Commands, type_metadata: Res<TypeMetadata>| {
+            let root = commands
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Px(300.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .id();
+            let font = Handle::<Font>::default();
+            let chrome = TypeChrome::default();
+            let card = spawn_component_display(
+                &mut commands,
+                ComponentDisplaySpec {
+                    name: "CardLantern",
+                    type_path: CardLantern::type_path(),
+                    entity,
+                    is_overridden: false,
+                    is_derived: false,
+                    removable: false,
+                    type_settings: Some((&chrome, &*type_metadata)),
+                    prefab_ctx: None,
+                    revert_through_prefab: false,
+                    icon_font: &font,
+                    editor_font: &font,
+                    collapse_state: &default(),
+                },
+            );
+            commands.entity(card.section).insert(ChildOf(root));
+            card.section
+        },
+    );
+    let card = app.world_mut().run_system(spawn).expect("the card spawns");
+    settle(app);
+    card
+}
+
+fn pane_shown(app: &App, card: Entity) -> bool {
+    shown(app, descendant_with::<TypeMetadataPane>(app, card))
+}
+
+#[test]
+fn type_settings_from_the_card_menu_shows_the_settings_of_that_card_alone() {
+    let (mut app, entity, panel) = inspector();
+    let card = card_for(&mut app, panel, CardLantern::type_path()).expect("the lantern has a card");
+    let other = spawn_second_lantern_card(&mut app, entity);
+    assert!(!pane_shown(&app, card) && !pane_shown(&app, other));
+    if panel_card_open(app.world(), card) == Some(false) {
+        let chevron = descendant_with::<FeathersDisclosureToggle>(&app, card);
+        click(&mut app, chevron);
+    }
+    assert_eq!(
+        panel_card_open(app.world(), card),
+        Some(true),
+        "the card is open"
+    );
+
+    let menu = descendant_with::<PanelCardMenuButton>(&app, card);
+    let entry = descendant_with::<TypeMetadataToggle>(&app, card);
+    click(&mut app, menu);
+    click(&mut app, entry);
+    assert!(
+        pane_shown(&app, card),
+        "the entry shows the card's settings"
+    );
+    assert!(
+        !pane_shown(&app, other),
+        "another card of the same type keeps its settings hidden"
+    );
+    assert_eq!(
+        panel_card_open(app.world(), card),
+        Some(true),
+        "choosing the entry leaves the card open"
+    );
+
+    click(&mut app, menu);
+    click(&mut app, entry);
+    assert!(!pane_shown(&app, card), "choosing it again hides them");
+}
+
+#[test]
+fn the_card_menu_entries_carry_no_tooltip() {
+    let (mut app, _, panel) = inspector();
+    let card = card_for(&mut app, panel, CardLantern::type_path()).expect("the lantern has a card");
+    let entries: Vec<Entity> = descendants(&app, card)
+        .into_iter()
+        .filter(|&entity| app.world().get::<FeathersMenuItem>(entity).is_some())
+        .collect();
+    assert_eq!(entries.len(), 2, "Type settings and Remove component");
+    for entry in entries {
+        assert!(
+            app.world().get::<Tooltip>(entry).is_none(),
+            "a tooltip would draw under the open menu"
+        );
+    }
 }
 
 #[test]

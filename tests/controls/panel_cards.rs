@@ -1,12 +1,13 @@
 //! Panel cards fold and unfold from a real click on the chevron or the title,
-//! and a click on the header's menu button, or with another button, leaves the
-//! card as it was.
+//! and a click on the header's menu button or one of its entries, or with
+//! another button, leaves the card as it was.
 
 use crate::util;
 use crate::util::OperatorResultExt as _;
 
 use bevy::prelude::*;
 use bevy::ui::{Checked, UiGlobalTransform};
+use bevy::ui_widgets::Activate;
 use bevy::window::{PrimaryWindow, WindowResolution};
 use jackdaw::test_input::SyntheticInput;
 use jackdaw_feathers::icons::IconFont;
@@ -80,7 +81,7 @@ fn removable_card(app: &mut App) -> InspectorCardEntities {
         "Folding",
         &icon_font,
         InspectorCardOpts {
-            removable: true,
+            remove_label: Some("Remove".into()),
             collapsible: true,
             ..default()
         },
@@ -155,6 +156,40 @@ fn clicking_the_menu_button_leaves_the_card_open() {
     let button = menu_button(&mut app, &card);
     click_on(&mut app, button);
     assert!(is_open(&app, &card));
+}
+
+#[derive(Resource, Default)]
+struct Chosen(usize);
+
+#[test]
+fn choosing_a_menu_entry_leaves_the_card_as_it_is() {
+    let mut app = util::editor_test_app();
+    let card = removable_card(&mut app);
+    let entry = card.remove_item.expect("the card has a remove entry");
+    app.init_resource::<Chosen>();
+    app.world_mut()
+        .entity_mut(entry)
+        .observe(|_: On<Activate>, mut chosen: ResMut<Chosen>| chosen.0 += 1);
+    let button = menu_button(&mut app, &card);
+    click_on(&mut app, button);
+    let popup = app
+        .world()
+        .get::<ChildOf>(entry)
+        .map(ChildOf::parent)
+        .expect("the entry sits in the popup");
+    assert_eq!(
+        app.world().get::<Visibility>(popup),
+        Some(&Visibility::Visible),
+        "the menu is open"
+    );
+
+    click_on(&mut app, entry);
+    assert_eq!(
+        app.world().resource::<Chosen>().0,
+        1,
+        "the click chose the entry"
+    );
+    assert!(is_open(&app, &card), "the card stays open");
 }
 
 #[test]

@@ -94,7 +94,6 @@ fn spawn_entry_card(
         icon_font,
         InspectorCardOpts {
             collapsible: true,
-            removable: false,
             collapsed: collapse_state.collapsed(&label),
             ..Default::default()
         },

@@ -22,7 +22,6 @@ use crate::project::ProjectRoot;
 use crate::type_metadata::{TypeChrome, TypeMetadata, set_category, set_description, set_preview};
 
 use super::ComponentDisplayTypePath;
-use super::component_display::ComponentDisplayCard;
 
 /// The card menu entry that shows a card's type settings.
 #[derive(Component)]
@@ -70,9 +69,13 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-pub fn spawn_type_metadata_ui(
+/// Spawn the type settings for `type_path` hidden in `slot` of `card`, and the
+/// "Type settings" entry in the card's `menu` that shows them.
+pub(super) fn spawn_type_metadata_ui(
     commands: &mut Commands,
-    card: &ComponentDisplayCard,
+    card: Entity,
+    slot: Entity,
+    menu: Entity,
     type_path: &str,
     chrome: &TypeChrome,
     type_metadata: &TypeMetadata,
@@ -94,7 +97,7 @@ pub fn spawn_type_metadata_ui(
             BackgroundColor(tokens::COMPONENT_CARD_BG)
             BorderColor::all(tokens::COMPONENT_CARD_BORDER)
         })
-        .insert((TypeMetadataPane, ChildOf(card.type_settings)))
+        .insert((TypeMetadataPane, ChildOf(slot)))
         .id();
 
     spawn_preview_row(
@@ -135,13 +138,11 @@ pub fn spawn_type_metadata_ui(
         ChildOf(pane),
     ));
 
-    let toggle = spawn_panel_card_menu_item(commands, card.menu, "Type settings");
+    let toggle = spawn_panel_card_menu_item(commands, menu, "Type settings");
     commands.entity(toggle).insert((
         TypeMetadataToggle,
-        ButtonOperatorCall::new(InspectorTypeSettingsOp::ID)
-            .with_param("type_path", type_path.to_string()),
+        ButtonOperatorCall::new(InspectorTypeSettingsOp::ID).with_param("card", card),
     ));
-    commands.entity(card.menu).insert_child(0, toggle);
 }
 
 fn spawn_preview_row(
@@ -263,46 +264,49 @@ fn clear_preview_button() -> impl Scene {
     }
 }
 
-/// Show or hide the type settings on the inspector card for one component,
-/// opening the card when it shows them.
+/// Show or hide the type settings on one inspector card, opening the card when
+/// it shows them.
 #[operator(
     id = "inspector.type_settings",
     label = "Type Settings",
-    description = "Show or hide the type settings on the inspector card for a component.",
+    description = "Show or hide the type settings on an inspector card.",
     allows_undo = false,
-    params(type_path(String, doc = "Fully-qualified type path of the card's component."))
+    params(card(
+        Entity,
+        doc = "The inspector card whose type settings to show or hide."
+    ))
 )]
 pub(crate) fn inspector_type_settings(
     params: In<OperatorParameters>,
-    cards: Query<(Entity, &ComponentDisplayTypePath)>,
+    cards: Query<(), With<ComponentDisplayTypePath>>,
     children: Query<&Children>,
     panel_cards: PanelCards,
     mut panes: Query<&mut Node, With<TypeMetadataPane>>,
     mut commands: Commands,
 ) -> OperatorResult {
-    let Some(type_path) = params.as_str("type_path") else {
-        warn!("inspector.type_settings: missing 'type_path' parameter");
+    let Some(card) = params.as_entity("card") else {
+        warn!("inspector.type_settings: missing 'card' parameter");
         return OperatorResult::Cancelled;
     };
-    for (section, path) in &cards {
-        if path.0 != type_path {
-            continue;
-        }
-        let Some(pane) = children
-            .iter_descendants(section)
-            .find(|&entity| panes.contains(entity))
-        else {
-            continue;
-        };
-        let Ok(mut node) = panes.get_mut(pane) else {
-            continue;
-        };
-        if panel_cards.is_open(section) == Some(true) && node.display != Display::None {
-            node.display = Display::None;
-        } else {
-            panel_cards.set_open(&mut commands, section, true);
-            node.display = Display::Flex;
-        }
+    if !cards.contains(card) {
+        warn!("inspector.type_settings: {card} is not an inspector card");
+        return OperatorResult::Cancelled;
+    }
+    let Some(pane) = children
+        .iter_descendants(card)
+        .find(|&entity| panes.contains(entity))
+    else {
+        warn!("inspector.type_settings: the card {card} has no type settings");
+        return OperatorResult::Cancelled;
+    };
+    let Ok(mut node) = panes.get_mut(pane) else {
+        return OperatorResult::Cancelled;
+    };
+    if panel_cards.is_open(card) == Some(true) && node.display != Display::None {
+        node.display = Display::None;
+    } else {
+        panel_cards.set_open(&mut commands, card, true);
+        node.display = Display::Flex;
     }
     OperatorResult::Finished
 }

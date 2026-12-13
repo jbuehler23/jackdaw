@@ -1071,6 +1071,7 @@ fn build_inspector_cards(
                 is_overridden,
                 is_derived,
                 removable: true,
+                type_settings: Some((chrome, type_metadata)),
                 prefab_ctx: spec_prefab_ctx,
                 revert_through_prefab,
                 icon_font: &icon_font.0,
@@ -1079,13 +1080,6 @@ fn build_inspector_cards(
             },
         );
         commands.entity(card.section).insert(InspectorCardKey(key));
-        super::type_metadata_pane::spawn_type_metadata_ui(
-            commands,
-            &card,
-            type_path,
-            chrome,
-            type_metadata,
-        );
         jackdaw_feathers::utils::attach_or_despawn(commands, inspector_entity, card.section);
         let body_entity = card.body;
 
@@ -1280,6 +1274,7 @@ fn build_inspector_cards(
                     is_overridden: false,
                     is_derived: false,
                     removable: true,
+                    type_settings: Some((&chrome, type_metadata)),
                     prefab_ctx: None,
                     revert_through_prefab: false,
                     icon_font: &icon_font.0,
@@ -1288,13 +1283,6 @@ fn build_inspector_cards(
                 },
             );
             commands.entity(card.section).insert(InspectorCardKey(key));
-            super::type_metadata_pane::spawn_type_metadata_ui(
-                commands,
-                &card,
-                &type_path,
-                &chrome,
-                type_metadata,
-            );
             jackdaw_feathers::utils::attach_or_despawn(commands, inspector_entity, card.section);
             match schema {
                 Some(_) => {
@@ -1419,6 +1407,7 @@ fn spawn_unavailable_group(
                 is_overridden: false,
                 is_derived: false,
                 removable: true,
+                type_settings: None,
                 prefab_ctx: None,
                 revert_through_prefab: false,
                 icon_font,
@@ -1488,6 +1477,9 @@ pub struct ComponentDisplaySpec<'a> {
     pub is_derived: bool,
     /// Offer "Remove component" in the card's menu, dispatching `component.remove`.
     pub removable: bool,
+    /// Offer "Type settings" in the card's menu, showing the type's chrome
+    /// with what the project's metadata overlay holds for it.
+    pub type_settings: Option<(&'a TypeChrome, &'a TypeMetadata)>,
     /// When `Some`, the entity sits inside a prefab instance. Drives
     /// the right-click menu for every component on the entity.
     pub prefab_ctx: Option<PrefabInstanceCtx>,
@@ -1515,8 +1507,9 @@ pub struct ComponentDisplayCard {
     pub title_row: Entity,
     /// The slot at the right of the header, before the menu, for buttons and badges.
     pub actions: Entity,
-    /// The popup of the card's "..." menu, for its entries.
-    pub menu: Entity,
+    /// The popup of the card's "..." menu, for its entries. Absent on a card
+    /// whose menu would be empty.
+    pub menu: Option<Entity>,
     pub type_settings: Entity,
 }
 
@@ -1531,6 +1524,7 @@ pub fn spawn_component_display(
         is_overridden,
         is_derived,
         removable,
+        type_settings,
         prefab_ctx,
         revert_through_prefab,
         icon_font,
@@ -1538,20 +1532,24 @@ pub fn spawn_component_display(
         collapse_state,
     } = spec;
     let font = icon_font.clone();
+    let offers_remove = removable && !is_derived;
 
+    let mut props = PanelCardProps::new(name)
+        .with_icon(Icon::Move3d)
+        .default_collapsed(collapse_state.collapsed(name))
+        .with_details();
+    if offers_remove || type_settings.is_some() {
+        props = props.with_menu();
+    }
     let card = spawn_detached_panel_card(
         commands,
-        PanelCardProps::new(name)
-            .with_icon(Icon::Move3d)
-            .default_collapsed(collapse_state.collapsed(name))
-            .with_details()
-            .with_menu(),
+        props,
         icon_font,
         &PanelCardCollapseState::default(),
     );
     let header = card.header;
     let actions = card.actions;
-    let menu = card.menu.unwrap_or(actions);
+    let type_settings_slot = card.details.unwrap_or(card.body);
     commands.entity(card.section).insert((
         ComponentDisplay,
         ComponentName(name.to_string()),
@@ -1655,7 +1653,18 @@ pub fn spawn_component_display(
         }
     }
 
-    if removable && !is_derived {
+    if let (Some(menu), Some((chrome, type_metadata))) = (card.menu, type_settings) {
+        super::type_metadata_pane::spawn_type_metadata_ui(
+            commands,
+            card.section,
+            type_settings_slot,
+            menu,
+            type_path,
+            chrome,
+            type_metadata,
+        );
+    }
+    if let Some(menu) = card.menu.filter(|_| offers_remove) {
         let item = spawn_panel_card_menu_item(commands, menu, "Remove component");
         commands.entity(item).insert(
             ButtonOperatorCall::new(super::ops::ComponentRemoveOp::ID)
@@ -1724,8 +1733,8 @@ pub fn spawn_component_display(
         header,
         title_row: card.title_row,
         actions,
-        menu,
-        type_settings: card.details.unwrap_or(card.body),
+        menu: card.menu,
+        type_settings: type_settings_slot,
     }
 }
 
@@ -1854,6 +1863,7 @@ mod tests {
                         is_overridden: false,
                         is_derived: false,
                         removable: true,
+                        type_settings: None,
                         prefab_ctx: None,
                         revert_through_prefab: false,
                         icon_font: &font,
@@ -1903,6 +1913,7 @@ mod tests {
                         is_overridden: false,
                         is_derived: false,
                         removable: true,
+                        type_settings: None,
                         prefab_ctx: None,
                         revert_through_prefab: false,
                         icon_font: &font,

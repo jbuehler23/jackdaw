@@ -312,19 +312,13 @@ pub(crate) fn spawn_fallback_section(
                 is_overridden: false,
                 is_derived: false,
                 removable: false,
+                type_settings: Some((&chrome, type_metadata)),
                 prefab_ctx: None,
                 revert_through_prefab: false,
                 icon_font: &icon_font.0,
                 editor_font: &editor_font.0,
                 collapse_state,
             },
-        );
-        jackdaw_editor_core::inspector::type_metadata_pane::spawn_type_metadata_ui(
-            commands,
-            &card,
-            type_path,
-            &chrome,
-            type_metadata,
         );
         commands.entity(card.section).insert(ChildOf(group.body));
 

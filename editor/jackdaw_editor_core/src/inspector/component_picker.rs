@@ -176,8 +176,19 @@ impl Matchable for ComponentInfo {
 )]
 pub(crate) fn component_add_picker(
     _: In<OperatorParameters>,
+    open: Query<(), With<ComponentPicker>>,
+    selection: Res<Selection>,
+    targets: Query<(), (With<Selected>, Without<EditorEntity>)>,
     mut commands: Commands,
 ) -> OperatorResult {
+    if open.is_empty()
+        && !selection
+            .primary()
+            .is_some_and(|primary| targets.contains(primary))
+    {
+        warn!("component.add_picker: the selection has no entity to add a component to");
+        return OperatorResult::Cancelled;
+    }
     commands.queue(|world: &mut World| {
         if let Err(err) = world.run_system_cached(open_component_picker) {
             warn!("component.add_picker: {err}");

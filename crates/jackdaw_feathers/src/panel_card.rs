@@ -35,8 +35,16 @@ use crate::tokens;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<PanelCardCollapseState>()
-        .add_observer(on_disclosure_change);
+        .add_observer(on_disclosure_change)
+        .add_systems(
+            PostUpdate,
+            wrap_header_actions.after(bevy::ui::UiSystems::Layout),
+        );
 }
+
+/// The narrowest a card's title gets before the header's actions move to a
+/// second row under it, in logical pixels.
+pub const PANEL_CARD_TITLE_MIN_WIDTH: f32 = 20.0;
 
 /// Which keyed cards the user has closed, so a panel that rebuilds does
 /// not reopen what was shut.
@@ -88,6 +96,22 @@ impl SectionDisclosure {
 #[derive(Component)]
 pub struct PanelCardHeader;
 
+/// The parts of a card's header that [`wrap_header_actions`] arranges.
+#[derive(Component)]
+struct HeaderParts {
+    leading: Entity,
+    title_row: Entity,
+    icon: Option<Entity>,
+    trailing: Entity,
+    actions: Entity,
+    menu: Option<Entity>,
+    wrapped: bool,
+    /// The header's padding with its actions beside the title.
+    padding: UiRect,
+    /// That padding's left and right together, in logical pixels.
+    side_padding: f32,
+}
+
 /// Marks the slot at the right of a card's header, before its menu, that
 /// holds its actions.
 #[derive(Component)]
@@ -126,16 +150,11 @@ pub fn panel_card_open(world: &World, section: Entity) -> Option<bool> {
 /// The actions slot in the header of the card `section`. `None` for an
 /// entity that is not a card.
 pub fn panel_card_actions(world: &World, section: Entity) -> Option<Entity> {
-    let header = world
+    world
         .get::<Children>(section)?
         .iter()
-        .find(|&child| world.get::<PanelCardHeader>(child).is_some())?;
-    world
-        .get::<Children>(header)?
-        .iter()
-        .filter_map(|child| world.get::<Children>(child))
-        .flat_map(Children::iter)
-        .find(|&slot| world.get::<PanelCardActions>(slot).is_some())
+        .find_map(|child| world.get::<HeaderParts>(child))
+        .map(|parts| parts.actions)
 }
 
 /// Reads and sets the open state of collapsible cards from a system.
@@ -311,6 +330,7 @@ pub fn spawn_detached_panel_card(
             Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
                 column_gap: Val::Px(tokens::SPACING_SM),
                 min_width: Val::Px(0.0),
                 overflow: Overflow::clip_x(),
@@ -357,18 +377,20 @@ pub fn spawn_detached_panel_card(
         disclosure.id()
     });
 
-    if let Some(icon) = props.icon {
-        commands.spawn((
-            Text::new(String::from(icon.unicode())),
-            TextFont {
-                font: icon_font.clone().into(),
-                font_size: tokens::TEXT_SIZE,
-                ..Default::default()
-            },
-            TextColor(tokens::TEXT_SECONDARY),
-            ChildOf(title_row),
-        ));
-    }
+    let icon = props.icon.map(|icon| {
+        commands
+            .spawn((
+                Text::new(String::from(icon.unicode())),
+                TextFont {
+                    font: icon_font.clone().into(),
+                    font_size: tokens::TEXT_SIZE,
+                    ..Default::default()
+                },
+                TextColor(tokens::TEXT_SECONDARY),
+                ChildOf(title_row),
+            ))
+            .id()
+    });
     let title = commands
         .spawn((
             Text::new(props.title),
@@ -401,6 +423,18 @@ pub fn spawn_detached_panel_card(
     }
 
     let menu = props.menu.then(|| spawn_card_menu(commands, trailing));
+    commands.entity(header).insert(HeaderParts {
+        leading,
+        title_row,
+        icon,
+        trailing,
+        actions,
+        menu: menu.map(|(menu, _)| menu),
+        wrapped: false,
+        padding: UiRect::ZERO,
+        side_padding: 0.0,
+    });
+    let menu = menu.map(|(_, popup)| popup);
 
     let details = props.details.then(|| {
         commands
@@ -445,8 +479,8 @@ pub fn spawn_detached_panel_card(
 }
 
 /// The "..." menu at the end of a card's header, after its actions. Returns
-/// its popup.
-fn spawn_card_menu(commands: &mut Commands, trailing: Entity) -> Entity {
+/// the menu and its popup.
+fn spawn_card_menu(commands: &mut Commands, trailing: Entity) -> (Entity, Entity) {
     let menu = commands
         .spawn_scene(bsn! { @FeathersMenu })
         .insert(ChildOf(trailing))
@@ -461,7 +495,7 @@ fn spawn_card_menu(commands: &mut Commands, trailing: Entity) -> Entity {
             ButtonVariant::Plain
         })
         .insert((PanelCardMenuButton, ChildOf(menu)));
-    commands
+    let popup = commands
         .spawn_scene(bsn! { @FeathersMenuPopup })
         .insert((
             PanelCardMenu,
@@ -469,7 +503,102 @@ fn spawn_card_menu(commands: &mut Commands, trailing: Entity) -> Entity {
             ChildOf(menu),
         ))
         .observe(keep_menu_clicks_off_the_header)
-        .id()
+        .id();
+    (menu, popup)
+}
+
+/// Move a header's actions to a second row, right-aligned under the title,
+/// when keeping them beside it would leave the title narrower than
+/// [`PANEL_CARD_TITLE_MIN_WIDTH`], and back when there is room again. The
+/// chevron, title and menu stay on the first row, and the header narrows its
+/// side padding and drops the title's icon to leave the name more room.
+fn wrap_header_actions(
+    mut headers: Query<(Entity, &ComputedNode, &mut HeaderParts), With<PanelCardHeader>>,
+    computed: Query<&ComputedNode>,
+    children: Query<&Children>,
+    mut nodes: Query<&mut Node>,
+    mut commands: Commands,
+) {
+    let width = |entity: Entity| {
+        computed
+            .get(entity)
+            .map_or(0.0, |node| node.size().x * node.inverse_scale_factor())
+    };
+    let row_width = |entity: Entity, gap: f32| {
+        let widths: Vec<f32> = children
+            .get(entity)
+            .into_iter()
+            .flat_map(Children::iter)
+            .map(width)
+            .filter(|&width| width > 0.0)
+            .collect();
+        let count = widths.len() as f32;
+        widths.iter().sum::<f32>() + gap * (count - 1.0).max(0.0)
+    };
+    for (header, header_node, mut parts) in &mut headers {
+        let scale = header_node.inverse_scale_factor();
+        if !parts.wrapped {
+            parts.side_padding =
+                (header_node.padding.min_inset.x + header_node.padding.max_inset.x) * scale;
+        }
+        let available = header_node.padding_box().width() * scale - parts.side_padding;
+        if available <= 0.0 {
+            continue;
+        }
+        let header_gap = match nodes.get(header).map(|node| node.column_gap) {
+            Ok(Val::Px(gap)) => gap,
+            _ => 0.0,
+        };
+        let actions = row_width(parts.actions, tokens::SPACING_XS);
+        let menu = parts.menu.map_or(0.0, width);
+        let beside_title = if actions > 0.0 && menu > 0.0 {
+            actions + tokens::SPACING_XS + menu
+        } else {
+            actions + menu
+        };
+        let leading = row_width(parts.leading, 0.0);
+        let title_room = available - leading - beside_title - 2.0 * header_gap;
+        let wrap = actions > 0.0 && title_room < PANEL_CARD_TITLE_MIN_WIDTH;
+        if wrap == parts.wrapped {
+            continue;
+        }
+        parts.wrapped = wrap;
+
+        if let Ok(mut node) = nodes.get_mut(header) {
+            if wrap {
+                parts.padding = node.padding;
+                node.flex_wrap = FlexWrap::Wrap;
+                node.padding.left = Val::Px(tokens::SPACING_SM);
+                node.padding.right = Val::Px(tokens::SPACING_SM);
+            } else {
+                node.flex_wrap = FlexWrap::NoWrap;
+                node.padding = parts.padding;
+            }
+        }
+        if let Some(mut node) = parts.icon.and_then(|icon| nodes.get_mut(icon).ok()) {
+            node.display = if wrap { Display::None } else { Display::Flex };
+        }
+        for side in [parts.leading, parts.trailing] {
+            if let Ok(mut node) = nodes.get_mut(side) {
+                node.flex_grow = if wrap { 0.0 } else { 1.0 };
+            }
+        }
+        if let Ok(mut node) = nodes.get_mut(parts.title_row) {
+            node.flex_grow = if wrap { 1.0 } else { 0.0 };
+            node.flex_basis = if wrap { Val::Px(0.0) } else { Val::Auto };
+        }
+        if let Ok(mut node) = nodes.get_mut(parts.actions) {
+            node.width = if wrap { Val::Percent(100.0) } else { Val::Auto };
+            node.justify_content = JustifyContent::FlexEnd;
+        }
+        if wrap {
+            commands.entity(header).add_child(parts.actions);
+        } else {
+            commands
+                .entity(parts.trailing)
+                .insert_children(0, &[parts.actions]);
+        }
+    }
 }
 
 /// A click inside a card's open menu stays out of the header, which would
@@ -535,9 +664,9 @@ pub fn on_disclosure_change(
 #[derive(Clone, Default)]
 pub struct InspectorCardOpts {
     pub icon: Option<Icon>,
-    /// Give the card a "..." menu with a "Remove component" entry, marked
-    /// [`InspectorCardRemoveButton`].
-    pub removable: bool,
+    /// Give the card a "..." menu with an entry reading this label, marked
+    /// [`InspectorCardRemoveItem`].
+    pub remove_label: Option<String>,
     pub collapsible: bool,
     pub collapsed: bool,
 }
@@ -549,20 +678,20 @@ pub struct InspectorCardEntities {
     /// The slot at the right of the header, for buttons and badges.
     pub actions: Entity,
     pub body: Entity,
-    /// The "Remove component" menu entry, present when `opts.removable`.
-    /// The caller wires the remove action on its `Activate`.
-    pub remove_button: Option<Entity>,
+    /// The remove entry in the card's menu, present when `opts.remove_label`
+    /// is. The caller wires the remove action on its `Activate`.
+    pub remove_item: Option<Entity>,
     /// Present when `opts.collapsible`; the control that owns the open state.
     pub disclosure: Option<Entity>,
 }
 
-/// Marker on a card's "Remove component" menu entry so a consumer can
-/// observe its activation.
+/// Marker on a card's remove menu entry so a consumer can observe its
+/// activation.
 #[derive(Component)]
-pub struct InspectorCardRemoveButton;
+pub struct InspectorCardRemoveItem;
 
-/// A [`spawn_panel_card`] with an optional "..." menu holding "Remove
-/// component". The caller fills `body`.
+/// A [`spawn_panel_card`] with an optional "..." menu holding a remove entry.
+/// The caller fills `body`.
 pub fn spawn_inspector_card(
     commands: &mut Commands,
     parent: Entity,
@@ -576,7 +705,7 @@ pub fn spawn_inspector_card(
     if let Some(icon) = opts.icon {
         props = props.with_icon(icon);
     }
-    if opts.removable {
+    if opts.remove_label.is_some() {
         props = props.with_menu();
     }
     let card = spawn_panel_card(
@@ -587,9 +716,9 @@ pub fn spawn_inspector_card(
         &PanelCardCollapseState::default(),
     );
 
-    let remove_button = card.menu.map(|menu| {
-        let item = spawn_panel_card_menu_item(commands, menu, "Remove component");
-        commands.entity(item).insert(InspectorCardRemoveButton);
+    let remove_item = card.menu.zip(opts.remove_label).map(|(menu, label)| {
+        let item = spawn_panel_card_menu_item(commands, menu, &label);
+        commands.entity(item).insert(InspectorCardRemoveItem);
         item
     });
 
@@ -598,7 +727,7 @@ pub fn spawn_inspector_card(
         header: card.header,
         actions: card.actions,
         body: card.body,
-        remove_button,
+        remove_item,
         disclosure: card.disclosure,
     }
 }
@@ -696,7 +825,7 @@ mod tests {
         let card = spawn_card(
             &mut app,
             InspectorCardOpts {
-                removable: true,
+                remove_label: Some("Remove component".into()),
                 collapsible: true,
                 icon: Some(Icon::Move3d),
                 collapsed: false,
@@ -707,13 +836,9 @@ mod tests {
         assert!(app.world().get::<PanelCardBody>(card.body).is_some());
         assert!(app.world().get::<PanelCardHeader>(card.header).is_some());
         let remove = card
-            .remove_button
+            .remove_item
             .expect("a removable card has a remove entry");
-        assert!(
-            app.world()
-                .get::<InspectorCardRemoveButton>(remove)
-                .is_some()
-        );
+        assert!(app.world().get::<InspectorCardRemoveItem>(remove).is_some());
         assert!(app.world().get::<FeathersMenuItem>(remove).is_some());
         let popup = app
             .world()
@@ -754,7 +879,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(card.remove_button.is_none());
+        assert!(card.remove_item.is_none());
         let mut menus = app.world_mut().query_filtered::<(), With<FeathersMenu>>();
         assert_eq!(menus.iter(app.world()).count(), 0);
     }
