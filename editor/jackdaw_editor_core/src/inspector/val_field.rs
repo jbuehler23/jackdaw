@@ -38,9 +38,6 @@ const VAL_NUMBER_MIN_WIDTH: f32 = 28.0;
 const VAL_CELL_WIDTH: f32 = 96.0;
 /// Width of the side letter leading a cell inside a `UiRect` row.
 const RECT_SIDE_WIDTH: f32 = 10.0;
-/// Room the four sides of a `UiRect` ask for before the row wraps its label
-/// away instead.
-const RECT_CONTROL_WIDTH: f32 = 190.0;
 
 /// The unit half of a [`Val`], split out so the magnitude survives a unit
 /// change. Ordered as the dropdown lists them.
@@ -287,15 +284,14 @@ pub fn spawn_ui_rect_field(
         type_path: type_path.to_string(),
         field_path: field_path.clone(),
     });
-    // Extend rather than replace the kit's node: a four-cell floor would
-    // overflow a narrow panel instead of wrapping.
+    // Extend rather than replace the kit's node, so four cells too wide for a
+    // narrow panel wrap instead of overflowing it.
     commands
         .entity(row.control)
         .entry::<Node>()
         .and_modify(|mut node| {
             node.flex_wrap = FlexWrap::Wrap;
             node.row_gap = px(tokens::SPACING_XS);
-            node.flex_basis = px(RECT_CONTROL_WIDTH);
         });
 
     for (letter, side, side_value) in [

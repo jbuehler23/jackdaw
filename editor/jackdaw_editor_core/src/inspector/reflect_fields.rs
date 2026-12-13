@@ -1448,8 +1448,8 @@ pub(super) fn spawn_bound_checkbox(
     checkbox
 }
 
-/// A field of a card laid out as label-left rows: a colour or a bool in that
-/// row shape, anything else as the generic rows show it.
+/// A field of a card built from the shared field rows: a color or a bool in
+/// that row shape, anything else as the generic rows show it.
 pub(super) fn spawn_card_field_row(
     commands: &mut Commands,
     parent: Entity,
@@ -1465,7 +1465,7 @@ pub(super) fn spawn_card_field_row(
 ) {
     if let Some(&color) = value.try_downcast_ref::<Color>() {
         let path = field_path.to_string();
-        let label = ColorLabel::Column(label);
+        let label = ColorLabel::Above(label);
         spawn_color_field(
             commands,
             parent,
@@ -1477,7 +1477,7 @@ pub(super) fn spawn_card_field_row(
             0,
         );
     } else if let Some(&on) = value.try_downcast_ref::<bool>() {
-        let props = jackdaw_feathers::field_row::FieldRowProps::new(label);
+        let props = jackdaw_feathers::field_row::FieldRowProps::new(label).inline();
         let row = jackdaw_feathers::field_row::spawn_field_row(commands, parent, props);
         spawn_bound_checkbox(
             commands,
@@ -1525,8 +1525,8 @@ pub(crate) struct ColorFieldBinding {
 pub(crate) enum ColorLabel<'a> {
     /// `name:` at the size of its text, as the generic rows label themselves.
     Inline(&'a str),
-    /// In the label column of a card laid out as label-left field rows.
-    Column(&'a str),
+    /// Above the swatch, as the shared field rows label themselves.
+    Above(&'a str),
 }
 
 /// A color row under `parent`: its label, a swatch that opens the color
@@ -1540,48 +1540,50 @@ pub(crate) fn spawn_color_picker(
     left_padding: f32,
     commit: impl Fn(&mut World, Color, ColorEdit) + Send + Sync + 'static,
 ) -> Entity {
-    let row = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(tokens::SPACING_SM),
-                padding: UiRect::left(px(left_padding)),
-                width: Val::Percent(100.0),
-                ..Default::default()
-            },
-            ChildOf(parent),
-        ))
-        .id();
     let font = TextFont {
         font_size: tokens::TEXT_SIZE_SM,
         ..Default::default()
     };
-    match label {
+    let row = match label {
         ColorLabel::Inline(name) => {
+            let row = commands
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: px(tokens::SPACING_SM),
+                        padding: UiRect::left(px(left_padding)),
+                        width: Val::Percent(100.0),
+                        ..Default::default()
+                    },
+                    ChildOf(parent),
+                ))
+                .id();
             commands.spawn((
                 Text::new(format!("{name}:")),
                 font.clone(),
                 TextColor(tokens::TEXT_TERTIARY),
                 ChildOf(row),
             ));
+            row
         }
-        ColorLabel::Column(name) => {
-            commands.spawn((
-                Text::new(name),
-                font.clone(),
-                TextColor(tokens::TEXT_SECONDARY),
-                Node {
-                    width: px((tokens::FIELD_LABEL_WIDTH - left_padding).max(0.0)),
-                    min_width: px(tokens::FIELD_LABEL_MIN_WIDTH),
-                    flex_shrink: 1.0,
-                    overflow: Overflow::clip(),
-                    ..Default::default()
-                },
-                ChildOf(row),
-            ));
+        ColorLabel::Above(name) => {
+            let row = jackdaw_feathers::field_row::spawn_field_row(
+                commands,
+                parent,
+                jackdaw_feathers::field_row::FieldRowProps::new(name),
+            );
+            commands
+                .entity(row.row)
+                .entry::<Node>()
+                .and_modify(move |mut node| node.padding.left = px(left_padding));
+            commands
+                .entity(row.control)
+                .entry::<Node>()
+                .and_modify(|mut node| node.column_gap = px(tokens::SPACING_SM));
+            row.control
         }
-    }
+    };
     let picker = commands
         .spawn_scene(color_picker(initial))
         .insert((ColorCommit(Box::new(commit)), ChildOf(row)))
@@ -1669,8 +1671,8 @@ pub(crate) fn color_field_edited_by(world: &World, picker: Entity) -> Option<(&s
         .map(|binding| (binding.type_path.as_str(), binding.field_path.as_str()))
 }
 
-/// The same number field in the shared label-left row shape, for cards that lay
-/// their properties out as rows rather than label-above-control stacks.
+/// The same number field in the shared field row, for cards built from field
+/// rows.
 pub(super) fn spawn_numeric_field_row(
     commands: &mut Commands,
     parent: Entity,

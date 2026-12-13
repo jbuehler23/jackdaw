@@ -198,8 +198,7 @@ pub(crate) fn spawn_texture_slot_row(
         .map(|path| crate::inspector::asset_row::shown_name(&path.path().to_string_lossy()))
         .unwrap_or_else(|| "None".to_string());
 
-    let props = SwatchRowProps::new(slot.label())
-        .with_control_min_width(crate::inspector::asset_row::ASSET_CONTROL_MIN_WIDTH);
+    let props = SwatchRowProps::new(slot.label());
     let props = match current.clone() {
         Some(image) => props.bound(image, name),
         None => props.placeholder(name),
@@ -557,7 +556,11 @@ pub(crate) fn spawn_checkbox_row(
     handle: Handle<StandardMaterial>,
     write: fn(&mut StandardMaterial, bool),
 ) -> Entity {
-    let field = spawn_field_row(commands, parent, FieldRowProps::new(label).indented(indent));
+    let field = spawn_field_row(
+        commands,
+        parent,
+        FieldRowProps::new(label).indented(indent).inline(),
+    );
     let mut cb = commands.spawn_scene(bsn! { @FeathersCheckbox });
     cb.insert((
         MaterialCheckboxBinding {

@@ -585,10 +585,10 @@ fn field_rows(app: &mut App, root: Entity) -> usize {
         .count()
 }
 
-/// The width of a field row's label column: the row's first child.
-fn row_label_width(app: &mut App, row: Entity) -> Val {
-    let label = app.world().get::<Children>(row).expect("row has children")[0];
-    app.world().get::<Node>(label).expect("label node").width
+/// A field row's label and control slot: its first two children.
+fn label_and_control(app: &mut App, row: Entity) -> (Entity, Entity) {
+    let children = app.world().get::<Children>(row).expect("row has children");
+    (children[0], children[1])
 }
 
 #[test]
@@ -614,24 +614,37 @@ fn a_ui_rect_is_one_row_not_a_column_of_five() {
 }
 
 #[test]
-fn a_long_label_does_not_push_its_control_out_of_the_column() {
-    // The label column is the alignment contract for the whole panel: a
-    // `flex_basis` row and a `top` row must put their inputs at the same x.
+fn a_long_label_sits_above_its_control_and_narrows_nothing() {
+    // A `flex_basis` row and a `top` row put their labels above their inputs,
+    // so a long name takes no width from its control.
     let (mut app, entity) = app_with_node(Node::default());
-    let short = spawn_val(&mut app, entity, "top", Val::Px(1.0));
-    let long = spawn_val(&mut app, entity, "flex_basis", Val::Px(1.0));
-
-    let short_width = row_label_width(&mut app, short);
-    assert_eq!(
-        short_width,
-        Val::Px(tokens::FIELD_LABEL_WIDTH),
-        "a length row takes the shared label column",
-    );
-    assert_eq!(
-        row_label_width(&mut app, long),
-        short_width,
-        "a long name narrows nothing and moves no control",
-    );
+    for (name, row) in [
+        ("top", spawn_val(&mut app, entity, "top", Val::Px(1.0))),
+        (
+            "flex_basis",
+            spawn_val(&mut app, entity, "flex_basis", Val::Px(1.0)),
+        ),
+    ] {
+        let direction = app
+            .world()
+            .get::<Node>(row)
+            .expect("row node")
+            .flex_direction;
+        assert_eq!(
+            direction,
+            FlexDirection::Column,
+            "the `{name}` row stacks its label above the control",
+        );
+        let (_, control) = label_and_control(&mut app, row);
+        assert_eq!(
+            app.world()
+                .get::<Node>(control)
+                .expect("control node")
+                .width,
+            Val::Percent(100.0),
+            "the `{name}` control spans the row",
+        );
+    }
 }
 
 #[test]
@@ -1288,10 +1301,7 @@ fn an_auto_track_list_is_edited_rather_than_counted() {
 // ---------------------------------------------------------------------------
 
 /// Widths the rows are measured at, from the shipped docked inspector down to
-/// where a mark's strip costs the control the room it was using. What a control
-/// gets is not monotonic in the panel's width: 212 px is the widest panel that
-/// still keeps label and control on one line, and 150 px covers the wrap point
-/// where the control drops onto its own line with more room.
+/// where a mark's strip costs the control the room it was using.
 const PANEL_WIDTHS: [f32; 5] = [260.0, 212.0, 150.0, 120.0, 100.0];
 
 /// The width a unit dropdown stops reading at: "vmin" plus the chevron.
@@ -1432,24 +1442,76 @@ fn right_edge(app: &App, entity: Entity) -> f32 {
     centre.x + computed.size().x / 2.0
 }
 
-/// The gutter is only worth reserving if the control really stops short of it.
-/// Measured against a layout pass, not the padding value: a control that refuses
-/// to shrink overflows the reduced box and ends where it always did.
+/// A mark sits on the label line, so the label stops short of the strip the
+/// mark lands in. Measured against a layout pass, not the margin value.
 #[test]
-fn a_marked_row_keeps_its_control_clear_of_the_mark() {
+fn a_marked_rows_label_stops_short_of_the_mark() {
     let (mut app, entity) = app_with_node(Node::default());
     for kind in [LengthRow::One, LengthRow::Rect] {
         for width in PANEL_WIDTHS {
             let row = laid_out_length_row(&mut app, entity, kind, width, true);
-            let clearance = control_clearance(&mut app, row);
+            let (label, _) = label_and_control(&mut app, row);
+            let clearance = right_edge(&app, row) - right_edge(&app, label);
             assert!(
                 clearance >= 40.0,
-                "a marked row's control ends clear of the strip the mark sits in; \
+                "a marked row's label ends clear of the strip the mark sits in; \
                  only {clearance} px of clearance in a {width} px panel",
             );
             despawn_column(&mut app, row);
         }
     }
+}
+
+/// The control under a marked label keeps the width a plain row's control
+/// has: the strip comes out of the label line only.
+#[test]
+fn a_marked_rows_control_is_as_wide_as_a_plain_rows() {
+    let (mut app, entity) = app_with_node(Node::default());
+    for kind in [LengthRow::One, LengthRow::Rect] {
+        for width in PANEL_WIDTHS {
+            let marked = laid_out_length_row(&mut app, entity, kind, width, true);
+            let plain = laid_out_length_row(&mut app, entity, kind, width, false);
+            let (_, marked_control) = label_and_control(&mut app, marked);
+            let (_, plain_control) = label_and_control(&mut app, plain);
+            let marked_width = node_size(&app, marked_control).x;
+            let plain_width = node_size(&app, plain_control).x;
+            assert!(
+                (marked_width - plain_width).abs() <= 0.5,
+                "a marked row's control is {marked_width} px against a plain row's \
+                 {plain_width} px, in a {width} px panel",
+            );
+            despawn_column(&mut app, marked);
+            despawn_column(&mut app, plain);
+        }
+    }
+}
+
+/// A `UiRect` row is as tall as a length row, give or take one wrapped line of
+/// cells: its control fills the row's width and asks for no height.
+#[test]
+fn a_rect_row_is_about_as_tall_as_a_length_row() {
+    let (mut app, entity) = app_with_node(Node::default());
+    for width in [260.0, 212.0] {
+        let one = laid_out_length_row(&mut app, entity, LengthRow::One, width, false);
+        let rect = laid_out_length_row(&mut app, entity, LengthRow::Rect, width, false);
+        let one_height = node_size(&app, one).y;
+        let rect_height = node_size(&app, rect).y;
+        assert!(
+            rect_height <= one_height + tokens::FIELD_ROW_HEIGHT + tokens::SPACING_XS + 0.5,
+            "a rect row is {rect_height} px tall against a length row's {one_height} px, \
+             in a {width} px panel",
+        );
+        despawn_column(&mut app, one);
+        despawn_column(&mut app, rect);
+    }
+}
+
+/// The laid-out size of a node, in the window's pixels.
+fn node_size(app: &App, entity: Entity) -> Vec2 {
+    app.world()
+        .get::<bevy::ui::ComputedNode>(entity)
+        .unwrap_or_else(|| panic!("{entity} is laid out"))
+        .size()
 }
 
 /// Both halves of a length have a width they stop reading at, and neither may be
@@ -1536,27 +1598,4 @@ fn number_widths(app: &mut App, row: Entity) -> Vec<f32> {
                 .x
         })
         .collect()
-}
-
-/// A row with no mark keeps the width instead of paying for a strip nothing is
-/// using: the diamond is `Transform`-only and the prefab dot needs an instance.
-#[test]
-fn an_unmarked_row_spends_the_gutter_on_its_control() {
-    let (mut app, entity) = app_with_node(Node::default());
-    for kind in [LengthRow::One, LengthRow::Rect] {
-        for width in PANEL_WIDTHS {
-            let marked = laid_out_length_row(&mut app, entity, kind, width, true);
-            let plain = laid_out_length_row(&mut app, entity, kind, width, false);
-
-            let marked_clearance = control_clearance(&mut app, marked);
-            let plain_clearance = control_clearance(&mut app, plain);
-            assert!(
-                plain_clearance < marked_clearance - 30.0,
-                "an unmarked row gives its control the strip back: {plain_clearance} px clear \
-                 against the marked row's {marked_clearance} px, in a {width} px panel",
-            );
-            despawn_column(&mut app, marked);
-            despawn_column(&mut app, plain);
-        }
-    }
 }

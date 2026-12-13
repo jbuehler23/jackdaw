@@ -63,8 +63,7 @@ pub struct SliderRow {
 #[derive(Clone)]
 pub struct SliderRowProps {
     pub label: String,
-    /// Shown on hover rather than as a permanent second line, so the row
-    /// stays one line high.
+    /// Shown on hover rather than as a permanent line of its own.
     pub tooltip: Option<String>,
     /// Nesting depth, passed through to [`FieldRowProps::indented`].
     pub indent: u8,
@@ -111,16 +110,11 @@ pub fn spawn_slider_row<C: Component>(
     let FieldRow { row, control } = spawn_field_row(
         commands,
         parent,
-        FieldRowProps::new(props.label.clone())
-            .indented(props.indent)
-            // A slider needs more room than a plain control before it stops
-            // reading as one; past that the row wraps the track under the
-            // label rather than squeezing it.
-            .with_control_min_width(tokens::SLIDER_MIN_WIDTH),
+        FieldRowProps::new(props.label.clone()).indented(props.indent),
     );
 
-    // Always tooltipped, description or not: the label column is clipped in a
-    // narrow dock, so hover is the only way back to a name that was cut.
+    // Always tooltipped, description or not, so hover names the field from
+    // anywhere on the row.
     let mut tip = Tooltip::title(props.label);
     if let Some(description) = props.tooltip {
         tip = tip.with_description(description);
@@ -213,38 +207,30 @@ mod tests {
         assert_eq!(node.min_width, Val::Px(tokens::SLIDER_MIN_WIDTH));
     }
 
-    /// In a dock too narrow for both, the row wraps the track under the label
-    /// rather than squeezing it, so the control slot asks for a slider's worth of
-    /// room.
-    ///
-    /// The ask is the basis alone: a `min_width` beside it would be a floor the
-    /// row cannot lower, and a narrower dock would hold the track past the panel's
-    /// edge. See [`spawn_field_row`].
     #[test]
-    fn the_control_slot_asks_for_a_sliders_width_before_the_row_wraps() {
+    fn the_slider_sits_under_its_label_across_the_row() {
         let app = spawn(row_props());
-        let control = app.world().resource::<Spawned>().0.as_ref().unwrap().row;
-        let control = app.world().get::<Children>(control).unwrap()[1];
-        let node = app.world().get::<Node>(control).unwrap();
+        let spawned = app.world().resource::<Spawned>().0.as_ref().unwrap();
+        let children = app.world().get::<Children>(spawned.row).unwrap();
+        let (label, control) = (children[0], children[1]);
 
         assert_eq!(
-            node.min_width,
-            Val::Px(0.0),
-            "the row's own width is the ceiling",
+            app.world().get::<Node>(spawned.row).unwrap().flex_direction,
+            FlexDirection::Column,
+        );
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Persistence");
+        assert_eq!(
+            app.world().get::<Node>(control).unwrap().width,
+            Val::Percent(100.0),
         );
         assert_eq!(
-            node.flex_basis,
-            Val::Px(tokens::SLIDER_MIN_WIDTH),
-            "the basis is what decides the wrap",
+            app.world().get::<ChildOf>(spawned.slider).unwrap().parent(),
+            control,
         );
-        const {
-            assert!(tokens::SLIDER_MIN_WIDTH > tokens::FIELD_CONTROL_MIN_WIDTH);
-        }
     }
 
-    /// The label column clips rather than wraps, so every slider row is
-    /// hoverable back to its full label, not only the rows carrying a
-    /// description.
+    /// Every slider row is hoverable back to its full label, not only the
+    /// rows carrying a description.
     #[test]
     fn a_row_with_no_description_is_still_hoverable_back_to_its_label() {
         let app = spawn(row_props());
@@ -252,17 +238,6 @@ mod tests {
         let tip = app.world().get::<Tooltip>(row).expect("a label tooltip");
         assert_eq!(tip.title, "Persistence");
         assert!(app.world().get::<Hovered>(row).is_some());
-    }
-
-    /// Raising the floor is one-way: a caller cannot use it to undercut
-    /// the shared control column.
-    #[test]
-    fn the_control_floor_can_only_be_raised() {
-        let props = FieldRowProps::new("Metallic").with_control_min_width(1.0);
-        assert_eq!(
-            props.control_min_width,
-            Some(tokens::FIELD_CONTROL_MIN_WIDTH)
-        );
     }
 
     /// `Count` fields display whole numbers - `SliderPrecision(0)`, per

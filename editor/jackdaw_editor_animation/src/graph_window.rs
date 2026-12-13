@@ -149,7 +149,13 @@ pub fn animation_graph_window_content() -> impl Bundle {
         BackgroundColor(tokens::PANEL_BG),
         children![
             (GraphToolbar, strip_node()),
-            (GraphParameterStrip, strip_node()),
+            (
+                GraphParameterStrip,
+                Node {
+                    align_items: AlignItems::FlexEnd,
+                    ..strip_node()
+                },
+            ),
             (GraphStateStrip, strip_node()),
             (
                 GraphCanvasHost,

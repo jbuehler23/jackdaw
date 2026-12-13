@@ -948,6 +948,10 @@ fn ensure_axis_labels(
     }
 }
 
+/// Where a viewport's axis indicator sits, in normalized device coordinates:
+/// the top right corner, inset from both edges.
+const AXIS_INDICATOR_NDC: Vec2 = Vec2::new(0.85, 0.80);
+
 /// Position each viewport's axis indicator in front of its own camera
 /// and update the matching label positions.
 ///
@@ -1015,13 +1019,10 @@ fn draw_coordinate_indicator(
         let depth = 0.5;
         let half_height = depth * (proj.fov / 2.0).tan();
         let half_width = half_height * proj.aspect_ratio;
-        let ndc_x = -0.85;
-        let ndc_y = -0.80;
-
         let indicator_pos = cam_tf.translation()
             + cam_tf.forward().as_vec3() * depth
-            + cam_tf.right().as_vec3() * (ndc_x * half_width)
-            + cam_tf.up().as_vec3() * (ndc_y * half_height);
+            + cam_tf.right().as_vec3() * (AXIS_INDICATOR_NDC.x * half_width)
+            + cam_tf.up().as_vec3() * (AXIS_INDICATOR_NDC.y * half_height);
         let size = half_height * 0.07;
         let pose = Transform {
             translation: indicator_pos,

@@ -423,7 +423,7 @@ pub struct PixelCanvasToggle {
 /// The "Pixel canvas" row of a 2D camera's card, checked while `source`
 /// carries a canvas.
 pub(crate) fn spawn_canvas_toggle(commands: &mut Commands, body: Entity, source: Entity, on: bool) {
-    let row = spawn_field_row(commands, body, FieldRowProps::new("Pixel canvas"));
+    let row = spawn_field_row(commands, body, FieldRowProps::new("Pixel canvas").inline());
     let mut checkbox = commands.spawn_scene(bsn! { @FeathersCheckbox });
     checkbox.insert((PixelCanvasToggle { source }, ChildOf(row.control)));
     if on {

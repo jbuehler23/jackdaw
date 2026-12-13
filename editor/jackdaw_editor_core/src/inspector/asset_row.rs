@@ -30,10 +30,6 @@ use crate::asset_index::AssetIndex;
 /// Shown in place of a path when the field names nothing.
 const NOTHING: &str = "None";
 
-/// Room a file name and the three actions need beside a label before the row
-/// wraps the control onto a line of its own.
-pub(crate) const ASSET_CONTROL_MIN_WIDTH: f32 = 144.0;
-
 /// How many characters of a file name a row shows before it cuts the rest
 /// away. The names in one folder differ at the front, so the front is what a
 /// shortened one keeps.
@@ -169,9 +165,7 @@ pub(crate) fn spawn_asset_row(
         let field = spawn_field_row(
             commands,
             parent,
-            FieldRowProps::new(props.label.clone())
-                .indented(props.indent)
-                .with_control_min_width(ASSET_CONTROL_MIN_WIDTH),
+            FieldRowProps::new(props.label.clone()).indented(props.indent),
         );
         commands
             .entity(field.row)
@@ -182,6 +176,15 @@ pub(crate) fn spawn_asset_row(
             });
         (field.row, field.control)
     };
+    commands
+        .entity(control)
+        .entry::<Node>()
+        .and_modify(|mut node| {
+            node.flex_wrap = FlexWrap::Wrap;
+            node.row_gap = Val::Px(tokens::SPACING_XS);
+        });
+    // The name gives way first. Once it is down to its floor the buttons move
+    // under it as one group.
     let name_box = commands
         .spawn((
             Node {
@@ -189,7 +192,8 @@ pub(crate) fn spawn_asset_row(
                 align_items: AlignItems::Center,
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
-                min_width: Val::Px(0.0),
+                flex_basis: Val::Px(0.0),
+                min_width: Val::Px(tokens::FIELD_NAME_MIN_WIDTH),
                 overflow: Overflow::clip(),
                 ..default()
             },
@@ -216,8 +220,11 @@ pub(crate) fn spawn_asset_row(
             Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: Val::Px(tokens::SPACING_XS),
-                flex_shrink: 0.0,
+                row_gap: Val::Px(tokens::SPACING_XS),
+                flex_shrink: 1.0,
+                min_width: Val::Px(0.0),
                 ..default()
             },
             ChildOf(control),
