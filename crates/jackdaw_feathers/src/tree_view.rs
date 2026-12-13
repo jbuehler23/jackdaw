@@ -1,5 +1,10 @@
 use bevy::{
-    feathers::{controls::FeathersDisclosureToggle, theme::ThemedText},
+    feathers::{
+        constants::size,
+        controls::FeathersDisclosureToggle,
+        theme::{ThemedText, UiTheme},
+        tokens as feathers_tokens,
+    },
     prelude::*,
     text::{LineBreak, TextLayoutInfo},
     ui::Checked,
@@ -11,20 +16,27 @@ use jackdaw_widgets::tree_view::{
     TreeNodeExpandToggle, TreeNodeExpanded, TreeRoot, TreeRowChildren, TreeRowClicked,
     TreeRowContent, TreeRowDot, TreeRowDropped, TreeRowDroppedOnRoot, TreeRowInlineRename,
     TreeRowInsertZone, TreeRowInserted, TreeRowLabel, TreeRowLockToggle, TreeRowLockToggled,
-    TreeRowParked, TreeRowSelected, TreeRowStartRename, TreeRowVisibilityToggle,
+    TreeRowLocked, TreeRowParked, TreeRowSelected, TreeRowStartRename, TreeRowVisibilityToggle,
     TreeRowVisibilityToggled, TreeSpringLoad, row_is_hidden,
 };
 
 use lucide_icons::Icon;
 
+use crate::button::{ButtonSize, ButtonVariant, IconButtonProps, icon_button};
 use crate::tokens;
 
-pub const ROW_BG: Color = Color::NONE;
 const INDENT_WIDTH: f32 = 16.0;
 const TOGGLE_WIDTH: f32 = 18.0;
 const DOT_COLUMN_WIDTH: f32 = 14.0;
-/// How tall a tree row is: the text plus the padding and border around it.
-const ROW_HEIGHT: f32 = tokens::TEXT_SIZE_PX + 2.0 * tokens::SPACING_XS + 2.0;
+/// How tall a tree row is: the feathers row height.
+const ROW_HEIGHT: f32 = match size::ROW_HEIGHT {
+    Val::Px(height) => height,
+    _ => 0.0,
+};
+/// The width of the bar at the left of a selected row.
+const SELECTION_BAR_WIDTH: f32 = 2.0;
+/// The padding above and below a row's label line.
+const ROW_PADDING_Y: f32 = 2.0;
 
 /// How tall the strip standing for the gap between two rows is: a third of a
 /// row each side of the boundary.
@@ -79,6 +91,42 @@ pub fn category_color(category: EntityCategory, inherited: bool) -> Color {
     }
 }
 
+/// The fill and the left bar color of a row's label line: the theme's tree
+/// selection when `selected`, its list row hover when `hovered`, and none
+/// otherwise.
+pub fn tree_row_colors(theme: Option<&UiTheme>, selected: bool, hovered: bool) -> (Color, Color) {
+    let Some(theme) = theme else {
+        return (Color::NONE, Color::NONE);
+    };
+    let (fill, bar) = if selected {
+        (
+            feathers_tokens::TREE_ROW_BG_SELECTED,
+            feathers_tokens::TREE_GUIDE_SELECTED,
+        )
+    } else if hovered {
+        (
+            feathers_tokens::LISTROW_BG_HOVER,
+            feathers_tokens::LISTROW_BG,
+        )
+    } else {
+        (feathers_tokens::LISTROW_BG, feathers_tokens::LISTROW_BG)
+    };
+    (theme.color(&fill), theme.color(&bar))
+}
+
+/// Paint a row's label line with [`tree_row_colors`].
+pub fn paint_tree_row(
+    theme: Option<&UiTheme>,
+    selected: bool,
+    hovered: bool,
+    background: &mut BackgroundColor,
+    border: &mut BorderColor,
+) {
+    let (fill, bar) = tree_row_colors(theme, selected, hovered);
+    background.0 = fill;
+    *border = BorderColor::all(bar);
+}
+
 /// Creates a tree row bundle for displaying an entity in the hierarchy.
 /// `inherited` mutes the dot color while the icon still reflects the category.
 ///
@@ -86,7 +134,6 @@ pub fn category_color(category: EntityCategory, inherited: bool) -> Color {
 /// [`set_row_expand_toggle`] to give it a disclosure control.
 pub fn tree_row(
     label: &str,
-    selected: bool,
     source: Entity,
     category: EntityCategory,
     inherited: bool,
@@ -95,7 +142,7 @@ pub fn tree_row(
 ) -> impl Bundle {
     (
         tree_row_frame(source),
-        tree_row_parts(label, selected, category, inherited, icon_override, style),
+        tree_row_parts(label, category, inherited, icon_override, style),
     )
 }
 
@@ -120,14 +167,13 @@ pub fn tree_row_frame(source: Entity) -> impl Bundle {
 /// container its children go in, and the gaps a drag can drop into.
 pub fn tree_row_parts(
     label: &str,
-    selected: bool,
     category: EntityCategory,
     inherited: bool,
     icon_override: Option<Icon>,
     style: &TreeRowStyle,
 ) -> impl Bundle {
     children![
-        tree_row_content(label, selected, category, inherited, icon_override, style),
+        tree_row_content(label, category, inherited, icon_override, style),
         (
             TreeRowChildren,
             Node {
@@ -150,15 +196,18 @@ pub fn tree_row_parts(
     ]
 }
 
-/// How tall a built row is, in logical pixels: its padlock button plus the
-/// padding and border around the label line.
+/// How tall a built row is, in logical pixels: the feathers row height, or its
+/// lock and eye buttons and the padding around them when they are taller.
 pub fn tree_row_height() -> f32 {
-    let button = match crate::button::ButtonSize::Icon.height() {
+    let button = match ROW_BUTTON_SIZE.height() {
         Val::Px(height) => height,
         _ => 0.0,
     };
-    button.max(tokens::TEXT_SIZE_PX) + 2.0 * tokens::SPACING_XS + 2.0
+    ROW_HEIGHT.max(button + 2.0 * ROW_PADDING_Y)
 }
+
+/// The size of the lock and eye buttons at the end of a row.
+const ROW_BUTTON_SIZE: ButtonSize = ButtonSize::IconSM;
 
 /// The strip standing for the gap above (`after == false`) or below
 /// (`after == true`) a row. Dropping there reorders the dragged entity among
@@ -418,37 +467,25 @@ fn set_checked(world: &mut World, entity: Entity, checked: bool) {
 
 fn tree_row_content(
     label: &str,
-    selected: bool,
     category: EntityCategory,
     inherited: bool,
     icon_override: Option<Icon>,
     style: &TreeRowStyle,
 ) -> impl Bundle {
-    let bg = if selected {
-        tokens::SELECTED_BG
-    } else {
-        ROW_BG
-    };
-    let border = if selected {
-        tokens::SELECTED_BORDER
-    } else {
-        Color::NONE
-    };
-
     (
         TreeViewRowPart,
         TreeRowContent,
         Node {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
-            padding: UiRect::axes(px(tokens::SPACING_SM), px(tokens::SPACING_XS)),
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::all(px(6.0)),
+            min_height: size::ROW_HEIGHT,
+            padding: UiRect::axes(px(tokens::SPACING_SM), px(ROW_PADDING_Y)),
+            border: UiRect::left(px(SELECTION_BAR_WIDTH)),
             width: percent(100),
             ..default()
         },
-        BackgroundColor(bg),
-        BorderColor::all(border),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
         children![
             expand_toggle(),
             category_dot(category, inherited, icon_override, &style.icon_font),
@@ -501,7 +538,8 @@ fn expand_toggle() -> impl Bundle {
 }
 
 /// The row's lock control: a tool button whose glyph says whether the canvas
-/// will pick this node up.
+/// will pick this node up. Hidden until the row is hovered or the node is
+/// locked ([`TreeRowLocked`]).
 ///
 /// The consumer refreshes the glyph by writing the button's own caption text;
 /// see the editor's `refresh_row_lock_glyph`.
@@ -509,10 +547,15 @@ fn lock_toggle(icon_font: &Handle<Font>) -> impl Bundle + use<> {
     (
         TreeViewRowPart,
         TreeRowLockToggle,
-        crate::button::icon_button(
-            crate::button::IconButtonProps::new(Icon::LockOpen).with_alpha(LOCK_IDLE_ALPHA),
+        icon_button(
+            IconButtonProps::new(Icon::LockOpen)
+                .variant(ButtonVariant::Ghost)
+                .with_size(ROW_BUTTON_SIZE)
+                .color(tokens::TEXT_SECONDARY)
+                .with_alpha(LOCK_IDLE_ALPHA),
             icon_font,
         ),
+        Visibility::Hidden,
         // What the lock does is not obvious from the padlock: it does not grey
         // the node out, it takes it out of the canvas's reach.
         crate::tooltip::Tooltip::title("Lock").with_description(
@@ -526,27 +569,21 @@ fn lock_toggle(icon_font: &Handle<Font>) -> impl Bundle + use<> {
 /// is hovered or set.
 pub const LOCK_IDLE_ALPHA: f32 = 0.4;
 
-/// Eye icon for toggling entity visibility.
-fn visibility_toggle(icon_font: &Handle<Font>) -> impl Bundle {
+/// How faint a hidden entity's eye is.
+pub const EYE_HIDDEN_ALPHA: f32 = 0.5;
+
+/// The row's eye: a tool button that hides or shows the entity.
+fn visibility_toggle(icon_font: &Handle<Font>) -> impl Bundle + use<> {
     (
         TreeViewRowPart,
         TreeRowVisibilityToggle,
-        Node {
-            width: px(18.0),
-            height: px(18.0),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        children![(
-            Text::new(String::from(Icon::Eye.unicode())),
-            TextFont {
-                font: icon_font.clone().into(),
-                font_size: tokens::TEXT_SIZE_SM,
-                ..default()
-            },
-            TextColor(tokens::TEXT_SECONDARY.with_alpha(0.4)),
-        )],
+        icon_button(
+            IconButtonProps::new(Icon::Eye)
+                .variant(ButtonVariant::Ghost)
+                .with_size(ROW_BUTTON_SIZE)
+                .color(tokens::TEXT_SECONDARY),
+            icon_font,
+        ),
     )
 }
 
@@ -607,9 +644,13 @@ pub(crate) fn plugin(app: &mut App) {
         .add_observer(click_expand_toggle)
         .add_observer(click_lock_toggle)
         .add_observer(click_visibility_toggle)
-        .add_observer(hover_visibility_toggle)
-        .add_observer(unhover_visibility_toggle);
+        .add_observer(show_lock_of_locked_row)
+        .add_observer(hide_lock_of_unlocked_row);
 }
+
+/// On a row's label line while the pointer is over it.
+#[derive(Component, Clone, Copy, Default)]
+pub struct TreeRowHovered;
 
 /// Marks the parts of a row [`tree_row`] built, which the shared handlers act
 /// on; other trees that reuse the row markers keep their own handlers.
@@ -861,35 +902,128 @@ fn click_row(
     });
 }
 
+type RowPaint<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+        &'static Children,
+        Has<TreeRowSelected>,
+    ),
+    (With<TreeRowContent>, With<TreeViewRowPart>),
+>;
+
+type RowRepaint<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+        Has<TreeRowSelected>,
+        Has<TreeRowHovered>,
+    ),
+    (With<TreeRowContent>, With<TreeViewRowPart>),
+>;
+
+type RowLocks<'w, 's> =
+    Query<'w, 's, (&'static mut Visibility, Has<TreeRowLocked>), With<TreeRowLockToggle>>;
+
+/// Show or hide the lock among `children` of a row's label line: shown while
+/// the row is hovered or the node is locked.
+fn show_row_lock(children: &Children, hovered: bool, locks: &mut RowLocks) {
+    for child in children.iter() {
+        if let Ok((mut visibility, locked)) = locks.get_mut(child) {
+            let wanted = if hovered || locked {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            visibility.set_if_neq(wanted);
+        }
+    }
+}
+
+type RowGaps<'w, 's> =
+    Query<'w, 's, &'static ChildOf, (With<TreeRowInsertZone>, With<TreeViewRowPart>)>;
+
+/// The label line a pointer event over `target` is for: `target` itself, or the
+/// label line of the row whose gap strip `target` is, since a strip lies over
+/// the top and bottom of its row.
+fn hovered_line(
+    target: Entity,
+    gaps: &RowGaps,
+    children: &Query<&Children>,
+    rows: &RowPaint,
+) -> Entity {
+    let Ok(&ChildOf(row)) = gaps.get(target) else {
+        return target;
+    };
+    children
+        .get(row)
+        .ok()
+        .and_then(|row_children| row_children.iter().find(|child| rows.contains(*child)))
+        .unwrap_or(target)
+}
+
 fn hover_row(
     hover: On<PointerOver>,
-    mut bg_query: Query<
-        &mut BackgroundColor,
-        (
-            With<TreeRowContent>,
-            With<TreeViewRowPart>,
-            Without<TreeRowSelected>,
-        ),
-    >,
+    gaps: RowGaps,
+    children: Query<&Children>,
+    mut rows: RowPaint,
+    mut locks: RowLocks,
+    theme: Option<Res<UiTheme>>,
+    mut commands: Commands,
 ) {
-    if let Ok(mut bg) = bg_query.get_mut(hover.event_target()) {
-        bg.0 = tokens::HOVER_BG;
-    }
+    let content = hovered_line(hover.event_target(), &gaps, &children, &rows);
+    let Ok((mut bg, mut border, line, selected)) = rows.get_mut(content) else {
+        return;
+    };
+    paint_tree_row(theme.as_deref(), selected, true, &mut bg, &mut border);
+    show_row_lock(line, true, &mut locks);
+    commands.entity(content).insert(TreeRowHovered);
 }
 
 fn unhover_row(
     out: On<PointerOut>,
-    mut bg_query: Query<
-        &mut BackgroundColor,
-        (
-            With<TreeRowContent>,
-            With<TreeViewRowPart>,
-            Without<TreeRowSelected>,
-        ),
-    >,
+    gaps: RowGaps,
+    children: Query<&Children>,
+    mut rows: RowPaint,
+    mut locks: RowLocks,
+    theme: Option<Res<UiTheme>>,
+    mut commands: Commands,
 ) {
-    if let Ok(mut bg) = bg_query.get_mut(out.event_target()) {
-        bg.0 = ROW_BG;
+    let content = hovered_line(out.event_target(), &gaps, &children, &rows);
+    let Ok((mut bg, mut border, line, selected)) = rows.get_mut(content) else {
+        return;
+    };
+    paint_tree_row(theme.as_deref(), selected, false, &mut bg, &mut border);
+    show_row_lock(line, false, &mut locks);
+    commands.entity(content).remove::<TreeRowHovered>();
+}
+
+/// A lock set on a row stays shown.
+fn show_lock_of_locked_row(add: On<Add<TreeRowLocked>>, mut locks: Query<&mut Visibility>) {
+    if let Ok(mut visibility) = locks.get_mut(add.entity) {
+        visibility.set_if_neq(Visibility::Inherited);
+    }
+}
+
+/// A lock taken off a row hides again unless the pointer is over the row.
+fn hide_lock_of_unlocked_row(
+    remove: On<Remove<TreeRowLocked>>,
+    parents: Query<&ChildOf>,
+    hovered: Query<(), With<TreeRowHovered>>,
+    mut locks: Query<&mut Visibility>,
+) {
+    let row_hovered = parents
+        .get(remove.entity)
+        .is_ok_and(|child_of| hovered.contains(child_of.parent()));
+    if row_hovered {
+        return;
+    }
+    if let Ok(mut visibility) = locks.get_mut(remove.entity) {
+        visibility.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -897,21 +1031,17 @@ fn unhover_row(
 /// row rested on.
 fn drag_enter_row(
     mut drag_enter: On<PointerDragEnter>,
-    mut query: Query<
-        (&mut BackgroundColor, &mut Node),
-        (With<TreeRowContent>, With<TreeViewRowPart>),
-    >,
+    mut query: Query<&mut BackgroundColor, (With<TreeRowContent>, With<TreeViewRowPart>)>,
     parents: Query<&ChildOf>,
     mut spring: ResMut<TreeSpringLoad>,
     mut commands: Commands,
 ) {
     let content = drag_enter.event_target();
-    let Ok((mut bg, mut node)) = query.get_mut(content) else {
+    let Ok(mut bg) = query.get_mut(content) else {
         return;
     };
     drag_enter.propagate(false);
     bg.0 = tokens::DROP_TARGET_BG;
-    node.border = UiRect::left(px(3.0));
     commands.entity(content).insert(TreeDropPainted);
     if let Ok(&ChildOf(row)) = parents.get(content) {
         spring.row = Some(row);
@@ -921,26 +1051,18 @@ fn drag_enter_row(
 
 fn drag_leave_row(
     mut drag_leave: On<PointerDragLeave>,
-    mut query: Query<
-        (&mut BackgroundColor, &mut Node),
-        (With<TreeRowContent>, With<TreeViewRowPart>),
-    >,
-    selected: Query<(), With<TreeRowSelected>>,
+    mut query: RowRepaint,
+    theme: Option<Res<UiTheme>>,
     parents: Query<&ChildOf>,
     mut spring: ResMut<TreeSpringLoad>,
     mut commands: Commands,
 ) {
     let content = drag_leave.event_target();
-    let Ok((mut bg, mut node)) = query.get_mut(content) else {
+    let Ok((mut bg, mut border, selected, hovered)) = query.get_mut(content) else {
         return;
     };
     drag_leave.propagate(false);
-    bg.0 = if selected.contains(content) {
-        tokens::SELECTED_BG
-    } else {
-        ROW_BG
-    };
-    node.border = UiRect::all(px(1.0));
+    paint_tree_row(theme.as_deref(), selected, hovered, &mut bg, &mut border);
     commands.entity(content).remove::<TreeDropPainted>();
     if let Ok(&ChildOf(row)) = parents.get(content)
         && spring.row == Some(row)
@@ -954,24 +1076,16 @@ fn drop_on_row(
     mut commands: Commands,
     parent_query: Query<&ChildOf>,
     tree_nodes: Query<&TreeNode>,
-    mut query: Query<
-        (&mut BackgroundColor, &mut Node),
-        (With<TreeRowContent>, With<TreeViewRowPart>),
-    >,
-    selected_query: Query<(), With<TreeRowSelected>>,
+    mut query: RowRepaint,
+    theme: Option<Res<UiTheme>>,
     mut cancelled: ResMut<TreeDragCancelled>,
 ) {
     let target_content = drag_drop.event_target();
-    let Ok((mut bg, mut node)) = query.get_mut(target_content) else {
+    let Ok((mut bg, mut border, selected, hovered)) = query.get_mut(target_content) else {
         return;
     };
     drag_drop.propagate(false);
-    bg.0 = if selected_query.contains(target_content) {
-        tokens::SELECTED_BG
-    } else {
-        ROW_BG
-    };
-    node.border = UiRect::all(px(1.0));
+    paint_tree_row(theme.as_deref(), selected, hovered, &mut bg, &mut border);
     commands.entity(target_content).remove::<TreeDropPainted>();
     if std::mem::take(&mut cancelled.0) {
         return;
@@ -1041,66 +1155,22 @@ fn click_lock_toggle(
 }
 
 fn click_visibility_toggle(
-    mut click: On<PointerClick>,
+    click: On<crate::button::ButtonClickEvent>,
     toggles: Query<(), (With<TreeRowVisibilityToggle>, With<TreeViewRowPart>)>,
     parents: Query<&ChildOf>,
     tree_nodes: Query<&TreeNode>,
     mut commands: Commands,
 ) {
-    let toggle = click.event_target();
-    if !toggles.contains(toggle) || click.button != PointerButton::Primary {
+    if !toggles.contains(click.entity) {
         return;
     }
-    click.propagate(false);
-    let Some(source) = row_source(toggle, &parents, &tree_nodes) else {
+    let Some(source) = row_source(click.entity, &parents, &tree_nodes) else {
         return;
     };
     commands.trigger(TreeRowVisibilityToggled {
-        entity: toggle,
+        entity: click.entity,
         source_entity: source,
     });
-}
-
-fn hover_visibility_toggle(
-    hover: On<PointerOver>,
-    toggles: Query<&Children, (With<TreeRowVisibilityToggle>, With<TreeViewRowPart>)>,
-    mut text_color: Query<&mut TextColor>,
-) {
-    set_visibility_glyph(
-        hover.event_target(),
-        &toggles,
-        &mut text_color,
-        tokens::TEXT_SECONDARY,
-    );
-}
-
-fn unhover_visibility_toggle(
-    out: On<PointerOut>,
-    toggles: Query<&Children, (With<TreeRowVisibilityToggle>, With<TreeViewRowPart>)>,
-    mut text_color: Query<&mut TextColor>,
-) {
-    set_visibility_glyph(
-        out.event_target(),
-        &toggles,
-        &mut text_color,
-        tokens::TEXT_SECONDARY.with_alpha(0.4),
-    );
-}
-
-fn set_visibility_glyph(
-    toggle: Entity,
-    toggles: &Query<&Children, (With<TreeRowVisibilityToggle>, With<TreeViewRowPart>)>,
-    text_color: &mut Query<&mut TextColor>,
-    color: Color,
-) {
-    let Ok(children) = toggles.get(toggle) else {
-        return;
-    };
-    for child in children.iter() {
-        if let Ok(mut glyph) = text_color.get_mut(child) {
-            glyph.0 = color;
-        }
-    }
 }
 
 /// Walk up the [`ChildOf`] chain from any deeply-nested UI entity until we find
@@ -1291,10 +1361,17 @@ pub struct TreeDropPainted;
 pub fn cancel_tree_drag_on_escape(
     keys: Res<ButtonInput<KeyCode>>,
     painted: Query<Entity, With<TreeDropPainted>>,
-    rows: Query<(), With<TreeRowContent>>,
-    selected: Query<(), With<TreeRowSelected>>,
-    mut colours: Query<&mut BackgroundColor>,
-    mut nodes: Query<&mut Node>,
+    mut rows: Query<
+        (
+            &mut BackgroundColor,
+            &mut BorderColor,
+            Has<TreeRowSelected>,
+            Has<TreeRowHovered>,
+        ),
+        With<TreeRowContent>,
+    >,
+    mut lists: Query<&mut BackgroundColor, Without<TreeRowContent>>,
+    theme: Option<Res<UiTheme>>,
     mut line: ResMut<TreeDropLine>,
     mut spring: ResMut<TreeSpringLoad>,
     mut cancelled: ResMut<TreeDragCancelled>,
@@ -1304,19 +1381,10 @@ pub fn cancel_tree_drag_on_escape(
         return;
     }
     for entity in &painted {
-        if let Ok(mut colour) = colours.get_mut(entity) {
-            colour.0 = if !rows.contains(entity) {
-                Color::NONE
-            } else if selected.contains(entity) {
-                tokens::SELECTED_BG
-            } else {
-                ROW_BG
-            };
-        }
-        if rows.contains(entity)
-            && let Ok(mut node) = nodes.get_mut(entity)
-        {
-            node.border = UiRect::all(px(1.0));
+        if let Ok((mut bg, mut border, selected, hovered)) = rows.get_mut(entity) {
+            paint_tree_row(theme.as_deref(), selected, hovered, &mut bg, &mut border);
+        } else if let Ok(mut colour) = lists.get_mut(entity) {
+            colour.0 = Color::NONE;
         }
         commands.entity(entity).remove::<TreeDropPainted>();
     }

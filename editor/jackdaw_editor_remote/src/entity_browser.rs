@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use bevy::{prelude::*, tasks::Task, tasks::futures_lite::future};
+use bevy::{feathers::theme::UiTheme, prelude::*, tasks::Task, tasks::futures_lite::future};
 use jackdaw_feathers::{
     tokens,
-    tree_view::{TreeRowStyle, set_row_expand_toggle, tree_row},
+    tree_view::{TreeRowStyle, paint_tree_row, set_row_expand_toggle, tree_row},
 };
 use jackdaw_remote::scene_snapshot::RemoteEntity;
 use jackdaw_widgets::monitors::{Mutation, NotifyChanged};
@@ -582,15 +582,7 @@ fn spawn_remote_tree_row(
 
     let tree_row_entity = world
         .spawn((
-            tree_row(
-                &label,
-                false,
-                proxy,
-                EntityCategory::Entity,
-                false,
-                None,
-                &style,
-            ),
+            tree_row(&label, proxy, EntityCategory::Entity, false, None, &style),
             ChildOf(parent_container),
         ))
         .id();
@@ -721,9 +713,9 @@ pub(crate) fn on_remote_tree_row_clicked(
     mut commands: Commands,
     proxies: Query<&RemoteEntityProxy>,
     mut selection: ResMut<RemoteSelection>,
-    tree_row_contents: Query<Entity, With<TreeRowContent>>,
-    mut bg_query: Query<&mut BackgroundColor>,
+    mut contents: Query<(&mut BackgroundColor, &mut BorderColor), With<TreeRowContent>>,
     all_proxy_tree_nodes: Query<(&TreeNode, &Children)>,
+    theme: Option<Res<UiTheme>>,
 ) {
     let Ok(proxy) = proxies.get(event.source_entity) else {
         return;
@@ -735,10 +727,8 @@ pub(crate) fn on_remote_tree_row_clicked(
     for (tree_node, children) in &all_proxy_tree_nodes {
         if proxies.get(tree_node.0).is_ok() {
             for child in children.iter() {
-                if tree_row_contents.contains(child) {
-                    if let Ok(mut bg) = bg_query.get_mut(child) {
-                        bg.0 = jackdaw_feathers::tree_view::ROW_BG;
-                    }
+                if let Ok((mut bg, mut border)) = contents.get_mut(child) {
+                    paint_tree_row(theme.as_deref(), false, false, &mut bg, &mut border);
                     if let Ok(mut ec) = commands.get_entity(child) {
                         ec.remove::<TreeRowSelected>();
                     }
@@ -755,8 +745,8 @@ pub(crate) fn on_remote_tree_row_clicked(
 
         // Highlight the clicked row
         let content_entity = event.entity;
-        if let Ok(mut bg) = bg_query.get_mut(content_entity) {
-            bg.0 = tokens::SELECTED_BG;
+        if let Ok((mut bg, mut border)) = contents.get_mut(content_entity) {
+            paint_tree_row(theme.as_deref(), true, false, &mut bg, &mut border);
         }
         if let Ok(mut ec) = commands.get_entity(content_entity) {
             ec.insert(TreeRowSelected);

@@ -1,20 +1,31 @@
 use std::collections::HashSet;
 
 use bevy::{
+    feathers::{
+        controls::{
+            ButtonVariant, FeathersMenu, FeathersMenuItemCheckbox, FeathersMenuPopup,
+            FeathersMenuToolButton,
+        },
+        theme::{ThemedText, UiTheme},
+    },
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    ui::ui_transform::UiGlobalTransform,
+    ui::{Checked, ui_transform::UiGlobalTransform},
+    ui_widgets::{ValueChange, popover::PopoverAlign},
 };
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::entity_icons::{EntityIconRegistry, registered_icon};
 use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::lifecycle::OperatorAction;
 use jackdaw_feathers::{
-    button::ButtonClickEvent,
     context_menu::spawn_context_menu,
+    icons::{Icon, icon_scene},
+    menu::menu_popover,
     text_edit::{self, EditorTextEdit, TextEditCommitEvent, TextEditProps, TextEditValue},
     tokens,
-    tree_view::{ROW_BG, set_row_expand_toggle, tree_row_frame},
+    tree_view::{
+        TreeRowHovered, paint_tree_row, set_row_expand_toggle, tree_row_colors, tree_row_frame,
+    },
 };
 use jackdaw_input::{ActionOf, Condition, bindings};
 use jackdaw_widgets::context_menu::{ContextMenuAction, ContextMenuState};
@@ -23,7 +34,7 @@ use jackdaw_widgets::tree_view::{
     EntityCategory, TreeChildrenPopulated, TreeFocused, TreeIndex, TreeNode, TreeNodeExpanded,
     TreeRowChildren, TreeRowClicked, TreeRowContent, TreeRowDot, TreeRowDropped,
     TreeRowDroppedOnRoot, TreeRowInlineRename, TreeRowInserted, TreeRowLabel, TreeRowLockToggle,
-    TreeRowLockToggled, TreeRowRenamed, TreeRowSelected, TreeRowStartRename,
+    TreeRowLockToggled, TreeRowLocked, TreeRowRenamed, TreeRowSelected, TreeRowStartRename,
     TreeRowVisibilityToggle, TreeRowVisibilityToggled,
 };
 
@@ -91,9 +102,19 @@ pub struct HierarchyTreeContainer;
 #[derive(Resource, Default)]
 pub struct HierarchyShowAll(pub bool);
 
-/// Marker for the show-all toggle button in the hierarchy panel.
+/// The outliner's header row: the filter, the filter menu and the Add Entity
+/// button, in that order.
 #[derive(Component)]
-pub struct HierarchyShowAllButton;
+pub struct OutlinerHeader;
+
+/// The funnel button that opens the outliner's filter menu.
+#[derive(Component)]
+pub struct OutlinerFilterMenuButton;
+
+/// The filter menu entry that shows every entity in the outliner, checked
+/// while [`HierarchyShowAll`] is set.
+#[derive(Component)]
+pub struct HierarchyShowAllEntry;
 
 pub struct HierarchyPlugin;
 
@@ -119,7 +140,6 @@ impl Plugin for HierarchyPlugin {
                     apply_hierarchy_filter,
                     auto_focus_inline_rename,
                     populate_prefab_dialog,
-                    update_show_all_button_appearance,
                     on_show_all_changed,
                     jackdaw_feathers::tree_view::tree_keyboard_navigation,
                 )
@@ -155,7 +175,8 @@ impl Plugin for HierarchyPlugin {
                 )
                     .after(jackdaw_widgets::tree_view::maintain_tree_index),
             )
-            .add_observer(toggle_show_all_button)
+            .add_observer(build_outliner_header)
+            .add_observer(on_show_all_entry_chosen)
             .add_observer(handle_inline_rename_commit)
             .add_observer(on_root_entity_added)
             .add_observer(on_ui_root_added)
@@ -1699,19 +1720,33 @@ fn select_row_range(world: &mut World, clicked: Entity, target: Entity) {
     }
 }
 
-/// Paint `TreeRowSelected` and selected colors on every Outliner row whose
-/// source entity is in [`Selection`]. Unselected rows get [`ROW_BG`] and no
-/// border.
+/// Paint a row's label line as selected or not, keeping the hover fill of a
+/// row under the pointer.
+pub(crate) fn paint_row_content(world: &mut World, content: Entity, selected: bool) {
+    let hovered = world.get::<TreeRowHovered>(content).is_some();
+    let (fill, bar) = tree_row_colors(world.get_resource::<UiTheme>(), selected, hovered);
+    if let Some(mut background) = world.get_mut::<BackgroundColor>(content) {
+        background.0 = fill;
+    }
+    if let Some(mut border) = world.get_mut::<BorderColor>(content) {
+        *border = BorderColor::all(bar);
+    }
+}
+
+/// Mark every Outliner row whose source entity is in [`Selection`] with
+/// `TreeRowSelected` and paint it with the theme's selection fill and bar.
 fn sync_outliner_selection_highlights(
     mut commands: Commands,
     selection: Res<Selection>,
     tree_index: Res<TreeIndex>,
+    theme: Option<Res<UiTheme>>,
     containers: Query<Entity, With<HierarchyTreeContainer>>,
     tree_nodes: Query<&Children, With<TreeNode>>,
     mut contents: Query<
         (
             Entity,
             Has<TreeRowSelected>,
+            Has<TreeRowHovered>,
             &mut BackgroundColor,
             &mut BorderColor,
         ),
@@ -1729,26 +1764,22 @@ fn sync_outliner_selection_highlights(
                 continue;
             };
             for child in children.iter() {
-                let Ok((content, has_selected, mut bg, mut border)) = contents.get_mut(child)
+                let Ok((content, has_selected, hovered, mut bg, mut border)) =
+                    contents.get_mut(child)
                 else {
                     continue;
                 };
                 if has_selected == want {
                     break;
                 }
-                if want {
-                    if let Ok(mut ec) = commands.get_entity(content) {
+                if let Ok(mut ec) = commands.get_entity(content) {
+                    if want {
                         ec.insert(TreeRowSelected);
-                    }
-                    bg.0 = tokens::SELECTED_BG;
-                    *border = BorderColor::all(tokens::SELECTED_BORDER);
-                } else {
-                    if let Ok(mut ec) = commands.get_entity(content) {
+                    } else {
                         ec.remove::<TreeRowSelected>();
                     }
-                    bg.0 = ROW_BG;
-                    *border = BorderColor::all(Color::NONE);
                 }
+                paint_tree_row(theme.as_deref(), want, hovered, &mut bg, &mut border);
                 break;
             }
         }
@@ -2619,7 +2650,6 @@ fn sync_row_lock_glyphs(
     toggles: Query<(), With<TreeRowLockToggle>>,
     mut glyphs: Query<(&mut Text, &mut TextColor)>,
 ) {
-    use jackdaw_feathers::icons::Icon;
     for (row, node, drawn) in &rows {
         let wanted = locked.contains(node.0);
         if drawn.is_some_and(|drawn| drawn.0 == wanted) {
@@ -2650,6 +2680,11 @@ fn sync_row_lock_glyphs(
                 written = true;
             }
         }
+        if wanted {
+            commands.entity(toggle).insert(TreeRowLocked);
+        } else {
+            commands.entity(toggle).remove::<TreeRowLocked>();
+        }
         if written {
             commands.entity(row).insert(RowLockGlyph(wanted));
         }
@@ -2659,23 +2694,25 @@ fn sync_row_lock_glyphs(
 /// Sync the eye toggle glyph for every Outliner row of `entity` to its
 /// visibility state, dimming when hidden so the state always reads correctly.
 pub(crate) fn refresh_row_visibility_glyph(world: &mut World, entity: Entity, hidden: bool) {
-    use jackdaw_feathers::icons::Icon;
     let glyph = String::from(if hidden { Icon::EyeOff } else { Icon::Eye }.unicode());
-    let alpha = if hidden { 0.7 } else { 0.4 };
+    let alpha = if hidden {
+        jackdaw_feathers::tree_view::EYE_HIDDEN_ALPHA
+    } else {
+        1.0
+    };
     let rows: Vec<Entity> = world
         .resource::<TreeIndex>()
         .rows_for_source(entity)
         .map(|(_container, row)| row)
         .collect();
     for row in rows {
-        // TreeNode -> TreeRowContent -> TreeRowVisibilityToggle -> glyph Text.
         let Some(content) = first_child_with::<TreeRowContent>(world, row) else {
             continue;
         };
         let Some(toggle) = first_child_with::<TreeRowVisibilityToggle>(world, content) else {
             continue;
         };
-        let Some(glyph_text) = world.get::<Children>(toggle).and_then(|c| c.iter().next()) else {
+        let Some(glyph_text) = first_child_with::<Text>(world, toggle) else {
             continue;
         };
         if let Some(mut text) = world.get_mut::<Text>(glyph_text) {
@@ -2747,6 +2784,7 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
     ctx.register_operator::<EntityReparentOp>()
         .register_operator::<RenameBeginOp>()
         .register_operator::<HierarchyOpenContextMenuOp>()
+        .register_operator::<HierarchyToggleShowAllOp>()
         .register_operator::<PrefabSaveAsPrefabOp>()
         .register_operator::<PrefabSaveSceneAsPrefabOp>()
         .register_operator::<PrefabSaveAsVariantOp>()
@@ -3271,42 +3309,118 @@ pub fn prefab_save_as_variant(
     OperatorResult::Finished
 }
 
-/// Toggle the show-all state when the button is clicked.
-fn toggle_show_all_button(
-    click: On<ButtonClickEvent>,
-    buttons: Query<(), With<HierarchyShowAllButton>>,
+/// Show every entity in the outliner, editor internals and unnamed entities
+/// included, or only the named ones.
+#[operator(
+    id = "hierarchy.toggle_show_all",
+    label = "Show All Entities",
+    description = "Show editor-internal and unnamed entities in the outliner, or hide them again.",
+    allows_undo = false
+)]
+pub(crate) fn hierarchy_toggle_show_all(
+    _: In<OperatorParameters>,
     mut show_all: ResMut<HierarchyShowAll>,
+) -> OperatorResult {
+    show_all.0 = !show_all.0;
+    OperatorResult::Finished
+}
+
+/// Choosing the Show All Entities entry runs its operator.
+fn on_show_all_entry_chosen(
+    chosen: On<ValueChange<bool>>,
+    entries: Query<(), With<HierarchyShowAllEntry>>,
+    mut commands: Commands,
 ) {
-    if buttons.contains(click.entity) {
-        show_all.0 = !show_all.0;
+    if entries.contains(chosen.source) {
+        commands.operator(HierarchyToggleShowAllOp::ID).call();
     }
 }
 
-/// Update the show-all button icon color based on active state.
-fn update_show_all_button_appearance(
-    show_all: Res<HierarchyShowAll>,
-    buttons: Query<&Children, With<HierarchyShowAllButton>>,
-    mut text_colors: Query<&mut TextColor>,
-) {
-    if !show_all.is_changed() {
-        return;
-    }
-    let color = if show_all.0 {
-        tokens::TEXT_PRIMARY
-    } else {
-        tokens::TEXT_SECONDARY
-    };
-    for children in &buttons {
-        for child in children.iter() {
-            if let Ok(mut tc) = text_colors.get_mut(child) {
-                tc.0 = color;
+/// Fill an outliner header with the filter, the filter menu and the Add Entity
+/// button.
+fn build_outliner_header(add: On<Add<OutlinerHeader>>, mut commands: Commands) {
+    let header = add.entity;
+    commands.queue(move |world: &mut World| spawn_outliner_header_controls(world, header));
+}
+
+fn spawn_outliner_header_controls(world: &mut World, header: Entity) -> Result {
+    world.get_entity(header)?;
+    let show_all = world.resource::<HierarchyShowAll>().0;
+    let funnel = String::from(Icon::Funnel.unicode());
+    let label = String::from("Show All Entities");
+    {
+        let mut commands = world.commands();
+        commands.spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: px(0.0),
+                ..default()
+            },
+            ChildOf(header),
+            children![(
+                HierarchyFilter,
+                text_edit::text_edit(
+                    TextEditProps::default()
+                        .with_placeholder("Filter...")
+                        .allow_empty()
+                ),
+            )],
+        ));
+        let menu = commands
+            .spawn_scene(bsn! { @FeathersMenu })
+            .insert(ChildOf(header))
+            .id();
+        commands
+            .spawn_scene(bsn! {
+                @FeathersMenuToolButton {
+                    @caption: bsn! { @icon_scene(funnel, tokens::TEXT_SIZE_SM_PX) },
+                }
+                ButtonVariant::Plain
+            })
+            .insert((OutlinerFilterMenuButton, ChildOf(menu)));
+        let popup = commands
+            .spawn_scene(bsn! { @FeathersMenuPopup })
+            .insert((
+                menu_popover(PopoverAlign::End, PopoverAlign::Start),
+                ChildOf(menu),
+            ))
+            .id();
+        let mut entry = commands.spawn_scene(bsn! {
+            @FeathersMenuItemCheckbox {
+                @caption: bsn! { Text(label) ThemedText },
             }
+        });
+        entry.insert((HierarchyShowAllEntry, ChildOf(popup)));
+        if show_all {
+            entry.insert(Checked);
+        }
+        commands
+            .spawn_scene(crate::layout::toolbar_op_button(
+                crate::add_entity_picker::EntityAddPickerOp::ID,
+                Icon::Plus,
+            ))
+            .insert((crate::add_entity_picker::AddEntityButton, ChildOf(header)));
+    }
+    world.flush();
+    Ok(())
+}
+
+/// When the show-all toggle changes, check or uncheck its menu entries, then
+/// clear and rebuild the hierarchy.
+fn on_show_all_changed(
+    show_all: Res<HierarchyShowAll>,
+    entries: Query<Entity, With<HierarchyShowAllEntry>>,
+    mut commands: Commands,
+) {
+    if show_all.is_changed() {
+        for entry in &entries {
+            jackdaw_feathers::utils::set_marker_if_alive::<Checked>(
+                &mut commands,
+                entry,
+                show_all.0,
+            );
         }
     }
-}
-
-/// When the show-all toggle changes, clear and rebuild the hierarchy.
-fn on_show_all_changed(show_all: Res<HierarchyShowAll>, mut commands: Commands) {
     if show_all.is_changed() && !show_all.is_added() {
         commands.queue(|world: &mut World| {
             if let Err(err) = world.run_system_cached(clear_all_tree_rows) {

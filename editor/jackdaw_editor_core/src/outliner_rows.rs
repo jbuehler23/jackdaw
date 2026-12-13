@@ -135,12 +135,12 @@ pub(crate) fn build_row(world: &mut World, row: Entity) {
     };
     world.entity_mut(row).insert(tree_row_parts(
         &label,
-        selected,
         category,
         inherited,
         icon_override,
         &style,
     ));
+    world.flush();
     set_row_expand_toggle(world, row, has_children);
     if selected
         && let Some(content) = world.get::<Children>(row).and_then(|children| {
@@ -150,6 +150,7 @@ pub(crate) fn build_row(world: &mut World, row: Entity) {
         })
     {
         world.entity_mut(content).insert(TreeRowSelected);
+        crate::hierarchy::paint_row_content(world, content, true);
     }
     if world.get::<Visibility>(source) == Some(&Visibility::Hidden) {
         crate::hierarchy::refresh_row_visibility_glyph(world, source, true);

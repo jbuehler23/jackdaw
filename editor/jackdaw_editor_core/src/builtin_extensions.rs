@@ -104,12 +104,7 @@ impl JackdawExtension for CoreWindowsExtension {
                 .with_default_area(DefaultArea::Left)
                 .with_priority(0)
                 .with_build(|window| {
-                    let icon_font = window
-                        .world()
-                        .get_resource::<jackdaw_feathers::icons::IconFont>()
-                        .map(|f| f.0.clone())
-                        .unwrap_or_default();
-                    window.spawn(crate::layout::hierarchy_content(icon_font));
+                    window.spawn(crate::layout::hierarchy_content());
                 }),
         );
 

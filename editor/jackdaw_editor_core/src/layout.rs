@@ -1,7 +1,7 @@
 use bevy::app::PropagateOver;
 use bevy::feathers::controls::{ButtonVariant, FeathersToolButton};
 use bevy::feathers::theme::{InheritableThemeTextColor, ThemedText};
-use bevy::{prelude::*, ui_widgets::observe};
+use bevy::prelude::*;
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
     button::{
@@ -29,7 +29,7 @@ use crate::{
     gizmo_ops::GizmoSpaceToggleOp,
     gizmos::GizmoSpace,
     grid_ops::{GridDecreaseOp, GridIncreaseOp, GridToggleSnapOp},
-    hierarchy::{HierarchyPanel, HierarchyShowAllButton, HierarchyTreeContainer},
+    hierarchy::{HierarchyPanel, HierarchyTreeContainer, OutlinerHeader},
     inspector::Inspector,
     pie::{PiePauseOp, PiePlayOp, PieStepOp, PieStopOp, PlayPhase, PlayStatus},
     snapping::SnapSettings,
@@ -682,8 +682,9 @@ pub fn toolbar_op_button(op_id: &'static str, icon: Icon) -> impl Scene {
     }
 }
 
-pub fn hierarchy_content(icon_font: Handle<Font>) -> impl Bundle {
-    let add_entity_icon_font = icon_font.clone();
+/// The outliner: a header the filter, the filter menu and the Add Entity
+/// button are put in, the tree, the runtime group and the scene counts.
+pub fn hierarchy_content() -> impl Bundle {
     (
         HierarchyPanel,
         Node {
@@ -695,75 +696,15 @@ pub fn hierarchy_content(icon_font: Handle<Font>) -> impl Bundle {
         },
         children![
             (
+                OutlinerHeader,
                 Node {
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: px(tokens::SPACING_XS),
                     width: percent(100),
                     padding: UiRect::vertical(px(tokens::SPACING_XS)),
-                    border_radius: BorderRadius::all(px(tokens::BORDER_RADIUS_SM)),
                     ..Default::default()
                 },
-                children![
-                    (
-                        Node {
-                            flex_grow: 1.0,
-                            ..Default::default()
-                        },
-                        children![(
-                            HierarchyFilter,
-                            text_edit::text_edit(
-                                TextEditProps::default()
-                                    .with_placeholder("Filter...")
-                                    .allow_empty()
-                            ),
-                        )],
-                    ),
-                    (
-                        HierarchyShowAllButton,
-                        jackdaw_feathers::tooltip::Tooltip::title("Show All Entities")
-                            .with_description(
-                                "Toggle visibility of editor-internal entities and \
-                                 hidden objects in the hierarchy.",
-                            ),
-                        icon_button(
-                            IconButtonProps::new(Icon::Eye)
-                                .variant(EditorButtonVariant::Ghost)
-                                .color(tokens::TEXT_SECONDARY),
-                            &icon_font,
-                        ),
-                    ),
-                ],
-            ),
-            (
-                crate::add_entity_picker::AddEntityButton,
-                button(ButtonProps::new("").align_left()),
-                observe(|mut click: On<PointerClick>, mut commands: Commands| {
-                    click.propagate(false);
-                    commands.queue(|world: &mut World| {
-                        world.run_system_cached(crate::add_entity_picker::open_add_entity_picker)
-                    });
-                },),
-                children![
-                    (
-                        Text::new(String::from(Icon::PackagePlus.unicode())),
-                        TextFont {
-                            font: add_entity_icon_font.into(),
-                            font_size: tokens::ICON_SM,
-                            ..Default::default()
-                        },
-                        TextColor(tokens::TEXT_PRIMARY),
-                    ),
-                    (
-                        LocalizedText::new("add-entity"),
-                        TextFont {
-                            font_size: tokens::TEXT_SIZE,
-                            weight: FontWeight::MEDIUM,
-                            ..Default::default()
-                        },
-                        TextColor(tokens::TEXT_PRIMARY),
-                    ),
-                ],
             ),
             (
                 HierarchyTreeContainer,
