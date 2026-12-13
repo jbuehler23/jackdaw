@@ -10,6 +10,7 @@ use bevy::ui_widgets::{
 };
 
 use crate::area::{DockTabContent, DockWindow};
+use crate::chrome::PANE_GAP;
 use crate::dock::{LiveDock, document_title};
 use crate::dock_convert::{DockAreas, parse_panel_key};
 use crate::registry::{DockWindowBuildFn, WindowRegistry};
@@ -26,15 +27,21 @@ pub struct EditorDock;
 #[derive(Component, Clone)]
 struct PanelBuild(DockWindowBuildFn);
 
+/// Shows [`LiveDock`] on a new [`EditorDock`], inset by the gap between its
+/// groups.
 pub(crate) fn on_add_editor_dock(
     add: On<Add<EditorDock>>,
     live: Res<LiveDock>,
+    mut nodes: Query<&mut Node>,
     mut commands: Commands,
-) {
+) -> Result {
+    let dock = add.event_target();
+    nodes.get_mut(dock)?.padding = UiRect::all(px(PANE_GAP));
     commands
-        .entity(add.event_target())
+        .entity(dock)
         .insert((live.tree.clone(), live.areas.clone(), FeathersDock))
         .observe(apply_dock_change);
+    Ok(())
 }
 
 /// Applies a change the user made through the dock UI to [`LiveDock`]. A

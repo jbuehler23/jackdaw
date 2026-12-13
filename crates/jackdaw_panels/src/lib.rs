@@ -13,7 +13,7 @@ pub mod workspace_tabs;
 pub use area::{DockTabContent, DockWindow, IconFontHandle};
 pub use chrome::{
     AddWindowButton, AddWindowMenuItem, DockTabClose, GroupMenuPopup, GroupTabMenuItem,
-    MIN_GROUP_SIZE, SPLIT_HANDLE_SIZE, minimum_extent,
+    MIN_GROUP_SIZE, PANE_GAP, PaneMenuButton, PaneMenuItem, SPLIT_HANDLE_SIZE, minimum_extent,
 };
 pub use dock::{Dock, DockSnapshot, DockView, LiveDock, PanelTab};
 pub use dock_convert::{DockAreas, LayoutRepair, is_valid_window_id, panel_key, parse_panel_key};
@@ -64,12 +64,14 @@ impl Plugin for EditorDockPlugin {
                         panels::build_dock_panels.run_if(panels::dock_or_registry_changed),
                         chrome::add_tab_close_buttons,
                         chrome::add_group_add_buttons,
+                        chrome::add_pane_menu_buttons,
+                        chrome::round_groups,
                     )
                         .in_set(DockSystems::Panels),
                     (
                         chrome::keep_group_minimum,
                         chrome::show_close_on_hover,
-                        chrome::reserve_add_button_space,
+                        chrome::fit_tab_strips,
                     )
                         .in_set(DockSystems::Titles),
                 ),

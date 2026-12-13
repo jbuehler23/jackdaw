@@ -1,6 +1,7 @@
 //! The editor dock driven the way the user drives it: changes Bevy's dock
-//! UI sends, the close buttons, each group's menu, group minimums, panel
-//! resizing and saved layouts that cannot be read.
+//! UI sends, the close buttons, each group's menus, the frame around groups,
+//! group minimums, split handles, panel resizing and saved layouts that
+//! cannot be read.
 
 use std::sync::Arc;
 
@@ -9,25 +10,31 @@ use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
 use bevy::feathers::controls::{FeathersMenuDivider, FeathersMenuPopup, FeathersTabList};
+use bevy::feathers::theme::ThemeBackgroundColor;
 use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
 use bevy::picking::{
     backend::HitData,
-    events::{Pointer, PointerClick, PointerPress, PointerRelease},
+    events::{
+        Pointer, PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress,
+        PointerRelease,
+    },
     pointer::{Location, PointerButton, PointerId},
 };
 use bevy::prelude::*;
-use bevy::ui::{Checked, ComputedNode, UiGlobalTransform};
+use bevy::ui::{Checked, ComputedNode, InteractionDisabled, UiGlobalTransform};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverSide};
 use bevy::ui_widgets::{
-    DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId, DockTabBinding, DockTree, Pane,
-    SplitPane,
+    ControlOrientation, DockChange, DockEdge, DockEdit, DockNodeBinding, DockNodeId,
+    DockPanelContent, DockTabBinding, DockTree, Pane, SplitPane, SplitPaneHandle,
 };
 use bevy::window::{PrimaryWindow, WindowRef};
 use jackdaw_api::prelude::*;
+use jackdaw_feathers::tokens::CORNER_RADIUS_LG;
 use jackdaw_panels::{
     AddWindowButton, AddWindowMenuItem, DockLayout, DockTabClose, DockView, DockWindowDescriptor,
-    EditorDock, GroupTabMenuItem, LayoutGroup, LiveDock, MIN_GROUP_SIZE, PanelTab, SavedDock,
-    WindowRegistry, WorkspaceChanged, WorkspacePersist, WorkspaceRegistry, WorkspacesPersist,
+    EditorDock, GroupTabMenuItem, LayoutGroup, LiveDock, MIN_GROUP_SIZE, PANE_GAP, PaneMenuButton,
+    PaneMenuItem, PanelTab, SPLIT_HANDLE_SIZE, SavedDock, WindowRegistry, WorkspaceChanged,
+    WorkspacePersist, WorkspaceRegistry, WorkspacesPersist,
 };
 
 fn host(app: &mut App) -> Entity {
@@ -874,4 +881,498 @@ fn a_layout_saved_by_a_later_editor_is_backed_up() {
     jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
     jackdaw::scene_io::save_layout_to_project(app.world_mut());
     assert_eq!(written_settings(&app)["layout_backup"], original);
+}
+
+/// Make the dock fill the window, as the editor layout does.
+fn fill_window(app: &mut App) {
+    let dock = host(app);
+    let mut node = app
+        .world_mut()
+        .get_mut::<Node>(dock)
+        .expect("the dock's node");
+    node.width = percent(100);
+    node.height = percent(100);
+}
+
+/// The group entity Bevy's dock built for `leaf`.
+fn group_entity(app: &mut App, leaf: DockNodeId) -> Entity {
+    let dock = host(app);
+    let world = app.world_mut();
+    world
+        .query_filtered::<(Entity, &DockNodeBinding), Without<SplitPane>>()
+        .iter(world)
+        .find(|(_, binding)| binding.dock == dock && binding.node == leaf)
+        .map(|(entity, _)| entity)
+        .expect("the group's entity")
+}
+
+/// The only split handle of the editor dock.
+fn only_handle(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    let handles: Vec<Entity> = world
+        .query_filtered::<Entity, With<SplitPaneHandle>>()
+        .iter(world)
+        .collect();
+    assert_eq!(handles.len(), 1, "one split");
+    handles[0]
+}
+
+fn width(app: &App, entity: Entity) -> f32 {
+    let computed = app.world().get::<ComputedNode>(entity).expect("laid out");
+    computed.size().x * computed.inverse_scale_factor()
+}
+
+fn top_edge(app: &App, entity: Entity) -> f32 {
+    let world = app.world();
+    let computed = world.get::<ComputedNode>(entity).expect("a laid out node");
+    let transform = world
+        .get::<UiGlobalTransform>(entity)
+        .expect("a placed node");
+    transform.translation.y - computed.size().y / 2.0
+}
+
+fn close_to(actual: f32, expected: f32) -> bool {
+    (actual - expected).abs() < 0.5
+}
+
+#[test]
+fn neighboring_groups_are_apart_by_a_gap_their_split_handle_fills() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    for _ in 0..2 {
+        app.update();
+    }
+    let leaf = group(&app, "left");
+    let left = group_entity(&mut app, leaf);
+    let leaf = group(&app, "center");
+    let center = group_entity(&mut app, leaf);
+    let handle = only_handle(&mut app);
+    let dock = host(&mut app);
+
+    let gap = left_edge(&app, center) - right_edge(&app, left);
+    assert!(
+        close_to(gap, SPLIT_HANDLE_SIZE),
+        "the groups are {gap} apart"
+    );
+    assert!(close_to(left_edge(&app, handle), right_edge(&app, left)));
+    assert!(close_to(right_edge(&app, handle), left_edge(&app, center)));
+
+    let inset = left_edge(&app, left) - left_edge(&app, dock);
+    assert!(close_to(inset, PANE_GAP), "the dock's edge is {inset} away");
+    let inset = top_edge(&app, left) - top_edge(&app, dock);
+    assert!(close_to(inset, PANE_GAP), "the dock's top is {inset} away");
+}
+
+#[test]
+fn groups_are_rounded_on_the_themed_pane_background_under_a_borderless_strip() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    let leaf = group(&app, "center");
+    let center = group_entity(&mut app, leaf);
+    let world = app.world();
+    assert!(
+        world
+            .get::<ThemeBackgroundColor>(center)
+            .is_some_and(|background| background.0 == bevy::feathers::tokens::PANE_BODY_BG)
+    );
+    let node = world.get::<Node>(center).expect("a node");
+    assert_eq!(node.border_radius, BorderRadius::all(CORNER_RADIUS_LG));
+    assert_eq!(
+        node.overflow,
+        Overflow::clip(),
+        "content stays in the group"
+    );
+
+    let leaf = group(&app, "center");
+    let button = add_button(&mut app, leaf);
+    let strip = tab_strip(&mut app, button);
+    let strip = app.world().get::<Node>(strip).expect("a node");
+    assert_eq!(strip.border_radius, BorderRadius::top(CORNER_RADIUS_LG));
+    assert_eq!(strip.border.bottom, Val::Px(0.0));
+}
+
+#[test]
+fn a_groups_tabs_sit_between_its_pane_menu_and_add_buttons() {
+    let mut app = app_with_dock();
+    two_groups(&mut app);
+    fill_window(&mut app);
+    for _ in 0..2 {
+        app.update();
+    }
+    let leaf = group(&app, "center");
+    let menu_button = pane_menu_button(&mut app, leaf);
+    let add = add_button(&mut app, leaf);
+    let strip = tab_strip(&mut app, add);
+    let headers: Vec<Entity> = app
+        .world()
+        .get::<Children>(strip)
+        .expect("tab headers")
+        .iter()
+        .filter(|child| app.world().entity(*child).contains::<DockTabBinding>())
+        .collect();
+    assert_eq!(headers.len(), 2);
+    let (first_left, menu_right) = (left_edge(&app, headers[0]), right_edge(&app, menu_button));
+    assert!(first_left >= menu_right, "{first_left} < {menu_right}");
+    let (last_right, add_left) = (right_edge(&app, headers[1]), left_edge(&app, add));
+    assert!(last_right <= add_left, "{last_right} > {add_left}");
+}
+
+/// The pane menu button of the group `leaf`.
+fn pane_menu_button(app: &mut App, leaf: DockNodeId) -> Entity {
+    let group = group_entity(app, leaf);
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &PaneMenuButton)>()
+        .iter(world)
+        .find(|(_, button)| button.group == group)
+        .map(|(entity, _)| entity)
+        .expect("the group's pane menu button")
+}
+
+/// A pane menu's items in menu order, `None` for a divider, with whether
+/// each is enabled.
+fn pane_entries(app: &App, popup: Entity) -> Vec<Option<(PaneMenuItem, bool)>> {
+    let world = app.world();
+    let Some(children) = world.get::<Children>(popup) else {
+        return Vec::new();
+    };
+    children
+        .iter()
+        .filter_map(|child| {
+            let entity = world.entity(child);
+            if let Some(item) = entity.get::<PaneMenuItem>() {
+                Some(Some((*item, !entity.contains::<InteractionDisabled>())))
+            } else if entity.contains::<FeathersMenuDivider>() {
+                Some(None)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn pane_item(app: &App, popup: Entity, wanted: PaneMenuItem) -> Entity {
+    let world = app.world();
+    world
+        .get::<Children>(popup)
+        .expect("menu items")
+        .iter()
+        .find(|child| world.get::<PaneMenuItem>(*child) == Some(&wanted))
+        .expect("the menu item")
+}
+
+#[test]
+fn the_pane_menu_offers_the_front_tab_and_closes_it() {
+    let mut app = app_with_dock();
+    let [_, second, document] = two_groups(&mut app);
+    assert!(jackdaw_panels::dock::activate(app.world_mut(), document));
+    app.update();
+    let leaf = group(&app, "center");
+    let button = pane_menu_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    assert!(is_open(&app, popup), "the click opened the menu");
+    assert_eq!(
+        pane_entries(&app, popup),
+        [
+            Some((PaneMenuItem::CloseTab(document), true)),
+            Some((PaneMenuItem::CloseOtherTabs(document), true)),
+            None,
+            Some((
+                PaneMenuItem::MoveToNewGroup(document, DockEdge::Right),
+                true
+            )),
+            Some((
+                PaneMenuItem::MoveToNewGroup(document, DockEdge::Bottom),
+                true
+            )),
+            None,
+            Some((PaneMenuItem::ResetLayout, true)),
+        ]
+    );
+
+    let item = pane_item(&app, popup, PaneMenuItem::CloseTab(document));
+    click(&mut app, item);
+    let dock = view(&app);
+    assert_eq!(dock.tabs_of(DOCUMENT).count(), 0, "the front tab closed");
+    assert_eq!(dock.group_tabs(second), [second]);
+    assert!(!is_open(&app, popup), "the choice closed the menu");
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+}
+
+#[test]
+fn close_other_tabs_leaves_only_the_front_tab_and_then_is_disabled() {
+    let mut app = app_with_dock();
+    let [first, second, _] = two_groups(&mut app);
+    jackdaw_panels::dock::open_in_group(app.world_mut(), second, FIRST).expect("a tab");
+    assert!(jackdaw_panels::dock::activate(app.world_mut(), second));
+    app.update();
+    let leaf = group(&app, "center");
+    let button = pane_menu_button(&mut app, leaf);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    let item = pane_item(&app, popup, PaneMenuItem::CloseOtherTabs(second));
+
+    click(&mut app, item);
+    let dock = view(&app);
+    assert_eq!(dock.group_tabs(second), [second]);
+    assert_eq!(dock.tabs_of(DOCUMENT).count(), 0);
+    assert_eq!(dock.group_tabs(first), [first], "other groups are kept");
+
+    click(&mut app, button);
+    let entries = pane_entries(&app, popup);
+    assert!(entries.contains(&Some((PaneMenuItem::CloseOtherTabs(second), false))));
+    assert!(entries.contains(&Some((
+        PaneMenuItem::MoveToNewGroup(second, DockEdge::Right),
+        false
+    ))));
+}
+
+/// Drag `handle` along x by `distance` with the primary button, as the
+/// pointer does, and run two frames.
+fn drag_handle(app: &mut App, handle: Entity, distance: f32) {
+    let pointer = pointer(app);
+    let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+    let distance = Vec2::new(distance, 0.0);
+    let world = app.world_mut();
+    world.trigger(PointerDragStart {
+        entity: handle,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        hit,
+    });
+    world.trigger(PointerDrag {
+        entity: handle,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        distance,
+        delta: distance,
+    });
+    world.trigger(PointerDragEnd {
+        entity: handle,
+        pointer,
+        button: PointerButton::Primary,
+        distance,
+    });
+    world.flush();
+    for _ in 0..2 {
+        app.update();
+    }
+}
+
+#[test]
+fn dragging_a_split_handle_resizes_its_groups_down_to_the_minimum() {
+    let mut app = app_with_dock();
+    let [first, _, _] = two_groups(&mut app);
+    fill_window(&mut app);
+    for _ in 0..2 {
+        app.update();
+    }
+    let leaf = group(&app, "left");
+    let left = group_entity(&mut app, leaf);
+    let handle = only_handle(&mut app);
+    let before = width(&app, left);
+
+    drag_handle(&mut app, handle, -100.0);
+    let after = width(&app, left);
+    assert!(close_to(after, before - 100.0), "{before} became {after}");
+    let share = view(&app).group_share(first).expect("a share");
+    assert!(share < 0.5, "the live dock took the new size: {share}");
+
+    drag_handle(&mut app, handle, -10_000.0);
+    let narrowest = width(&app, left);
+    assert!(
+        close_to(narrowest, MIN_GROUP_SIZE),
+        "the group stopped at {narrowest}"
+    );
+}
+
+/// The rect `entity` covers on screen: left, top, right and bottom.
+fn rect(app: &App, entity: Entity) -> [f32; 4] {
+    [
+        left_edge(app, entity),
+        top_edge(app, entity),
+        right_edge(app, entity),
+        top_edge(app, entity)
+            + app
+                .world()
+                .get::<ComputedNode>(entity)
+                .expect("laid out")
+                .size()
+                .y,
+    ]
+}
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+#[test]
+fn a_tab_in_a_group_at_the_minimum_width_keeps_its_close_button_clear_of_the_header_buttons() {
+    let mut app = app_with_dock();
+    let layout = DockLayout::row([
+        (0.01, LayoutGroup::new("left", [FIRST]).persistent().into()),
+        (
+            0.99,
+            LayoutGroup::new("center", [SECOND]).persistent().into(),
+        ),
+    ]);
+    let tabs = jackdaw_panels::dock::set_layout(app.world_mut(), &layout).expect("a layout");
+    fill_window(&mut app);
+    for _ in 0..3 {
+        app.update();
+    }
+    let leaf = group(&app, "left");
+    let left = group_entity(&mut app, leaf);
+    let narrowest = width(&app, left);
+    assert!(
+        close_to(narrowest, MIN_GROUP_SIZE),
+        "the group is {narrowest} wide"
+    );
+
+    let close = app
+        .world_mut()
+        .query::<(Entity, &DockTabClose)>()
+        .iter(app.world())
+        .find(|(_, close)| close.0 == tabs[0])
+        .map(|(entity, _)| entity)
+        .expect("the tab's close button");
+    let close = rect(&app, close);
+    let menu_button = pane_menu_button(&mut app, leaf);
+    let add = add_button(&mut app, leaf);
+    assert!(
+        !overlap(close, rect(&app, menu_button)),
+        "{close:?} under the pane menu button"
+    );
+    assert!(
+        !overlap(close, rect(&app, add)),
+        "{close:?} under the add button"
+    );
+    assert!(
+        close[2] <= right_edge(&app, left),
+        "the close button is inside the group"
+    );
+}
+
+/// The content entity Bevy's dock keeps for `tab`.
+fn content_of(app: &mut App, tab: PanelTab) -> Entity {
+    let id = bevy::ui_widgets::DockTabId::from(tab);
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &DockPanelContent)>()
+        .iter(world)
+        .find(|(_, content)| content.tab == id)
+        .map(|(entity, _)| entity)
+        .expect("the tab's content")
+}
+
+/// Choose "Move to new group" toward `edge` from the center group's pane
+/// menu for its front tab, the document, and check where it went.
+fn move_document_from_the_menu(edge: DockEdge, orientation: ControlOrientation) {
+    let mut app = app_with_dock();
+    let [_, second, document] = two_groups(&mut app);
+    assert!(jackdaw_panels::dock::activate(app.world_mut(), document));
+    app.update();
+    let content = content_of(&mut app, document);
+    let center = group(&app, "center");
+    let button = pane_menu_button(&mut app, center);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    let item = pane_item(&app, popup, PaneMenuItem::MoveToNewGroup(document, edge));
+
+    click(&mut app, item);
+    let dock = view(&app);
+    assert_eq!(
+        dock.group_tabs(document),
+        [document],
+        "alone in a new group"
+    );
+    assert_eq!(dock.group_tabs(second), [second]);
+    let tree = app.world().resource::<LiveDock>().tree();
+    let moved = tree
+        .find_leaf_for_tab(document.into())
+        .expect("the new group");
+    let (split, along) = dock.split_of(moved).expect("a split");
+    assert_eq!(along, orientation);
+    let children: Vec<DockNodeId> = (tree.node(split))
+        .and_then(|node| node.as_split())
+        .expect("a split")
+        .children()
+        .iter()
+        .map(|child| child.node)
+        .collect();
+    let at = |node| children.iter().position(|child| *child == node);
+    assert_eq!(
+        at(moved),
+        at(center).map(|index| index + 1),
+        "{edge:?} of the group"
+    );
+    assert_eq!(
+        content_of(&mut app, document),
+        content,
+        "the content is kept"
+    );
+
+    let button = pane_menu_button(&mut app, moved);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    let entries = pane_entries(&app, popup);
+    for edge in [DockEdge::Right, DockEdge::Bottom] {
+        assert!(entries.contains(&Some((PaneMenuItem::MoveToNewGroup(document, edge), false))));
+    }
+}
+
+#[test]
+fn move_to_new_group_right_puts_the_tab_in_a_group_beside_its_own() {
+    move_document_from_the_menu(DockEdge::Right, ControlOrientation::Horizontal);
+}
+
+#[test]
+fn move_to_new_group_below_puts_the_tab_in_a_group_under_its_own() {
+    move_document_from_the_menu(DockEdge::Bottom, ControlOrientation::Vertical);
+}
+
+#[test]
+fn reset_layout_from_the_pane_menu_restores_the_built_in_layout() {
+    let mut app = app_with_dock();
+    jackdaw::init_layout(app.world_mut());
+    for _ in 0..2 {
+        app.update();
+    }
+    let built_in = view(&app).describe_groups();
+    two_groups(&mut app);
+    assert_ne!(view(&app).describe_groups(), built_in);
+
+    let center = group(&app, "center");
+    let button = pane_menu_button(&mut app, center);
+    let popup = popup_of(&app, button);
+    click(&mut app, button);
+    let item = pane_item(&app, popup, PaneMenuItem::ResetLayout);
+    click(&mut app, item);
+    assert_eq!(view(&app).describe_groups(), built_in);
+}
+
+#[test]
+fn moving_a_tab_to_a_new_group_is_refused_for_an_unknown_edge_or_a_lone_tab() {
+    let mut app = app_with_dock();
+    let [first, second, _] = two_groups(&mut app);
+    let move_tab = |app: &mut App, tab: PanelTab, edge: &str| {
+        app.world_mut()
+            .operator("dock.move_tab_to_new_group")
+            .param("tab_id", tab.to_int().expect("an integer id"))
+            .param("edge", edge.to_string())
+            .call()
+            .expect("dock.move_tab_to_new_group dispatches")
+    };
+    let before = app.world().resource::<LiveDock>().clone();
+    assert_eq!(
+        move_tab(&mut app, second, "sideways"),
+        OperatorResult::Cancelled
+    );
+    assert_eq!(
+        move_tab(&mut app, first, "right"),
+        OperatorResult::Cancelled
+    );
+    app.update();
+    assert_eq!(*app.world().resource::<LiveDock>(), before);
 }

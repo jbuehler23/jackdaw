@@ -3,22 +3,26 @@
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui_widgets::{
-    Activate, ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockTabBinding,
+    Activate, ControlOrientation, DockEdge, DockNode, DockNodeBinding, DockNodeId, DockTabBinding,
 };
 use jackdaw_api::prelude::*;
-use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab, SPLIT_HANDLE_SIZE};
+use jackdaw_panels::{
+    Dock, DockTabClose, DockView, EditorDock, PANE_GAP, PaneMenuItem, PanelTab, SPLIT_HANDLE_SIZE,
+};
 
 pub struct DockOpsPlugin;
 
 impl Plugin for DockOpsPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_close_button_click)
-            .add_observer(on_tab_middle_click);
+            .add_observer(on_tab_middle_click)
+            .add_observer(on_pane_menu_choice);
     }
 }
 
 pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
     ctx.register_operator::<DockCloseTabOp>();
+    ctx.register_operator::<DockMoveTabToNewGroupOp>();
     ctx.register_operator::<WindowResizePanelOp>();
 }
 
@@ -39,6 +43,75 @@ pub(crate) fn dock_close_tab(
     };
     jackdaw_panels::dock::close(world, tab);
     OperatorResult::Finished
+}
+
+#[operator(
+    id = "dock.move_tab_to_new_group",
+    label = "Move Tab to New Group",
+    description = "Move a docked tab into a new group beside the group holding it.",
+    allows_undo = false,
+    params(
+        tab_id(i64, doc = "Id of the tab to move."),
+        edge(
+            String,
+            doc = "Side of its group the new group goes: \"right\", \"below\", \"left\" or \"above\"."
+        ),
+    )
+)]
+pub(crate) fn dock_move_tab_to_new_group(
+    In(params): In<OperatorParameters>,
+    world: &mut World,
+) -> OperatorResult {
+    let refuse = |world: &mut World, reason: String| {
+        warn_caller(world, format!("dock.move_tab_to_new_group: {reason}"));
+        OperatorResult::Cancelled
+    };
+    let Some(id) = params.as_int("tab_id") else {
+        return refuse(world, "missing 'tab_id' parameter".to_string());
+    };
+    let Some(tab) = PanelTab::from_int(id) else {
+        return refuse(world, format!("{id} is not a tab id"));
+    };
+    let name = params.as_str("edge").unwrap_or_default().to_string();
+    let Some(edge) = edge_named(&name) else {
+        return refuse(
+            world,
+            format!("'{name}' is not an edge; use right, below, left or above"),
+        );
+    };
+    let group = DockView::of(world).map(|view| view.group_tabs(tab).len());
+    match group {
+        None | Some(0) => refuse(world, format!("no docked tab has id {id}")),
+        Some(1) => refuse(world, "the tab is alone in its group".to_string()),
+        Some(_) => {
+            if jackdaw_panels::dock::move_to_edge(world, tab, edge) {
+                OperatorResult::Finished
+            } else {
+                refuse(world, "the dock refused the move".to_string())
+            }
+        }
+    }
+}
+
+/// The edge an operator parameter names.
+fn edge_named(name: &str) -> Option<DockEdge> {
+    match name {
+        "right" => Some(DockEdge::Right),
+        "below" => Some(DockEdge::Bottom),
+        "left" => Some(DockEdge::Left),
+        "above" => Some(DockEdge::Top),
+        _ => None,
+    }
+}
+
+/// The operator parameter naming `edge`.
+fn edge_name(edge: DockEdge) -> &'static str {
+    match edge {
+        DockEdge::Right => "right",
+        DockEdge::Bottom => "below",
+        DockEdge::Left => "left",
+        DockEdge::Top => "above",
+    }
 }
 
 /// The smallest share of a split either side keeps.
@@ -149,7 +222,7 @@ fn split_extent(world: &mut World, split: DockNodeId, orientation: ControlOrient
                 .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
                 .single(world)
                 .ok()
-                .map(|window| along(Vec2::new(window.width(), window.height())))
+                .map(|window| along(Vec2::new(window.width(), window.height())) - 2.0 * PANE_GAP)
         })
         .unwrap_or_default()
 }
@@ -182,6 +255,51 @@ fn on_tab_middle_click(
         .filter(|binding| docks.contains(binding.dock))
         .and_then(|binding| PanelTab::from(binding.tab).to_int())
     else {
+        return;
+    };
+    commands
+        .operator(DockCloseTabOp::ID)
+        .param("tab_id", tab_id)
+        .call();
+}
+
+/// Runs the pane menu item that was chosen.
+fn on_pane_menu_choice(
+    chosen: On<Activate>,
+    items: Query<&PaneMenuItem>,
+    dock: Dock,
+    mut commands: Commands,
+) {
+    let Ok(item) = items.get(chosen.entity).copied() else {
+        return;
+    };
+    match item {
+        PaneMenuItem::CloseTab(tab) => close_tab(&mut commands, tab),
+        PaneMenuItem::CloseOtherTabs(kept) => {
+            for tab in dock.view().group_tabs(kept) {
+                if tab != kept {
+                    close_tab(&mut commands, tab);
+                }
+            }
+        }
+        PaneMenuItem::MoveToNewGroup(tab, edge) => {
+            let Some(tab_id) = tab.to_int() else {
+                return;
+            };
+            commands
+                .operator(DockMoveTabToNewGroupOp::ID)
+                .param("tab_id", tab_id)
+                .param("edge", edge_name(edge).to_string())
+                .call();
+        }
+        PaneMenuItem::ResetLayout => {
+            commands.operator(crate::WindowResetLayoutOp::ID).call();
+        }
+    }
+}
+
+fn close_tab(commands: &mut Commands, tab: PanelTab) {
+    let Some(tab_id) = tab.to_int() else {
         return;
     };
     commands
