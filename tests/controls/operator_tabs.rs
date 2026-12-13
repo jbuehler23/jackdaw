@@ -296,3 +296,81 @@ fn choosing_a_terrain_panel_tab_shows_and_selects_it() {
         "a scripted switch moves the selection too",
     );
 }
+
+/// Press, click and release the primary button on `entity`, as the pointer
+/// does, wherever it is laid out.
+fn press_and_release(app: &mut App, entity: Entity) {
+    use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::{Pointer, PointerClick, PointerPress, PointerRelease};
+    use bevy::picking::pointer::{Location, PointerButton, PointerId};
+    use bevy::window::WindowRef;
+
+    let window = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(app.world())
+        .expect("a primary window");
+    let target: NormalizedRenderTarget = RenderTarget::Window(WindowRef::Primary)
+        .normalize(Some(window))
+        .expect("the primary window normalizes");
+    let pointer = Pointer::new(
+        PointerId::Mouse,
+        Location {
+            target,
+            position: Vec2::ZERO,
+        },
+    );
+    let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+    let world = app.world_mut();
+    world.trigger(PointerPress {
+        entity,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        hit: hit.clone(),
+        count: 1,
+    });
+    world.flush();
+    world.trigger(PointerClick {
+        entity,
+        pointer: pointer.clone(),
+        button: PointerButton::Primary,
+        hit: hit.clone(),
+        duration: core::time::Duration::ZERO,
+        count: 1,
+    });
+    world.flush();
+    world.trigger(PointerRelease {
+        entity,
+        pointer,
+        button: PointerButton::Primary,
+        hit,
+    });
+    settle(app);
+}
+
+#[test]
+fn clicking_an_animation_panel_tab_runs_the_panel_tab_operator() {
+    let mut app = editor_app();
+    open_panel_with_one_list(&mut app, "jackdaw.timeline", "Timeline");
+    let (_, tabs) = lists_with(&mut app, "Timeline")
+        .pop()
+        .expect("the panel has a tab list");
+    let graph = (tabs.iter())
+        .find(|(text, _)| text == "Graph")
+        .map(|(_, tab)| *tab)
+        .expect("the list has the Graph tab");
+
+    press_and_release(&mut app, graph);
+    assert_eq!(
+        *app.world()
+            .resource::<jackdaw::animation::AnimationPanelTab>(),
+        jackdaw::animation::AnimationPanelTab::Graph,
+        "the click ran the panel's tab operator",
+    );
+    assert_eq!(
+        selected_caption(&mut app, "Timeline").as_deref(),
+        Some("Graph"),
+        "and the list selects the clicked tab",
+    );
+}

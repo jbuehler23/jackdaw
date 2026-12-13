@@ -12,6 +12,5 @@ mod number_fields;
 mod operator_tabs;
 mod panel_cards;
 mod popovers;
-mod segmented_controls;
 mod synthetic_click;
 mod text_fields;
