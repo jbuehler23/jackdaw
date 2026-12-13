@@ -215,7 +215,7 @@ fn project_row(entry: &ProjectEntry, launcher: &Launcher) -> impl Scene {
     let name = entry.name.clone();
     let opened = opened_label(entry);
     let folder_color = if entry.folder_missing || entry.needs_editor() {
-        tokens::DOC_TAB_INACTIVE_LABEL
+        tokens::TEXT_SUBTLE
     } else {
         tokens::TEXT_ACCENT
     };

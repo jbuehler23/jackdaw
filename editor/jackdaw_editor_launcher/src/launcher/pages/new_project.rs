@@ -59,7 +59,7 @@ impl NewProjectRegion {
 }
 
 fn label(text: &'static str) -> impl Scene {
-    ui::text(text, tokens::TEXT_SIZE_SM, tokens::DOC_TAB_INACTIVE_LABEL)
+    ui::text(text, tokens::TEXT_SIZE_SM, tokens::TEXT_SUBTLE)
 }
 
 pub fn page() -> impl Scene {
@@ -336,7 +336,7 @@ fn modules(
             if let Some(reason) = unavailable {
                 text.push(ui::boxed(ui::note(
                     format!("Not compatible: {reason}."),
-                    tokens::DOC_TAB_INACTIVE_LABEL,
+                    tokens::TEXT_SUBTLE,
                 )));
             }
             let disabled = unavailable.is_some();

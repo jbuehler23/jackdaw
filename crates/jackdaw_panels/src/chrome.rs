@@ -18,7 +18,7 @@ use bevy::ui_widgets::{
     DockTabBinding, DockTabTitle, DockTree, MenuAction, MenuEvent, Pane, SplitPane, TabDragging,
     ValueChange,
 };
-use jackdaw_feathers::button::{ButtonSize, ButtonVariant, IconButtonProps, icon_button};
+use jackdaw_feathers::button::spawn_tab_close_button;
 use jackdaw_feathers::icons::{Icon, IconFont, icon_scene};
 use jackdaw_feathers::tokens;
 
@@ -51,8 +51,6 @@ const TAB_MIN_WIDTH: f32 = 44.0;
 const TAB_STRIP_BORDER: f32 = 1.0;
 const MENU_ICON_SIZE: f32 = 16.0;
 const MENU_Z_INDEX: i32 = 1000;
-const CLOSE_BUTTON_SIZE: f32 = 16.0;
-const CLOSE_BUTTON_GAP: f32 = 6.0;
 
 /// The close button on a tab of the editor dock.
 #[derive(Component, Clone, Copy, Debug)]
@@ -189,26 +187,15 @@ pub(crate) fn add_tab_close_buttons(
         else {
             continue;
         };
-        let props = IconButtonProps::new(Icon::X)
-            .variant(ButtonVariant::Ghost)
-            .with_size(ButtonSize::IconSM);
-        commands
-            .spawn((
+        spawn_tab_close_button(
+            &mut commands,
+            &icon_font.0,
+            (
                 DockTabClose(PanelTab::from(binding.tab)),
-                icon_button(props, &icon_font.0),
                 close_visibility(hovered, dragging),
                 ChildOf(tab),
-            ))
-            .insert(Node {
-                width: px(CLOSE_BUTTON_SIZE),
-                height: px(CLOSE_BUTTON_SIZE),
-                margin: UiRect::left(px(CLOSE_BUTTON_GAP)),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::all(px(2)),
-                ..default()
-            });
+            ),
+        );
     }
 }
 

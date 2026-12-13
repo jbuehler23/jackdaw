@@ -57,13 +57,6 @@ impl TabKind {
         }
     }
 
-    /// Colored accent stripe drawn at the left edge of the tab.
-    pub fn accent(self) -> Color {
-        match self {
-            TabKind::Scene => tokens::DOC_TAB_SCENE_ACCENT,
-        }
-    }
-
     /// Icon glyph rendered in the tab header.
     pub fn icon(self) -> Icon {
         match self {
@@ -191,7 +184,12 @@ pub fn spawn_editor_layout(
     );
 }
 
-fn window_title_bar_content(icon_font: Handle<Font>, jackdaw_icon: Handle<Image>) -> impl Bundle {
+/// The title bar row: the repository link, the menu bar, the scene tabs, the
+/// workspace menu and the Play controls.
+pub fn window_title_bar_content(
+    icon_font: Handle<Font>,
+    jackdaw_icon: Handle<Image>,
+) -> impl Bundle {
     (
         EditorEntity,
         Node {
@@ -207,23 +205,7 @@ fn window_title_bar_content(icon_font: Handle<Font>, jackdaw_icon: Handle<Image>
         children![
             title_bar_repo_link(jackdaw_icon),
             menu_bar::menu_bar_shell(),
-            (
-                crate::scenes::ui::SceneTabStrip,
-                EditorEntity,
-                Pickable::IGNORE,
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    height: percent(100),
-                    column_gap: px(4.0),
-                    flex_shrink: 1.0,
-                    flex_grow: 1.0,
-                    min_width: px(0.0),
-                    overflow: Overflow::scroll_x(),
-                    ..Default::default()
-                },
-                ScrollPosition::default(),
-            ),
+            crate::scenes::ui::scene_tab_strip(),
             crate::workspace_dropdown::workspace_dropdown_trigger(),
             play_pause_controls(icon_font),
         ],

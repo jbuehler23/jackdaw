@@ -1712,7 +1712,7 @@ fn package_candidate_row(name: String, root: PathBuf, allow_bevy_mismatch: bool)
                 justify_content: JustifyContent::Center,
                 border_radius: BorderRadius::all(px(tokens::BORDER_RADIUS_MD)),
             }
-            BackgroundColor(tokens::DOC_TAB_ACTIVE_BG)
+            BackgroundColor(tokens::CHIP_BG)
             Pickable::IGNORE
             Children [
                 Text(glyph)
@@ -2085,7 +2085,7 @@ pub fn open_new_project_modal(world: &mut World, kind: TemplateKind) {
                     font_size: tokens::ICON_MD,
                     ..Default::default()
                 },
-                TextColor(tokens::DOC_TAB_TOOL_ACCENT),
+                TextColor(tokens::ACCENT_YELLOW),
             ),
             (
                 Text::new(heading.to_string()),

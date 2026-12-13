@@ -1,49 +1,80 @@
-//! Scene tab bar. One button per `SceneTab` plus a trailing `+` that
-//! fires `scene.new`. Left-click switches, middle-click closes,
-//! right-click opens the context menu. The strip is rebuilt only when
-//! the tab list grows or shrinks. Active highlight and dirty-dot
-//! updates happen in place so click observers survive normal editing.
+//! Scene tabs in the title bar: a feathers tab list with one tab per open
+//! scene and an add button after the last tab. Choosing a tab runs
+//! `scene.switch`, its close button and a middle click run `scene.close`, the
+//! add button runs `scene.new` and a right click opens the tab's context menu.
+//! The list is rebuilt only when the number of tabs changes. Names, icons,
+//! unsaved markers and the selection are updated in place.
 
+use bevy::app::PropagateOver;
+use bevy::feathers::FeathersSystems;
+use bevy::feathers::controls::{
+    ButtonVariant as FeathersButtonVariant, FeathersTab, FeathersTabList,
+    FeathersTabListEndAdornment, FeathersToolButton,
+};
+use bevy::feathers::theme::{ThemeBackgroundColor, ThemedText};
+use bevy::feathers::tokens as feathers_tokens;
+use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::text::{FontSize, FontSourceTemplate};
+use bevy::ui::UiSystems;
+use bevy::ui_widgets::SelectedTab;
+use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
-    button::{ButtonProps, ButtonSize, ButtonVariant, button},
+    button::{ButtonOperatorCall, spawn_tab_close_button},
     context_menu::spawn_context_menu,
-    icons::{EditorFont, Icon, IconFont},
+    icons::{Icon, IconFont, font_paths},
     tokens,
     tooltip::Tooltip,
 };
 use jackdaw_widgets::context_menu::{ContextMenuAction, ContextMenuState};
 
+use crate::EditorEntity;
 use crate::scenes::{
-    Scenes,
-    operators::{scene_close_system, scene_new_system},
+    Scenes, TabKind,
+    operators::{SceneCloseOp, SceneNewOp, SceneSwitchOp},
 };
 
-const TAB_ACTIVE_BG: Color = tokens::DOC_TAB_ACTIVE_BG;
-const TAB_INACTIVE_BG: Color = Color::NONE;
-const TAB_ACTIVE_LABEL: Color = tokens::DOC_TAB_ACTIVE_LABEL;
-const TAB_INACTIVE_LABEL: Color = tokens::DOC_TAB_INACTIVE_LABEL;
-const TAB_ACTIVE_BORDER: Color = tokens::DOC_TAB_ACTIVE_BORDER;
-const TAB_DIRTY_DOT: Color = tokens::DOC_TAB_DIRTY_DOT;
-const TAB_ACCENT: Color = tokens::DOC_TAB_SCENE_ACCENT;
-const ADD_BTN_LABEL: Color = tokens::DOC_TAB_INACTIVE_LABEL;
+const UNSAVED_MARKER_SIZE: f32 = 6.0;
 
-const TAB_PAD_X: f32 = 6.0;
-const TAB_RADIUS: f32 = 4.0;
-const TAB_GAP: f32 = 4.0;
-
-/// Container for the row of scene tabs. The layout spawns it; the
-/// rebuild system fills it.
+/// The title bar slot that holds the scene tab list.
 #[derive(Component)]
 pub struct SceneTabStrip;
+
+/// The feathers tab list of the scene tabs.
+#[derive(Component)]
+pub struct SceneTabList;
 
 /// Per-tab marker holding its index into `Scenes.tabs`.
 #[derive(Component, Clone, Copy)]
 pub struct SceneTabIndex(pub usize);
 
-/// A clicked tab, already drawn as selected, whose scene comes forward once that
+/// The close button of the tab at this index.
+#[derive(Component, Clone, Copy)]
+pub struct SceneTabCloseButton(pub usize);
+
+/// The unsaved marker in the caption of the tab at this index.
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneTabDirtyDot(pub usize);
+
+/// The name in the caption of the tab at this index.
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneTabLabel(pub usize);
+
+/// The document icon in the caption of the tab at this index.
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneTabIcon(pub usize);
+
+/// The end adornment of the scene tab list, holding the add button.
+#[derive(Component)]
+pub struct SceneTabAddSlot;
+
+/// The add button after the last scene tab.
+#[derive(Component)]
+pub struct SceneTabAddButton;
+
+/// A chosen tab, already drawn as selected, whose scene comes forward once that
 /// has been painted. A large scene takes long enough for the click to look lost.
 #[derive(Resource)]
 pub struct PendingTabSwitch {
@@ -85,373 +116,379 @@ pub fn run_pending_tab_switch(world: &mut World) {
     crate::scenes::operators::scene_switch_system(world, pending.target);
 }
 
-/// Marker on the close (`x`) child so its click handler can be
-/// distinguished from the parent tab's.
-#[derive(Component, Clone, Copy)]
-pub struct SceneTabCloseButton(pub usize);
-
-/// Marker on the per-tab dirty dot.
-#[derive(Component, Clone, Copy)]
-pub struct SceneTabDirtyDot(pub usize);
-
-/// Marker on the trailing `+` button.
-#[derive(Component)]
-pub struct SceneTabAddButton;
-
-/// Marker on the `X` glyph inside a tab's close button. Lets the
-/// hover system fade it in / out without reflowing layout.
-#[derive(Component)]
-pub struct SceneTabCloseIcon;
-
-/// Per-label state for the width-driven abbreviation updater.
-/// `tab_natural_width` is the un-squeezed width measured on the first
-/// frame the full label renders. `0.0` means not yet measured.
-#[derive(Component)]
-pub struct SceneTabLabelKey {
-    pub full: String,
-    pub abbr: String,
-    pub tab: Entity,
-    pub tab_natural_width: f32,
+/// The title bar slot for the scene tabs. It takes the room the bar has left
+/// and clips the list inside it.
+pub fn scene_tab_strip() -> impl Bundle {
+    (
+        SceneTabStrip,
+        EditorEntity,
+        Pickable::IGNORE,
+        Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            height: percent(100),
+            flex_shrink: 1.0,
+            flex_grow: 1.0,
+            min_width: px(0),
+            overflow: Overflow::clip_x(),
+            ..Default::default()
+        },
+    )
 }
 
-/// Respawns the row of tab entities when the tab count changes.
-/// Active highlight and dirty dot flips are handled by
-/// `update_scene_tab_visuals` to keep click observers attached.
+/// Put a feathers tab list with an add button into each new scene tab slot.
+pub fn spawn_scene_tab_list(strips: Query<Entity, Added<SceneTabStrip>>, mut commands: Commands) {
+    for strip in &strips {
+        let list = commands
+            .spawn_scene(bsn! {
+                @FeathersTabList
+                Node {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_width: px(0),
+                }
+            })
+            .insert((SceneTabList, EditorEntity, ChildOf(strip)))
+            .id();
+        let slot = commands
+            .spawn_scene(bsn! { @FeathersTabListEndAdornment })
+            .insert((SceneTabAddSlot, ChildOf(list)))
+            .id();
+        commands.spawn_scene(add_button()).insert((
+            SceneTabAddButton,
+            ButtonOperatorCall::new(SceneNewOp::ID),
+            ChildOf(slot),
+        ));
+    }
+}
+
+fn add_button() -> impl Scene {
+    let glyph = String::from(Icon::Plus.unicode());
+    bsn! {
+        @FeathersToolButton {
+            @caption: bsn_list! {
+                Text(glyph)
+                TextFont {
+                    font: FontSourceTemplate::Handle(font_paths::LUCIDE),
+                    font_size: FontSize::Px(tokens::TEXT_SIZE_SM_PX),
+                }
+                ~{PropagateOver::<TextFont>::default()}
+                ThemedText
+            },
+            @variant: {FeathersButtonVariant::Plain},
+        }
+    }
+}
+
+/// Keep the add button directly after the last tab. Feathers pushes an end
+/// adornment to the far end of the list.
+pub fn keep_add_button_after_last_tab(
+    mut slots: Query<&mut Node, (With<SceneTabAddSlot>, Changed<Node>)>,
+) {
+    for mut node in &mut slots {
+        if node.margin.left != px(0) {
+            node.margin.left = px(0);
+        }
+    }
+}
+
+/// Respawn the tabs of the scene tab list when the number of open scenes
+/// changes, or the list is new.
 pub fn rebuild_scene_tab_strip(
     mut commands: Commands,
     scenes: Res<Scenes>,
-    strip_q: Query<(Entity, Option<&Children>), With<SceneTabStrip>>,
-    tab_q: Query<&SceneTabIndex>,
-    editor_font: Option<Res<EditorFont>>,
+    lists: Query<(Entity, Ref<SceneTabList>, Option<&Children>)>,
+    tabs: Query<(), With<SceneTabIndex>>,
     icon_font: Option<Res<IconFont>>,
 ) {
-    if !scenes.is_changed() {
-        return;
-    }
-    let Ok((strip_entity, children)) = strip_q.single() else {
+    let Some(icon_font) = icon_font else {
         return;
     };
-
-    let current_count = children
-        .map(|c| c.iter().filter(|e| tab_q.get(*e).is_ok()).count())
-        .unwrap_or(0);
-    if current_count == scenes.tabs.len() && current_count > 0 {
-        // Structure unchanged. Visual updater handles active/dirty
-        // state without despawning observer-bearing entities.
-        return;
-    }
-
-    if let Some(children) = children {
-        for child in children.iter() {
-            if let Ok(mut ec) = commands.get_entity(child) {
-                ec.despawn();
+    for (list, marker, children) in &lists {
+        if !scenes.is_changed() && !marker.is_added() {
+            continue;
+        }
+        let current: Vec<Entity> = children
+            .map(|children| children.iter().filter(|e| tabs.contains(*e)).collect())
+            .unwrap_or_default();
+        if current.len() == scenes.tabs.len() && !marker.is_added() {
+            continue;
+        }
+        for tab in current {
+            commands.entity(tab).despawn();
+        }
+        let front = shown_tab(&scenes, None);
+        let mut selected = None;
+        for (index, tab) in scenes.tabs.iter().enumerate() {
+            let entity = spawn_scene_tab(&mut commands, &icon_font.0, list, index, tab);
+            if index == front {
+                selected = Some(entity);
             }
         }
+        commands.entity(list).insert(SelectedTab(selected));
     }
-
-    let editor_font_handle = editor_font.map(|f| f.0.clone());
-    let icon_font_handle = icon_font.map(|f| f.0.clone());
-    let active = scenes.active;
-
-    for (idx, tab) in scenes.tabs.iter().enumerate() {
-        let path_display = tab
-            .path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Unsaved scene".to_string());
-        spawn_scene_tab(
-            &mut commands,
-            strip_entity,
-            idx,
-            &tab.display_name,
-            &path_display,
-            tab.dirty,
-            idx == active,
-            tab.kind.clone(),
-            editor_font_handle.clone(),
-            icon_font_handle.clone(),
-        );
-    }
-
-    spawn_add_tab_button(&mut commands, strip_entity, icon_font_handle);
-}
-
-/// Abbreviate a tab's display name when it would not fit the tab's
-/// minimum width. Renders as `{first_char}...{last_3_chars}`, e.g.
-/// `untitled-12` -> `u...-12`. Names short enough to display fully are
-/// returned unchanged. The full name still appears in the tab's
-/// tooltip on hover, so abbreviation is purely visual.
-fn abbreviated_label(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= 7 {
-        return name.to_string();
-    }
-    let first = chars[0];
-    let last3: String = chars[chars.len() - 3..].iter().collect();
-    format!("{first}...{last3}")
 }
 
 fn spawn_scene_tab(
     commands: &mut Commands,
-    strip: Entity,
-    idx: usize,
-    display_name: &str,
-    path_display: &str,
-    dirty: bool,
-    is_active: bool,
-    kind: crate::scenes::TabKind,
-    editor_font: Option<Handle<Font>>,
-    icon_font: Option<Handle<Font>>,
-) {
-    let bg = if is_active {
-        TAB_ACTIVE_BG
-    } else {
-        TAB_INACTIVE_BG
-    };
-    let border = if is_active {
-        TAB_ACTIVE_BORDER
-    } else {
-        Color::NONE
-    };
-    let label_color = if is_active {
-        TAB_ACTIVE_LABEL
-    } else {
-        TAB_INACTIVE_LABEL
-    };
-
+    icon_font: &Handle<Font>,
+    list: Entity,
+    index: usize,
+    tab: &crate::scenes::SceneTab,
+) -> Entity {
+    let name = tab.display_name.clone();
+    let glyph = String::from(kind_icon(&tab.kind).unicode());
+    let marker = unsaved_display(tab.dirty);
     let tab_entity = commands
-        .spawn((
-            SceneTabIndex(idx),
-            Hovered::default(),
-            Tooltip::title(display_name.to_string()).with_description(path_display.to_string()),
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(TAB_GAP),
-                padding: UiRect::horizontal(Val::Px(TAB_PAD_X)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(TAB_RADIUS)),
-                height: Val::Px(tokens::HEADER_CONTROL_HEIGHT),
-                // Tabs shrink uniformly when the strip runs out of
-                // room. `min_width` keeps a tab readable down to icon
-                // + a couple of chars + close; `max_width` stops a
-                // long name from monopolizing the strip.
-                flex_shrink: 1.0,
-                min_width: Val::Px(60.0),
-                max_width: Val::Px(200.0),
-                overflow: Overflow::clip_x(),
-                ..Default::default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-            ChildOf(strip),
-        ))
-        .observe(
-            move |click: On<PointerClick>,
-                  mut commands: Commands,
-                  mut state: ResMut<ContextMenuState>,
-                  windows: Query<&Window>,
-                  ui_scale: Res<bevy::ui::UiScale>| {
-                match click.event().button {
-                    PointerButton::Primary => {
-                        commands.queue(move |world: &mut World| {
-                            request_tab_switch(world, idx);
-                        });
+        .spawn_scene(bsn! {
+            @FeathersTab {
+                @caption: bsn_list! {
+                    Text(glyph)
+                    TextFont {
+                        font: FontSourceTemplate::Handle(font_paths::LUCIDE),
+                        font_size: FontSize::Px(tokens::TEXT_SIZE_SM_PX),
                     }
-                    PointerButton::Middle => {
-                        commands.queue(move |world: &mut World| {
-                            scene_close_system(world, idx);
-                        });
+                    ~{PropagateOver::<TextFont>::default()}
+                    ThemedText
+                    SceneTabIcon({index})
+                    --
+                    Text({name})
+                    ThemedText
+                    SceneTabLabel({index})
+                    --
+                    Node {
+                        display: {marker},
+                        width: px(UNSAVED_MARKER_SIZE),
+                        height: px(UNSAVED_MARKER_SIZE),
+                        flex_shrink: 0.0,
+                        border_radius: BorderRadius::all(px(UNSAVED_MARKER_SIZE / 2.0)),
                     }
-                    PointerButton::Secondary => {
-                        let cursor_pos = windows
-                            .single()
-                            .ok()
-                            .and_then(bevy::prelude::Window::cursor_position)
-                            .unwrap_or_default()
-                            / ui_scale.0;
-                        if let Some(menu) = state.menu_entity.take()
-                            && let Ok(mut ec) = commands.get_entity(menu)
-                        {
-                            ec.despawn();
-                        }
-                        let owned_items: Vec<(String, String)> = vec![
-                            (format!("scene.tab.save.{}", idx), "Save".into()),
-                            (format!("scene.tab.save_as.{}", idx), "Save As...".into()),
-                            (format!("scene.tab.close.{}", idx), "Close".into()),
-                            (
-                                format!("scene.tab.close_others.{}", idx),
-                                "Close Others".into(),
-                            ),
-                        ];
-                        let item_refs: Vec<(&str, &str)> = owned_items
-                            .iter()
-                            .map(|(a, l)| (a.as_str(), l.as_str()))
-                            .collect();
-                        let menu = spawn_context_menu(&mut commands, cursor_pos, None, &item_refs);
-                        state.menu_entity = Some(menu);
-                    }
-                }
-            },
-        )
-        .id();
-
-    // Slim colour accent stripe (matches the workspace-tab accent column).
-    commands.spawn((
-        Node {
-            width: Val::Px(2.0),
-            height: Val::Px(11.0),
-            border_radius: BorderRadius::all(Val::Px(4.0)),
-            ..Default::default()
-        },
-        BackgroundColor(TAB_ACCENT),
-        Pickable::IGNORE,
-        ChildOf(tab_entity),
-    ));
-
-    // Tab icon: Package when the whole tab is a prefab document, File
-    // otherwise. Constraint: only the entire-scene-is-a-prefab case
-    // gets the Package glyph; instances nested inside a regular scene
-    // do not change the tab icon.
-    if let Some(handle) = icon_font.clone() {
-        let glyph = match kind {
-            crate::scenes::TabKind::Prefab => Icon::Package,
-            crate::scenes::TabKind::Scene => Icon::File,
-        };
-        commands.spawn((
-            Text::new(String::from(glyph.unicode())),
-            TextFont {
-                font: handle.into(),
-                font_size: tokens::TEXT_SIZE_SM,
-                ..Default::default()
-            },
-            TextColor(label_color),
-            Pickable::IGNORE,
-            ChildOf(tab_entity),
-        ));
-    }
-
-    // Label, wrapped in a flex-shrinkable container so long names
-    // clip cleanly when the tab is squeezed rather than pushing the
-    // dirty dot / close button out of the tab.
-    let mut label_font = TextFont {
-        font_size: tokens::TEXT_SIZE,
-        ..Default::default()
-    };
-    if let Some(handle) = editor_font {
-        label_font.font = handle.into();
-    }
-    let label_container = commands
-        .spawn((
-            Node {
-                flex_shrink: 1.0,
-                min_width: Val::Px(0.0),
-                overflow: Overflow::clip_x(),
-                ..Default::default()
-            },
-            Pickable::IGNORE,
-            ChildOf(tab_entity),
-        ))
-        .id();
-    commands.spawn((
-        Text::new(display_name.to_string()),
-        SceneTabLabelKey {
-            full: display_name.to_string(),
-            abbr: abbreviated_label(display_name),
-            tab: tab_entity,
-            tab_natural_width: 0.0,
-        },
-        TextLayout::no_wrap(),
-        label_font,
-        TextColor(label_color),
-        Pickable::IGNORE,
-        ChildOf(label_container),
-    ));
-
-    // Dirty dot (always present; hidden when not dirty so the visual
-    // updater can flip display without rebuilding).
-    commands.spawn((
-        SceneTabDirtyDot(idx),
-        Node {
-            width: Val::Px(6.0),
-            height: Val::Px(6.0),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
-            display: if dirty { Display::Flex } else { Display::None },
-            ..Default::default()
-        },
-        BackgroundColor(TAB_DIRTY_DOT),
-        Pickable::IGNORE,
-        ChildOf(tab_entity),
-    ));
-
-    // Close button slot. Always reserves its 14x14 layout space so
-    // hovering doesn't reflow the rest of the tab; the X glyph inside
-    // is alpha-toggled by `show_scene_tab_close_on_hover`.
-    let close_btn = commands
-        .spawn((
-            SceneTabCloseButton(idx),
-            button(
-                ButtonProps::new("")
-                    .with_variant(ButtonVariant::Ghost)
-                    .with_size(ButtonSize::IconSM),
-            ),
-            ChildOf(tab_entity),
-        ))
-        .observe(move |_: On<PointerClick>, mut commands: Commands| {
-            commands.queue(move |world: &mut World| {
-                scene_close_system(world, idx);
-            });
+                    ThemeBackgroundColor(feathers_tokens::TAB_TEXT_SELECTED)
+                    SceneTabDirtyDot({index})
+                },
+            }
         })
+        .insert((
+            SceneTabIndex(index),
+            ButtonOperatorCall::new(SceneSwitchOp::ID)
+                .with_param("tab", index as i64)
+                .with_param("after_paint", true),
+            tab_tooltip(tab),
+            ChildOf(list),
+        ))
         .id();
+    let close = ButtonOperatorCall::new(SceneCloseOp::ID).with_param("tab", index as i64);
+    spawn_tab_close_button(
+        commands,
+        icon_font,
+        (
+            SceneTabCloseButton(index),
+            close,
+            Visibility::Hidden,
+            ChildOf(tab_entity),
+        ),
+    );
+    tab_entity
+}
 
-    if let Some(handle) = icon_font {
-        let hidden = TAB_INACTIVE_LABEL.with_alpha(0.0);
-        commands.spawn((
-            SceneTabCloseIcon,
-            Text::new(String::from(Icon::X.unicode())),
-            TextFont {
-                font: handle.into(),
-                font_size: tokens::TEXT_SIZE_XS,
-                ..Default::default()
-            },
-            TextColor(hidden),
-            Pickable::IGNORE,
-            ChildOf(close_btn),
-        ));
+fn kind_icon(kind: &TabKind) -> Icon {
+    match kind {
+        TabKind::Prefab => Icon::Package,
+        TabKind::Scene => Icon::File,
     }
 }
 
-fn spawn_add_tab_button(commands: &mut Commands, strip: Entity, icon_font: Option<Handle<Font>>) {
-    let btn = commands
-        .spawn((
-            SceneTabAddButton,
-            button(
-                ButtonProps::new("")
-                    .with_variant(ButtonVariant::Ghost)
-                    .with_size(ButtonSize::Icon),
-            ),
-            ChildOf(strip),
-        ))
-        .observe(|_: On<PointerClick>, mut commands: Commands| {
-            commands.queue(|world: &mut World| {
-                scene_new_system(world);
-            });
-        })
-        .id();
+fn unsaved_display(dirty: bool) -> Display {
+    if dirty { Display::Flex } else { Display::None }
+}
 
-    if let Some(handle) = icon_font {
-        commands.spawn((
-            Text::new(String::from(Icon::Plus.unicode())),
-            TextFont {
-                font: handle.into(),
-                font_size: tokens::TEXT_SIZE,
-                ..Default::default()
-            },
-            TextColor(ADD_BTN_LABEL),
-            Pickable::IGNORE,
-            ChildOf(btn),
-        ));
+fn tab_tooltip(tab: &crate::scenes::SceneTab) -> Tooltip {
+    let path = tab
+        .path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Unsaved scene".to_string());
+    Tooltip::title(tab.display_name.clone()).with_description(path)
+}
+
+/// The index of the tab drawn as selected: the one waiting to come forward,
+/// else the one in front.
+fn shown_tab(scenes: &Scenes, pending: Option<&PendingTabSwitch>) -> usize {
+    pending.map_or(scenes.active, |pending| pending.target)
+}
+
+/// Select the tab of the scene in front, or of the scene about to come forward,
+/// and refresh each tab's name, icon, tooltip and unsaved marker. The tooltip
+/// names the scene and its file in place of the one the tab's operator gives.
+pub fn update_scene_tabs(
+    scenes: Res<Scenes>,
+    pending: Option<Res<PendingTabSwitch>>,
+    mut tabs: Query<(Entity, &SceneTabIndex, &ChildOf, &mut Tooltip)>,
+    mut lists: Query<&mut SelectedTab, With<SceneTabList>>,
+    mut labels: Query<(&SceneTabLabel, &mut Text), Without<SceneTabIcon>>,
+    mut icons: Query<(&SceneTabIcon, &mut Text), Without<SceneTabLabel>>,
+    mut markers: Query<(&SceneTabDirtyDot, &mut Node)>,
+    added: Query<(), Added<SceneTabIndex>>,
+) {
+    if !scenes.is_changed() && added.is_empty() {
+        return;
     }
+    let front = shown_tab(&scenes, pending.as_deref());
+    for (entity, index, child_of, mut tooltip) in &mut tabs {
+        let Some(tab) = scenes.tabs.get(index.0) else {
+            continue;
+        };
+        if index.0 == front
+            && let Ok(mut selected) = lists.get_mut(child_of.parent())
+        {
+            selected.set_if_neq(SelectedTab(Some(entity)));
+        }
+        *tooltip = tab_tooltip(tab);
+    }
+    for (label, mut text) in &mut labels {
+        if let Some(tab) = scenes.tabs.get(label.0)
+            && text.0 != tab.display_name
+        {
+            text.0.clone_from(&tab.display_name);
+        }
+    }
+    for (icon, mut text) in &mut icons {
+        if let Some(tab) = scenes.tabs.get(icon.0) {
+            let glyph = String::from(kind_icon(&tab.kind).unicode());
+            if text.0 != glyph {
+                text.0 = glyph;
+            }
+        }
+    }
+    for (marker, mut node) in &mut markers {
+        let display = unsaved_display(scenes.tabs.get(marker.0).is_some_and(|tab| tab.dirty));
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
+/// Show a tab's close button while the pointer is over the tab.
+pub fn show_scene_tab_close_on_hover(
+    tabs: Query<(&Hovered, &Children), (With<SceneTabIndex>, Changed<Hovered>)>,
+    mut buttons: Query<&mut Visibility, With<SceneTabCloseButton>>,
+) {
+    for (hovered, children) in &tabs {
+        let shown = if hovered.get() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for child in children.iter() {
+            if let Ok(mut visibility) = buttons.get_mut(child) {
+                visibility.set_if_neq(shown);
+            }
+        }
+    }
+}
+
+/// Drop the keyboard focus a pointer press gives a scene tab or the add
+/// button, so editor shortcuts keep working. Focus reached from the keyboard
+/// stays.
+pub fn release_scene_tab_focus(
+    mut focus: ResMut<InputFocus>,
+    visible: Res<InputFocusVisible>,
+    tabs: Query<(), Or<(With<SceneTabIndex>, With<SceneTabAddButton>)>>,
+) {
+    if focus.get().is_some_and(|focused| tabs.contains(focused)) && !visible.0 {
+        focus.clear();
+    }
+}
+
+/// A middle click on a scene tab closes it. A right click opens its context
+/// menu.
+pub fn on_scene_tab_click(
+    click: On<PointerClick>,
+    tabs: Query<&SceneTabIndex>,
+    mut state: ResMut<ContextMenuState>,
+    ui_scale: Res<UiScale>,
+    mut commands: Commands,
+) -> Result {
+    let Ok(&SceneTabIndex(index)) = tabs.get(click.entity) else {
+        return Ok(());
+    };
+    match click.button {
+        PointerButton::Primary => {}
+        PointerButton::Middle => {
+            commands
+                .operator(SceneCloseOp::ID)
+                .param("tab", index as i64)
+                .call();
+        }
+        PointerButton::Secondary => {
+            if let Some(menu) = state.menu_entity.take() {
+                commands.entity(menu).try_despawn();
+            }
+            let items = [
+                (format!("scene.tab.save.{index}"), "Save"),
+                (format!("scene.tab.save_as.{index}"), "Save As..."),
+                (format!("scene.tab.close.{index}"), "Close"),
+                (format!("scene.tab.close_others.{index}"), "Close Others"),
+            ];
+            let item_refs: Vec<(&str, &str)> = items
+                .iter()
+                .map(|(action, label)| (action.as_str(), *label))
+                .collect();
+            let position = click.pointer.position / ui_scale.0;
+            let menu = spawn_context_menu(&mut commands, position, None, &item_refs);
+            state.menu_entity = Some(menu);
+        }
+    }
+    Ok(())
+}
+
+/// A press on a scene tab's close button neither selects nor focuses the tab.
+pub fn keep_close_press_off_the_scene_tab(
+    mut press: On<PointerPress>,
+    buttons: Query<(), With<SceneTabCloseButton>>,
+) {
+    if buttons.contains(press.entity) {
+        press.propagate(false);
+    }
+}
+
+/// A click on a scene tab's close button does not select its tab. A middle
+/// click goes on to the tab, which closes it.
+pub fn keep_close_click_off_the_scene_tab(
+    mut click: On<PointerClick>,
+    buttons: Query<(), With<SceneTabCloseButton>>,
+) {
+    if click.button == PointerButton::Primary && buttons.contains(click.entity) {
+        click.propagate(false);
+    }
+}
+
+/// Register the scene tab systems and observers on `app`.
+pub(crate) fn plugin(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            spawn_scene_tab_list,
+            (rebuild_scene_tab_strip, update_scene_tabs).chain(),
+            show_scene_tab_close_on_hover,
+            release_scene_tab_focus.run_if(resource_changed::<InputFocus>),
+        )
+            .chain(),
+    )
+    .add_systems(
+        PostUpdate,
+        keep_add_button_after_last_tab
+            .after(FeathersSystems)
+            .in_set(UiSystems::Content),
+    )
+    .add_systems(
+        First,
+        run_pending_tab_switch.run_if(resource_exists::<PendingTabSwitch>),
+    )
+    .add_observer(on_scene_tab_click)
+    .add_observer(keep_close_press_off_the_scene_tab)
+    .add_observer(keep_close_click_off_the_scene_tab)
+    .add_observer(on_scene_tab_context_action);
 }
 
 /// Handle context menu actions that originated from a right-click on a scene tab.
@@ -509,156 +546,4 @@ pub fn on_scene_tab_context_action(event: On<ContextMenuAction>, mut commands: C
         }
         _ => {}
     });
-}
-
-/// Fade each tab's `X` glyph in or out on hover. The button slot
-/// itself always reserves layout space so the rest of the tab does
-/// not shift when the X appears.
-pub fn show_scene_tab_close_on_hover(
-    tabs: Query<(&Hovered, &Children), (With<SceneTabIndex>, Changed<Hovered>)>,
-    close_buttons: Query<&Children, With<SceneTabCloseButton>>,
-    mut icon_colors: Query<&mut TextColor, With<SceneTabCloseIcon>>,
-) {
-    for (hover, tab_children) in tabs.iter() {
-        let alpha = if hover.get() { 1.0 } else { 0.0 };
-        for child in tab_children.iter() {
-            let Ok(close_children) = close_buttons.get(child) else {
-                continue;
-            };
-            for grandchild in close_children.iter() {
-                if let Ok(mut tc) = icon_colors.get_mut(grandchild) {
-                    tc.0 = tc.0.with_alpha(alpha);
-                }
-            }
-        }
-    }
-}
-
-/// Swap each scene tab's label between full and `f...xyz` based on
-/// whether the tab has been squeezed below its un-squeezed natural
-/// width (cached on the first frame the full label renders). The
-/// cache only grows so flipping to the abbreviated text doesn't lower
-/// the threshold and trap the tab in abbreviated mode.
-pub fn update_scene_tab_label_abbreviation(
-    tabs: Query<&ComputedNode>,
-    mut labels: Query<(&mut Text, &mut SceneTabLabelKey)>,
-) {
-    const HYSTERESIS_PX: f32 = 4.0;
-    for (mut text, mut key) in labels.iter_mut() {
-        let Ok(tab_computed) = tabs.get(key.tab) else {
-            continue;
-        };
-        let actual = tab_computed.size().x * tab_computed.inverse_scale_factor();
-        let natural = tab_computed.content_size().x * tab_computed.inverse_scale_factor();
-
-        // Only refresh the cache when the full label is currently
-        // rendered. Caching during the abbreviated state would shrink
-        // the threshold and lock the tab in abbreviated mode.
-        if text.0 == key.full && natural > key.tab_natural_width {
-            key.tab_natural_width = natural;
-        }
-        if key.tab_natural_width <= 0.0 {
-            continue;
-        }
-
-        let want_abbr = actual + HYSTERESIS_PX < key.tab_natural_width;
-        let desired = if want_abbr { &key.abbr } else { &key.full };
-        if text.0 != *desired && !desired.is_empty() {
-            text.0 = desired.clone();
-        }
-    }
-}
-
-/// Per-frame system: update tab visuals (bg, border, label color, dirty
-/// dot, label text) in-place. The structural rebuild only fires when the
-/// number of tabs changes, so this is the path that handles flips between
-/// active/inactive, clean/dirty, and Save-As renames without disrupting
-/// per-entity observers.
-pub fn update_scene_tab_visuals(
-    scenes: Res<Scenes>,
-    pending: Option<Res<PendingTabSwitch>>,
-    tabs: Query<(Entity, &SceneTabIndex)>,
-    mut bg_query: Query<&mut BackgroundColor>,
-    mut border_query: Query<&mut BorderColor>,
-    children_query: Query<&Children>,
-    mut text_color_query: Query<&mut TextColor>,
-    mut node_query: Query<&mut Node>,
-    close_buttons: Query<&SceneTabCloseButton>,
-    dirty_dots: Query<&SceneTabDirtyDot>,
-    mut label_keys: Query<(&mut Text, &mut SceneTabLabelKey)>,
-    mut tooltips: Query<&mut Tooltip>,
-) {
-    if !scenes.is_changed() {
-        return;
-    }
-    for (mut text, mut key) in label_keys.iter_mut() {
-        let owner = key.tab;
-        let Ok((_, &SceneTabIndex(idx))) = tabs.get(owner) else {
-            continue;
-        };
-        let Some(tab) = scenes.tabs.get(idx) else {
-            continue;
-        };
-        if key.full != tab.display_name {
-            key.full = tab.display_name.clone();
-            key.abbr = abbreviated_label(&tab.display_name);
-            key.tab_natural_width = 0.0;
-            text.0 = key.full.clone();
-        }
-    }
-    for (tab_entity, &SceneTabIndex(idx)) in tabs.iter() {
-        let Some(tab) = scenes.tabs.get(idx) else {
-            continue;
-        };
-        let path_display = tab
-            .path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Unsaved scene".to_string());
-        if let Ok(mut tip) = tooltips.get_mut(tab_entity) {
-            *tip = Tooltip::title(tab.display_name.clone()).with_description(path_display);
-        }
-    }
-    let active = pending.map_or(scenes.active, |pending| pending.target);
-
-    for (tab_entity, &SceneTabIndex(idx)) in tabs.iter() {
-        let is_active = idx == active;
-        let dirty = scenes.tabs.get(idx).map(|t| t.dirty).unwrap_or(false);
-
-        if let Ok(mut bg) = bg_query.get_mut(tab_entity) {
-            bg.0 = if is_active {
-                TAB_ACTIVE_BG
-            } else {
-                TAB_INACTIVE_BG
-            };
-        }
-        if let Ok(mut bc) = border_query.get_mut(tab_entity) {
-            *bc = BorderColor::all(if is_active {
-                TAB_ACTIVE_BORDER
-            } else {
-                Color::NONE
-            });
-        }
-        if let Ok(children) = children_query.get(tab_entity) {
-            for child in children.iter() {
-                if close_buttons.get(child).is_ok() {
-                    continue;
-                }
-                if let Ok(dot) = dirty_dots.get(child) {
-                    let _ = dot;
-                    if let Ok(mut node) = node_query.get_mut(child) {
-                        node.display = if dirty { Display::Flex } else { Display::None };
-                    }
-                    continue;
-                }
-                if let Ok(mut tc) = text_color_query.get_mut(child) {
-                    tc.0 = if is_active {
-                        TAB_ACTIVE_LABEL
-                    } else {
-                        TAB_INACTIVE_LABEL
-                    };
-                }
-            }
-        }
-    }
 }

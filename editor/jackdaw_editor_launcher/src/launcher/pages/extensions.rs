@@ -595,7 +595,7 @@ fn entry_row(entry: &Entry, selected: bool) -> impl Scene {
             format!("pending - turns {}", if entry.on { "on" } else { "off" }),
             tokens::CHIP_CAUTION_TEXT,
         ),
-        (None, false) => (entry.detail.clone(), tokens::DOC_TAB_INACTIVE_LABEL),
+        (None, false) => (entry.detail.clone(), tokens::TEXT_SUBTLE),
     };
     let name = entry.name.clone();
     let on = entry.on;

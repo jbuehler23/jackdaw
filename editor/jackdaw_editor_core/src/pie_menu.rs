@@ -318,7 +318,7 @@ fn spawn_scaffold_row(
                 font_size: tokens::TEXT_SIZE,
                 ..Default::default()
             },
-            TextColor(tokens::DOC_TAB_INACTIVE_LABEL),
+            TextColor(tokens::TEXT_SUBTLE),
             Pickable::IGNORE,
             ChildOf(row),
         ));
@@ -334,7 +334,7 @@ fn spawn_scaffold_row(
     world.spawn((
         Text::new("Generate jackdaw.toml".to_string()),
         label_font,
-        TextColor(tokens::DOC_TAB_INACTIVE_LABEL),
+        TextColor(tokens::TEXT_SUBTLE),
         Pickable::IGNORE,
         ChildOf(row),
     ));

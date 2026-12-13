@@ -700,12 +700,17 @@ pub fn open_read_scene(world: &mut World, read: ReadScene) {
     id = "scene.close",
     leaves_history = true,
     label = "Close Tab",
-    allows_undo = false
+    allows_undo = false,
+    params(tab(
+        i64,
+        doc = "Index of the tab to close, counting from zero. The front tab when omitted."
+    ))
 )]
-pub fn scene_close(_: In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
-    commands.queue(|world: &mut World| {
-        let active = world.resource::<Scenes>().active;
-        scene_close_system(world, active);
+pub fn scene_close(In(params): In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
+    let tab = params.as_int("tab").map(|tab| tab.max(0) as usize);
+    commands.queue(move |world: &mut World| {
+        let target = tab.unwrap_or(world.resource::<Scenes>().active);
+        scene_close_system(world, target);
     });
     OperatorResult::Finished
 }
@@ -829,7 +834,14 @@ pub fn scene_close_system_unprompted(world: &mut World, target: usize) {
     leaves_history = true,
     label = "Switch Scene",
     allows_undo = false,
-    params(tab(i64, doc = "Index of the tab to activate, counting from zero."))
+    params(
+        tab(i64, doc = "Index of the tab to activate, counting from zero."),
+        after_paint(
+            bool,
+            default = false,
+            doc = "Draw the tab as selected for a frame before its scene comes forward."
+        ),
+    )
 )]
 pub fn scene_switch(In(params): In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
     let Some(target) = params.as_int("tab") else {
@@ -837,7 +849,12 @@ pub fn scene_switch(In(params): In<OperatorParameters>, mut commands: Commands) 
         return OperatorResult::Cancelled;
     };
     let target = target.max(0) as usize;
-    commands.queue(move |world: &mut World| scene_switch_system(world, target));
+    if params.as_bool("after_paint").unwrap_or(false) {
+        commands
+            .queue(move |world: &mut World| crate::scenes::ui::request_tab_switch(world, target));
+    } else {
+        commands.queue(move |world: &mut World| scene_switch_system(world, target));
+    }
     OperatorResult::Finished
 }
 

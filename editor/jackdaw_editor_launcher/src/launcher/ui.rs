@@ -62,11 +62,7 @@ pub fn secondary(content: impl Into<String>) -> impl Scene {
 
 /// Small text in the dim colour.
 pub fn dim(content: impl Into<String>) -> impl Scene {
-    text(
-        content,
-        tokens::TEXT_SIZE_SM,
-        tokens::DOC_TAB_INACTIVE_LABEL,
-    )
+    text(content, tokens::TEXT_SIZE_SM, tokens::TEXT_SUBTLE)
 }
 
 /// Small text that wraps inside its parent.
@@ -90,7 +86,7 @@ pub fn path_text(content: impl Into<String>) -> impl Scene {
         Children [
             Text(content)
             TextFont { font_size: tokens::TEXT_SIZE_SM }
-            TextColor(tokens::DOC_TAB_INACTIVE_LABEL)
+            TextColor(tokens::TEXT_SUBTLE)
             TextLayout { linebreak: LineBreak::NoWrap }
             Pickable::IGNORE
         ]
