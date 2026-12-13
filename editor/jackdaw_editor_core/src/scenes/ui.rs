@@ -1,15 +1,15 @@
 //! Scene tabs in the title bar: a feathers tab list with one tab per open
-//! scene and an add button after the last tab. Choosing a tab runs
-//! `scene.switch`, its close button and a middle click run `scene.close`, the
-//! add button runs `scene.new` and a right click opens the tab's context menu.
-//! The list is rebuilt only when the number of tabs changes. Names, icons,
-//! unsaved markers and the selection are updated in place.
+//! scene inside a horizontally scrolling container, and an add button after
+//! it. Choosing a tab runs `scene.switch`, its close button and a middle click
+//! run `scene.close`, the add button runs `scene.new` and a right click opens
+//! the tab's context menu, whose entries run operators on that scene. The list
+//! is rebuilt only when the number of tabs changes. Names, icons, unsaved
+//! markers and the selection are updated in place, and the selected tab is
+//! scrolled into view.
 
 use bevy::app::PropagateOver;
-use bevy::feathers::FeathersSystems;
 use bevy::feathers::controls::{
-    ButtonVariant as FeathersButtonVariant, FeathersTab, FeathersTabList,
-    FeathersTabListEndAdornment, FeathersToolButton,
+    ButtonVariant as FeathersButtonVariant, FeathersTab, FeathersTabList, FeathersToolButton,
 };
 use bevy::feathers::theme::{ThemeBackgroundColor, ThemedText};
 use bevy::feathers::tokens as feathers_tokens;
@@ -18,7 +18,7 @@ use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSourceTemplate};
-use bevy::ui::UiSystems;
+use bevy::ui::{ComputedNode, UiGlobalTransform, UiSystems};
 use bevy::ui_widgets::SelectedTab;
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::{
@@ -33,10 +33,18 @@ use jackdaw_widgets::context_menu::{ContextMenuAction, ContextMenuState};
 use crate::EditorEntity;
 use crate::scenes::{
     Scenes, TabKind,
-    operators::{SceneCloseOp, SceneNewOp, SceneSwitchOp},
+    operators::{
+        SceneCloseOp, SceneCloseOthersOp, SceneNewOp, SceneSaveTabAsOp, SceneSaveTabOp,
+        SceneSwitchOp,
+    },
 };
 
 const UNSAVED_MARKER_SIZE: f32 = 6.0;
+/// The narrowest a scene tab gets: room for its icon, a few characters of its
+/// name and its close button.
+pub const SCENE_TAB_MIN_WIDTH: f32 = 96.0;
+/// The widest a scene tab gets. A longer name is clipped.
+pub const SCENE_TAB_MAX_WIDTH: f32 = 200.0;
 
 /// The title bar slot that holds the scene tab list.
 #[derive(Component)]
@@ -66,9 +74,17 @@ pub struct SceneTabLabel(pub usize);
 #[derive(Component, Clone, Copy, Default)]
 pub struct SceneTabIcon(pub usize);
 
-/// The end adornment of the scene tab list, holding the add button.
+/// The container that scrolls the scene tab list sideways when the tabs do not
+/// fit. `reveal` asks for the selected tab to be scrolled into view once it is
+/// laid out.
+#[derive(Component, Default)]
+pub struct SceneTabScroll {
+    pub reveal: bool,
+}
+
+/// The context menu of a scene tab.
 #[derive(Component)]
-pub struct SceneTabAddSlot;
+pub struct SceneTabContextMenu;
 
 /// The add button after the last scene tab.
 #[derive(Component)]
@@ -116,8 +132,7 @@ pub fn run_pending_tab_switch(world: &mut World) {
     crate::scenes::operators::scene_switch_system(world, pending.target);
 }
 
-/// The title bar slot for the scene tabs. It takes the room the bar has left
-/// and clips the list inside it.
+/// The title bar slot for the scene tabs. It takes the room the bar has left.
 pub fn scene_tab_strip() -> impl Bundle {
     (
         SceneTabStrip,
@@ -136,28 +151,40 @@ pub fn scene_tab_strip() -> impl Bundle {
     )
 }
 
-/// Put a feathers tab list with an add button into each new scene tab slot.
+/// Put a scrolling feathers tab list and an add button after it into each new
+/// scene tab slot. The list keeps its content width and the container shrinks
+/// and scrolls once the slot runs out of room, so the add button stays in view.
 pub fn spawn_scene_tab_list(strips: Query<Entity, Added<SceneTabStrip>>, mut commands: Commands) {
     for strip in &strips {
-        let list = commands
+        let scroll = commands
+            .spawn((
+                SceneTabScroll::default(),
+                EditorEntity,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    height: percent(100),
+                    flex_shrink: 1.0,
+                    min_width: px(0),
+                    overflow: Overflow::scroll_x(),
+                    ..Default::default()
+                },
+                ScrollPosition::default(),
+                ChildOf(strip),
+            ))
+            .id();
+        commands
             .spawn_scene(bsn! {
                 @FeathersTabList
                 Node {
-                    flex_grow: 1.0,
-                    flex_shrink: 1.0,
-                    min_width: px(0),
+                    flex_shrink: 0.0,
                 }
             })
-            .insert((SceneTabList, EditorEntity, ChildOf(strip)))
-            .id();
-        let slot = commands
-            .spawn_scene(bsn! { @FeathersTabListEndAdornment })
-            .insert((SceneTabAddSlot, ChildOf(list)))
-            .id();
+            .insert((SceneTabList, EditorEntity, ChildOf(scroll)));
         commands.spawn_scene(add_button()).insert((
             SceneTabAddButton,
             ButtonOperatorCall::new(SceneNewOp::ID),
-            ChildOf(slot),
+            ChildOf(strip),
         ));
     }
 }
@@ -177,17 +204,8 @@ fn add_button() -> impl Scene {
             },
             @variant: {FeathersButtonVariant::Plain},
         }
-    }
-}
-
-/// Keep the add button directly after the last tab. Feathers pushes an end
-/// adornment to the far end of the list.
-pub fn keep_add_button_after_last_tab(
-    mut slots: Query<&mut Node, (With<SceneTabAddSlot>, Changed<Node>)>,
-) {
-    for mut node in &mut slots {
-        if node.margin.left != px(0) {
-            node.margin.left = px(0);
+        Node {
+            flex_shrink: 0.0,
         }
     }
 }
@@ -266,6 +284,10 @@ fn spawn_scene_tab(
                     ThemeBackgroundColor(feathers_tokens::TAB_TEXT_SELECTED)
                     SceneTabDirtyDot({index})
                 },
+            }
+            Node {
+                min_width: px(SCENE_TAB_MIN_WIDTH),
+                max_width: px(SCENE_TAB_MAX_WIDTH),
             }
         })
         .insert((
@@ -368,6 +390,101 @@ pub fn update_scene_tabs(
     }
 }
 
+/// Ask for the selected tab to be scrolled into view when the selection moves.
+pub fn reveal_selected_scene_tab(
+    lists: Query<&ChildOf, (With<SceneTabList>, Changed<SelectedTab>)>,
+    mut scrolls: Query<&mut SceneTabScroll>,
+) {
+    for child_of in &lists {
+        if let Ok(mut scroll) = scrolls.get_mut(child_of.parent()) {
+            scroll.reveal = true;
+        }
+    }
+}
+
+/// Scroll the selected scene tab into view once it is laid out. Runs after
+/// layout, so the next frame's layout shows the new position.
+pub fn scroll_selected_scene_tab_into_view(
+    mut scrolls: Query<(
+        &mut SceneTabScroll,
+        &mut ScrollPosition,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &Children,
+    )>,
+    lists: Query<&SelectedTab, With<SceneTabList>>,
+    tabs: Query<(&ComputedNode, &UiGlobalTransform)>,
+) {
+    for (mut scroll, mut position, computed, transform, children) in &mut scrolls {
+        if !scroll.reveal {
+            continue;
+        }
+        let Some(selected) = children
+            .iter()
+            .find_map(|child| lists.get(child).ok())
+            .and_then(|selected| selected.0)
+        else {
+            scroll.reveal = false;
+            continue;
+        };
+        let Ok((tab, tab_transform)) = tabs.get(selected) else {
+            scroll.reveal = false;
+            continue;
+        };
+        if tab.size().x <= 0.0 || computed.size().x <= 0.0 {
+            continue;
+        }
+        let half = computed.size().x / 2.0;
+        let (view_left, view_right) = (
+            transform.translation.x - half,
+            transform.translation.x + half,
+        );
+        let tab_half = tab.size().x / 2.0;
+        let (tab_left, tab_right) = (
+            tab_transform.translation.x - tab_half,
+            tab_transform.translation.x + tab_half,
+        );
+        let shift = if tab_left < view_left {
+            tab_left - view_left
+        } else if tab_right > view_right {
+            (tab_right - view_right).min(tab_left - view_left)
+        } else {
+            0.0
+        };
+        let scale = computed.inverse_scale_factor();
+        let max = ((computed.content_size().x - computed.size().x) * scale).max(0.0);
+        let x = (position.x + shift * scale).clamp(0.0, max);
+        if position.x != x {
+            position.x = x;
+        }
+        scroll.reveal = false;
+    }
+}
+
+/// Close a scene tab's context menu when the open scenes change.
+pub fn close_scene_tab_menu_on_change(
+    scenes: Res<Scenes>,
+    mut shown: Local<Vec<u64>>,
+    menus: Query<Entity, With<SceneTabContextMenu>>,
+    mut state: ResMut<ContextMenuState>,
+    mut commands: Commands,
+) {
+    if !scenes.is_changed() {
+        return;
+    }
+    let ids: Vec<u64> = scenes.tabs.iter().map(|tab| tab.id).collect();
+    if *shown == ids {
+        return;
+    }
+    *shown = ids;
+    for menu in &menus {
+        if state.menu_entity == Some(menu) {
+            state.menu_entity = None;
+        }
+        commands.entity(menu).try_despawn();
+    }
+}
+
 /// Show a tab's close button while the pointer is over the tab.
 pub fn show_scene_tab_close_on_hover(
     tabs: Query<(&Hovered, &Children), (With<SceneTabIndex>, Changed<Hovered>)>,
@@ -405,6 +522,7 @@ pub fn release_scene_tab_focus(
 pub fn on_scene_tab_click(
     click: On<PointerClick>,
     tabs: Query<&SceneTabIndex>,
+    scenes: Res<Scenes>,
     mut state: ResMut<ContextMenuState>,
     ui_scale: Res<UiScale>,
     mut commands: Commands,
@@ -421,14 +539,17 @@ pub fn on_scene_tab_click(
                 .call();
         }
         PointerButton::Secondary => {
+            let Some(id) = scenes.tabs.get(index).map(|tab| tab.id) else {
+                return Ok(());
+            };
             if let Some(menu) = state.menu_entity.take() {
                 commands.entity(menu).try_despawn();
             }
             let items = [
-                (format!("scene.tab.save.{index}"), "Save"),
-                (format!("scene.tab.save_as.{index}"), "Save As..."),
-                (format!("scene.tab.close.{index}"), "Close"),
-                (format!("scene.tab.close_others.{index}"), "Close Others"),
+                (format!("{CONTEXT_PREFIX}save.{id}"), "Save"),
+                (format!("{CONTEXT_PREFIX}save_as.{id}"), "Save As..."),
+                (format!("{CONTEXT_PREFIX}close.{id}"), "Close"),
+                (format!("{CONTEXT_PREFIX}close_others.{id}"), "Close Others"),
             ];
             let item_refs: Vec<(&str, &str)> = items
                 .iter()
@@ -436,6 +557,7 @@ pub fn on_scene_tab_click(
                 .collect();
             let position = click.pointer.position / ui_scale.0;
             let menu = spawn_context_menu(&mut commands, position, None, &item_refs);
+            commands.entity(menu).insert(SceneTabContextMenu);
             state.menu_entity = Some(menu);
         }
     }
@@ -469,7 +591,13 @@ pub(crate) fn plugin(app: &mut App) {
         Update,
         (
             spawn_scene_tab_list,
-            (rebuild_scene_tab_strip, update_scene_tabs).chain(),
+            (
+                rebuild_scene_tab_strip,
+                update_scene_tabs,
+                reveal_selected_scene_tab,
+            )
+                .chain(),
+            close_scene_tab_menu_on_change,
             show_scene_tab_close_on_hover,
             release_scene_tab_focus.run_if(resource_changed::<InputFocus>),
         )
@@ -477,9 +605,7 @@ pub(crate) fn plugin(app: &mut App) {
     )
     .add_systems(
         PostUpdate,
-        keep_add_button_after_last_tab
-            .after(FeathersSystems)
-            .in_set(UiSystems::Content),
+        scroll_selected_scene_tab_into_view.in_set(UiSystems::PostLayout),
     )
     .add_systems(
         First,
@@ -491,59 +617,37 @@ pub(crate) fn plugin(app: &mut App) {
     .add_observer(on_scene_tab_context_action);
 }
 
-/// Handle context menu actions that originated from a right-click on a scene tab.
-///
-/// Only processes actions whose IDs begin with `"scene.tab."`. Any other
-/// `ContextMenuAction` events (e.g., from the hierarchy panel) are silently
-/// ignored so both observers can coexist.
-pub fn on_scene_tab_context_action(event: On<ContextMenuAction>, mut commands: Commands) {
-    let action = event.action.as_str();
-    if !action.starts_with("scene.tab.") {
-        return;
-    }
-    let Some((prefix, idx_str)) = action.rsplit_once('.') else {
-        return;
-    };
-    let Ok(idx) = idx_str.parse::<usize>() else {
+const CONTEXT_PREFIX: &str = "scene.tab.";
+
+/// Run the operator of a scene tab's context menu entry on the scene the menu
+/// was opened for, wherever that scene is now. Entries name the scene by its
+/// [`crate::scenes::SceneTab::id`]. Actions of other menus are ignored.
+pub fn on_scene_tab_context_action(
+    event: On<ContextMenuAction>,
+    scenes: Res<Scenes>,
+    mut commands: Commands,
+) {
+    let Some(entry) = event.action.strip_prefix(CONTEXT_PREFIX) else {
         return;
     };
-    let prefix = prefix.to_string();
-    commands.queue(move |world: &mut World| match prefix.as_str() {
-        "scene.tab.save" => {
-            let current = world.resource::<crate::scenes::Scenes>().active;
-            if idx != current && !crate::scenes::swap::swap_active_tab(world, idx) {
-                return;
-            }
-            if let Some(path) = world
-                .resource::<crate::scenes::Scenes>()
-                .tabs
-                .get(idx)
-                .and_then(|t| t.path.clone())
-                && let Some(mut spath) = world.get_resource_mut::<crate::scene_io::SceneFilePath>()
-            {
-                spath.path = Some(path.to_string_lossy().into_owned());
-            }
-            crate::scene_io::save_in_background(world);
-        }
-        "scene.tab.save_as" => {
-            let current = world.resource::<crate::scenes::Scenes>().active;
-            if idx != current && !crate::scenes::swap::swap_active_tab(world, idx) {
-                return;
-            }
-            crate::scene_io::save_scene_as(world);
-        }
-        "scene.tab.close" => {
-            crate::scenes::operators::scene_close_system(world, idx);
-        }
-        "scene.tab.close_others" => {
-            let count = world.resource::<crate::scenes::Scenes>().tabs.len();
-            for i in (0..count).rev() {
-                if i == idx {
-                    continue;
-                }
-                crate::scenes::operators::scene_close_system(world, i);
-            }
-        }
-        _ => {}
-    });
+    let Some((verb, id)) = entry.rsplit_once('.') else {
+        return;
+    };
+    let Ok(id) = id.parse::<u64>() else {
+        return;
+    };
+    let operator = match verb {
+        "save" => SceneSaveTabOp::ID,
+        "save_as" => SceneSaveTabAsOp::ID,
+        "close" => SceneCloseOp::ID,
+        "close_others" => SceneCloseOthersOp::ID,
+        _ => return,
+    };
+    let Some(index) = scenes.tabs.iter().position(|tab| tab.id == id) else {
+        return;
+    };
+    commands
+        .operator(operator)
+        .param("tab", index as i64)
+        .call();
 }

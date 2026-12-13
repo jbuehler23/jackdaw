@@ -836,7 +836,7 @@ fn closing_dirty_tab_defers_via_pending_close_resource() {
     assert!(
         app.world()
             .resource::<jackdaw::scenes::confirm_dialog::PendingTabClose>()
-            .tab_index
+            .tab_id
             .is_none()
     );
 
@@ -846,11 +846,12 @@ fn closing_dirty_tab_defers_via_pending_close_resource() {
         app.world().resource::<jackdaw::scenes::Scenes>().tabs.len(),
         2
     );
+    let dirty_id = app.world().resource::<jackdaw::scenes::Scenes>().tabs[0].id;
     assert_eq!(
         app.world()
             .resource::<jackdaw::scenes::confirm_dialog::PendingTabClose>()
-            .tab_index,
-        Some(0)
+            .tab_id,
+        Some(dirty_id)
     );
 }
 

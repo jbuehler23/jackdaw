@@ -11,13 +11,13 @@ use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use jackdaw_feathers::{icons::EditorFont, tokens};
 
-/// Holds the pending tab index when the user tried to close a dirty tab
-/// but has not yet confirmed the action.
+/// Holds the tab a dirty-tab close is waiting on while the user has not yet
+/// answered the confirm dialog.
 #[derive(Resource, Default)]
 pub struct PendingTabClose {
-    /// `Some(idx)` while the confirm dialog is displayed.
-    /// `None` otherwise.
-    pub tab_index: Option<usize>,
+    /// The [`crate::scenes::SceneTab::id`] of that tab while the dialog is
+    /// displayed, `None` otherwise.
+    pub tab_id: Option<u64>,
 }
 
 /// Whether the "save-all before quit" dialog is currently shown.
@@ -45,10 +45,10 @@ pub enum ConfirmDialogButton {
 }
 
 /// Spawn the confirm dialog. The caller must have already written the
-/// target index into `PendingTabClose.tab_index` before calling this.
+/// target tab's id into `PendingTabClose.tab_id` before calling this.
 ///
 /// Skips UI spawning when `EditorFont` is absent (e.g. headless tests).
-/// In that case, `PendingTabClose.tab_index` is still set, so test
+/// In that case, `PendingTabClose.tab_id` is still set, so test
 /// assertions against the resource still work.
 pub fn spawn_confirm_dialog(world: &mut World, tab_display_name: &str) {
     let Some(editor_font) = world.get_resource::<EditorFont>().map(|f| f.0.clone()) else {
@@ -530,7 +530,13 @@ pub fn on_dialog_button_click(
     }
 
     commands.queue(move |world: &mut World| {
-        let Some(target) = world.resource::<PendingTabClose>().tab_index else {
+        let Some(id) = world.resource::<PendingTabClose>().tab_id else {
+            return;
+        };
+        let target =
+            (world.resource::<crate::scenes::Scenes>().tabs.iter()).position(|tab| tab.id == id);
+        let Some(target) = target else {
+            world.resource_mut::<PendingTabClose>().tab_id = None;
             return;
         };
         apply_confirm_dialog_action(world, action, target);
@@ -547,7 +553,7 @@ pub fn apply_confirm_dialog_action(world: &mut World, action: ConfirmDialogButto
         ConfirmDialogButton::Save => {
             let tab_count = world.resource::<crate::scenes::Scenes>().tabs.len();
             if target >= tab_count {
-                world.resource_mut::<PendingTabClose>().tab_index = None;
+                world.resource_mut::<PendingTabClose>().tab_id = None;
                 return;
             }
 
@@ -559,7 +565,7 @@ pub fn apply_confirm_dialog_action(world: &mut World, action: ConfirmDialogButto
                 // Swap to the target tab if it is not active.
                 let active = world.resource::<crate::scenes::Scenes>().active;
                 if active != target && !crate::scenes::swap::swap_active_tab(world, target) {
-                    world.resource_mut::<PendingTabClose>().tab_index = None;
+                    world.resource_mut::<PendingTabClose>().tab_id = None;
                     return;
                 }
 
@@ -575,7 +581,7 @@ pub fn apply_confirm_dialog_action(world: &mut World, action: ConfirmDialogButto
                 // scene_close_system treat every later close request on
                 // any dirty tab as "a dialog is already up" and silently
                 // ignore it.
-                world.resource_mut::<PendingTabClose>().tab_index = None;
+                world.resource_mut::<PendingTabClose>().tab_id = None;
 
                 // The tab closes once its file is on disk and the save has cleared
                 // its dirty state, and stays open otherwise.
@@ -593,18 +599,18 @@ pub fn apply_confirm_dialog_action(world: &mut World, action: ConfirmDialogButto
                     "confirm_dialog: tab {} is untitled; treating Save as Discard (deferred)",
                     target
                 );
-                world.resource_mut::<PendingTabClose>().tab_index = None;
+                world.resource_mut::<PendingTabClose>().tab_id = None;
                 crate::scenes::operators::discard_tab_edits(world, target);
                 crate::scenes::operators::scene_close_system_unprompted(world, target);
             }
         }
         ConfirmDialogButton::Discard => {
-            world.resource_mut::<PendingTabClose>().tab_index = None;
+            world.resource_mut::<PendingTabClose>().tab_id = None;
             crate::scenes::operators::discard_tab_edits(world, target);
             crate::scenes::operators::scene_close_system_unprompted(world, target);
         }
         ConfirmDialogButton::Cancel => {
-            world.resource_mut::<PendingTabClose>().tab_index = None;
+            world.resource_mut::<PendingTabClose>().tab_id = None;
         }
     }
 }
@@ -629,16 +635,17 @@ mod apply_confirm_dialog_action_tests {
         let mut tab = SceneTab::new_untitled(1);
         tab.path = Some(path);
         tab.dirty = true;
+        let id = tab.id;
         world.insert_resource(Scenes {
             tabs: vec![tab],
             active: 0,
         });
-        world.insert_resource(PendingTabClose { tab_index: Some(0) });
+        world.insert_resource(PendingTabClose { tab_id: Some(id) });
         world
     }
 
     /// A failed save from the tab-close confirm dialog must still clear
-    /// `PendingTabClose.tab_index`; leaving it set makes `scene_close_system`
+    /// `PendingTabClose.tab_id`; leaving it set makes `scene_close_system`
     /// treat every later close request on any dirty tab as "a dialog is
     /// already up" and silently ignore it.
     #[test]
@@ -653,9 +660,9 @@ mod apply_confirm_dialog_action_tests {
         apply_confirm_dialog_action(&mut world, ConfirmDialogButton::Save, 0);
 
         assert_eq!(
-            world.resource::<PendingTabClose>().tab_index,
+            world.resource::<PendingTabClose>().tab_id,
             None,
-            "a failed save must still clear tab_index so later closes are not ignored",
+            "a failed save must still clear tab_id so later closes are not ignored",
         );
         assert!(
             world.resource::<Scenes>().tabs[0].dirty,

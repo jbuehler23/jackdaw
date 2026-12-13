@@ -354,7 +354,7 @@ fn closing_a_tab_during_its_save_waits_then_closes() {
         .app
         .world()
         .resource::<jackdaw::scenes::confirm_dialog::PendingTabClose>()
-        .tab_index;
+        .tab_id;
     assert_eq!(dialog, None, "no question about edits being saved");
 
     drop(hold);
@@ -1623,21 +1623,22 @@ fn undoing_a_saved_edit_reads_dirty_and_redoing_it_reads_clean() {
     assert!(jackdaw::scene_io::is_scene_dirty(project.app.world()));
 
     let zone = project.app.world().resource::<Scenes>().active;
+    let zone_id = project.app.world().resource::<Scenes>().tabs[zone].id;
     jackdaw::scenes::operators::scene_close_system(project.app.world_mut(), zone);
     assert_eq!(
         project
             .app
             .world()
             .resource::<jackdaw::scenes::confirm_dialog::PendingTabClose>()
-            .tab_index,
-        Some(zone),
+            .tab_id,
+        Some(zone_id),
         "closing it asks"
     );
     project
         .app
         .world_mut()
         .resource_mut::<jackdaw::scenes::confirm_dialog::PendingTabClose>()
-        .tab_index = None;
+        .tab_id = None;
 
     redo(&mut project.app);
     assert!(!project.active_dirty(), "the file holds this state");
