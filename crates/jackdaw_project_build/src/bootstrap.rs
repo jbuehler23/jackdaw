@@ -303,14 +303,20 @@ pub fn check_prerequisites() -> Vec<Prereq> {
         },
     });
 
-    out.push(match &rustup {
-        Some(version) => Prereq {
+    out.push(match (&rustup, jackdaw_env::sdk_toolchain_dir()) {
+        (_, Some(dir)) => Prereq {
+            name: "rustup",
+            status: CheckStatus::Ok,
+            detail: format!("not needed; using the toolchain at {}", dir.display()),
+            fix: None,
+        },
+        (Some(version), None) => Prereq {
             name: "rustup",
             status: CheckStatus::Ok,
             detail: version.clone(),
             fix: None,
         },
-        None => Prereq {
+        (None, None) => Prereq {
             name: "rustup",
             status: CheckStatus::Fail,
             detail: "not found on PATH".to_string(),
