@@ -279,7 +279,7 @@ fn persist_inspector_collapse(
 /// having to deselect and reselect the entity.
 fn refresh_name_field(world: &mut World) {
     use bevy::input_focus::InputFocus;
-    use jackdaw_feathers::text_edit::{TextEditDragging, TextEditValue, set_text_input_value};
+    use jackdaw_feathers::text_edit::{TextEditValue, set_text_input_value};
 
     // Gather (outer, source_entity, current_value) tuples.
     let mut targets: Vec<(Entity, Entity, String)> = Vec::new();
@@ -301,15 +301,9 @@ fn refresh_name_field(world: &mut World) {
         if current == expected {
             continue;
         }
-        // Walk outer -> children (and grandchildren) to find the wrapper.
-        let Some((wrapper_entity, inner_entity)) = find_text_edit_entities_local(world, outer)
-        else {
+        let Some(inner_entity) = find_text_edit_input(world, outer) else {
             continue;
         };
-        // Skip if the user is currently dragging or typing in this field.
-        if world.get::<TextEditDragging>(wrapper_entity).is_some() {
-            continue;
-        }
         if input_focus == Some(inner_entity) {
             continue;
         }
@@ -319,17 +313,17 @@ fn refresh_name_field(world: &mut World) {
     }
 }
 
-fn find_text_edit_entities_local(world: &World, outer_entity: Entity) -> Option<(Entity, Entity)> {
+fn find_text_edit_input(world: &World, outer_entity: Entity) -> Option<Entity> {
     use jackdaw_feathers::text_edit::TextEditWrapper;
     let children = world.get::<Children>(outer_entity)?;
     for child in children.iter() {
         if let Some(wrapper) = world.get::<TextEditWrapper>(child) {
-            return Some((child, wrapper.0));
+            return Some(wrapper.0);
         }
         if let Some(grandchildren) = world.get::<Children>(child) {
             for gc in grandchildren.iter() {
                 if let Some(wrapper) = world.get::<TextEditWrapper>(gc) {
-                    return Some((gc, wrapper.0));
+                    return Some(wrapper.0);
                 }
             }
         }

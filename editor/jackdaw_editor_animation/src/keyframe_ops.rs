@@ -1251,36 +1251,21 @@ pub(crate) fn sync_selected_keyframes_from_selection(
 /// document and participates in undo/redo + save/load. This is the
 /// hand-off point between the animation crate (which can't import
 /// `SetBsnField`) and the editor binary.
-pub(crate) fn on_duration_input_commit(
-    event: On<jackdaw_feathers::text_edit::TextEditCommitEvent>,
+pub(crate) fn on_duration_change(
+    change: On<bevy::ui_widgets::ValueChange<f32>>,
     duration_inputs: Query<&jackdaw_animation::TimelineDurationInput>,
-    child_of_query: Query<&ChildOf>,
+    edits: jackdaw_feathers::number_input::NumberEdits,
     clips: Query<&jackdaw_animation::Clip>,
     mut commands: Commands,
 ) {
-    // The commit event fires on the inner text_input entity; the
-    // `TimelineDurationInput` marker sits on the wrapper, so walk
-    // up one step to find it. Matches the pattern used by
-    // `on_material_param_commit` in material_browser.rs.
-    let mut current = event.entity;
-    let mut marker_clip: Option<Entity> = None;
-    for _ in 0..4 {
-        if let Ok(marker) = duration_inputs.get(current) {
-            marker_clip = Some(marker.clip);
-            break;
-        }
-        let Ok(child_of) = child_of_query.get(current) else {
-            break;
-        };
-        current = child_of.parent();
+    let Ok(marker) = duration_inputs.get(change.source) else {
+        return;
+    };
+    if !crate::timeline_glue::follow_number_change(&change, &edits, &mut commands) {
+        return;
     }
-
-    let Some(clip_entity) = marker_clip else {
-        return;
-    };
-    let Ok(new_value) = event.text.trim().parse::<f32>() else {
-        return;
-    };
+    let clip_entity = marker.clip;
+    let new_value = change.value;
     let Ok(clip) = clips.get(clip_entity) else {
         return;
     };

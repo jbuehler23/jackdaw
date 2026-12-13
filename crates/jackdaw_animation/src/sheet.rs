@@ -5,11 +5,14 @@
 //! scanline, so neither builds its own idea of what the rows are. Both are
 //! handed the same [`SheetRow`] list, and every row is the same height.
 
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit};
 use bevy::prelude::*;
+use bevy::ui_widgets::NumericValue;
 use jackdaw_animation_runtime::ClipEvent;
 use jackdaw_feathers::button::{
     ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button,
 };
+use jackdaw_feathers::number_input::decimal_places;
 use jackdaw_feathers::segmented::{segment_background, segment_label, segment_node, segmented_bar};
 use jackdaw_feathers::tokens;
 
@@ -1081,21 +1084,20 @@ pub fn spawn_footer(commands: &mut Commands, parent: Entity, view: TimelineView,
         },
         ChildOf(footer),
     ));
-    commands.spawn((
-        TimelineZoomSlider,
-        Node {
-            width: Val::Px(120.0),
-            ..default()
-        },
-        children![jackdaw_feathers::text_edit::text_edit(
-            jackdaw_feathers::text_edit::TextEditProps::default()
-                .numeric_f32()
-                .with_min(1.0)
-                .with_max(20.0)
-                .with_default_value(format!("{zoom:.1}")),
-        )],
-        ChildOf(footer),
-    ));
+    commands
+        .spawn_scene(bsn! {
+            @FeathersNumberInput
+            Node {
+                width: px(120.0),
+            }
+        })
+        .insert((
+            TimelineZoomSlider,
+            NumericValue::F32(zoom),
+            HardLimit::f32(1.0..=20.0),
+            decimal_places(1),
+            ChildOf(footer),
+        ));
 }
 
 #[cfg(test)]

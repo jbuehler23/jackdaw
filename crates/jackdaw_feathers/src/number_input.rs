@@ -554,6 +554,19 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_number_readout_keeps_the_full_u32_range() {
+        assert_eq!(
+            WHOLE_NUMBERS.format(f64::from(u32::MAX), NumericFormat::I64, false),
+            "4294967295"
+        );
+        assert_eq!(
+            WHOLE_NUMBERS.format(f64::from(1u32 << 31), NumericFormat::I64, false),
+            "2147483648"
+        );
+        assert_eq!(WHOLE_NUMBERS.format(-7.0, NumericFormat::I64, false), "-7");
+    }
+
+    #[test]
     fn places_outside_the_table_clamp() {
         assert_eq!(fixed_places(-3).places, 0);
         assert_eq!(fixed_places(40).places, MAX_PLACES);

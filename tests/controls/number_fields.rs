@@ -2,7 +2,8 @@
 //! field is a `FeathersNumberInput`: a typed value committed with Enter or a
 //! click elsewhere and a whole drag each leave one undo entry, Escape drops
 //! what was typed or dragged, undo shows up in the field, only numbers are
-//! taken, and a disabled field takes nothing.
+//! taken, and a disabled field takes nothing. The Timeline toolbar's fields
+//! drive the playhead, the snap rate and the clip the same way.
 
 use crate::util;
 use crate::util::OperatorResultExt as _;
@@ -586,4 +587,158 @@ fn a_chip_owner_sees_only_real_commits() {
 
     type_and_enter(&mut app, chip, "3");
     assert_eq!(commits(&app), vec![3.0], "Enter commits once");
+}
+
+/// The Timeline tab over the viewport, on a clip with one key.
+fn timeline_app() -> App {
+    let mut app = util::editor_test_app();
+    {
+        let mut windows = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<PrimaryWindow>>();
+        windows
+            .single_mut(app.world_mut())
+            .expect("headless apps still have a primary window")
+            .resolution = WindowResolution::new(1600, 1000);
+    }
+    app.world_mut()
+        .resource_mut::<NextState<jackdaw::AppState>>()
+        .set(jackdaw::AppState::Editor);
+    app.update();
+    let target = app
+        .world_mut()
+        .spawn((Name::new("Cube"), Transform::default()))
+        .id();
+    jackdaw::scene_io::register_entity_in_ast(app.world_mut(), target);
+    app.world_mut().resource_mut::<Selection>().entities = vec![target];
+    settle(&mut app);
+    {
+        use jackdaw_api::prelude::*;
+        app.world_mut()
+            .operator("animation.toggle_keyframe")
+            .param("entity", target)
+            .param("component_type_path", TRANSFORM)
+            .param("field_path", "translation")
+            .call()
+            .expect("the operator dispatched")
+            .assert_finished();
+    }
+    settle(&mut app);
+    let panel = app
+        .world_mut()
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(300),
+                width: px(1200),
+                height: px(400),
+                ..default()
+            },
+            GlobalZIndex(10),
+        ))
+        .id();
+    app.world_mut()
+        .spawn((jackdaw_animation::timeline_panel(), ChildOf(panel)));
+    app.world_mut()
+        .resource_mut::<jackdaw_animation::TimelineDirty>()
+        .0 = true;
+    settle(&mut app);
+    app
+}
+
+fn timeline_field<M: Component>(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, (With<M>, With<FeathersNumberInput>)>()
+        .single(app.world())
+        .expect("the toolbar has the field")
+}
+
+/// Scroll the toolbar holding `field` as far right as it goes, which is where
+/// a toolbar wider than the tab keeps its last fields.
+fn scroll_toolbar_to_its_end(app: &mut App, field: Entity) {
+    let bar = app
+        .world()
+        .get::<ChildOf>(field)
+        .expect("the field sits in the toolbar")
+        .parent();
+    app.world_mut()
+        .entity_mut(bar)
+        .insert(ScrollPosition(Vec2::new(10_000.0, 0.0)));
+    settle(app);
+}
+
+fn the_clip(app: &mut App) -> jackdaw_animation::Clip {
+    *app.world_mut()
+        .query::<&jackdaw_animation::Clip>()
+        .single(app.world())
+        .expect("one clip")
+}
+
+#[test]
+fn a_time_typed_into_the_timeline_moves_the_playhead() {
+    let mut app = timeline_app();
+    let time = timeline_field::<jackdaw_animation::TimelineTimeInput>(&mut app);
+
+    type_and_enter(&mut app, time, "0.5");
+
+    assert_eq!(
+        app.world()
+            .resource::<jackdaw_animation::TimelineCursor>()
+            .seek_time,
+        0.5
+    );
+}
+
+#[test]
+fn a_snap_rate_typed_into_the_timeline_sets_the_rate_and_clamps() {
+    let mut app = timeline_app();
+    let rate = timeline_field::<jackdaw_animation::TimelineSnapRateInput>(&mut app);
+
+    scroll_toolbar_to_its_end(&mut app, rate);
+    type_and_enter(&mut app, rate, "48");
+    assert_eq!(
+        app.world()
+            .resource::<jackdaw_animation::TimelineSnap>()
+            .rate,
+        48.0
+    );
+
+    let rate = timeline_field::<jackdaw_animation::TimelineSnapRateInput>(&mut app);
+    scroll_toolbar_to_its_end(&mut app, rate);
+    type_and_enter(&mut app, rate, "500");
+    assert_eq!(
+        app.world()
+            .resource::<jackdaw_animation::TimelineSnap>()
+            .rate,
+        240.0,
+        "a rate past the field's limit is clamped"
+    );
+}
+
+#[test]
+fn a_drag_over_the_clip_speed_is_one_undo_entry() {
+    let mut app = timeline_app();
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+    let before_speed = the_clip(&mut app).speed;
+    let before = undo_depth(&app);
+
+    drag_right(&mut app, speed, 60.0);
+
+    assert!(
+        the_clip(&mut app).speed > before_speed,
+        "the drag raised the speed"
+    );
+    assert_eq!(undo_depth(&app), before + 1, "one drag, one entry");
+}
+
+#[test]
+fn a_clip_length_typed_past_its_limit_is_clamped_in_one_undo_entry() {
+    let mut app = timeline_app();
+    let length = timeline_field::<jackdaw_animation::TimelineDurationInput>(&mut app);
+    let before = undo_depth(&app);
+
+    type_and_enter(&mut app, length, "9000");
+
+    assert_eq!(the_clip(&mut app).duration, 3600.0);
+    assert_eq!(undo_depth(&app), before + 1, "one Enter, one entry");
 }

@@ -4,14 +4,18 @@
 //! Every control here dispatches an operator, so a script drives the tab the
 //! same way a click does.
 
+use std::ops::RangeInclusive;
+
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit};
 use bevy::prelude::*;
+use bevy::ui_widgets::NumericValue;
 use jackdaw_feathers::button::{
     ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, IconButtonProps, button,
     icon_button,
 };
 use jackdaw_feathers::icons::IconFont;
+use jackdaw_feathers::number_input::decimal_places;
 use jackdaw_feathers::segmented::{segment_background, segment_label, segment_node, segmented_bar};
-use jackdaw_feathers::text_edit::{TextEditProps, text_edit};
 use jackdaw_feathers::tokens;
 use lucide_icons::Icon;
 
@@ -156,45 +160,45 @@ pub fn spawn_toolbar(
 
     // Time and frame are the same reading twice: seconds for authoring
     // against a length, frames for landing on the rate the sheet snaps to.
-    numeric_field(
+    number_field(
         commands,
         bar,
         TimelineTimeInput,
-        56.0,
-        TextEditProps::default()
-            .numeric_f32()
-            .with_suffix("s")
-            .with_min(0.0)
-            .with_max(3600.0)
-            .with_default_value(format!("{:.2}", state.time)),
+        NumberFieldProps {
+            width: 56.0,
+            value: state.time,
+            limit: 0.0..=3600.0,
+            places: 2,
+        },
     );
-    numeric_field(
+    label(commands, bar, "s");
+    number_field(
         commands,
         bar,
         TimelineFrameInput,
-        48.0,
-        TextEditProps::default()
-            .numeric_f32()
-            .with_suffix("f")
-            .with_min(0.0)
-            .with_max(216_000.0)
-            .with_default_value(format!("{}", state.snap.frame_of(state.time))),
+        NumberFieldProps {
+            width: 48.0,
+            value: state.snap.frame_of(state.time) as f32,
+            limit: 0.0..=216_000.0,
+            places: 0,
+        },
     );
+    label(commands, bar, "f");
 
     if let Some(clip) = state.clip.filter(|_| !state.read_only) {
         label(commands, bar, "len");
-        numeric_field(
+        number_field(
             commands,
             bar,
             TimelineDurationInput { clip },
-            64.0,
-            TextEditProps::default()
-                .numeric_f32()
-                .with_suffix("s")
-                .with_min(0.01)
-                .with_max(3600.0)
-                .with_default_value(format!("{:.2}", state.duration)),
+            NumberFieldProps {
+                width: 64.0,
+                value: state.duration,
+                limit: 0.01..=3600.0,
+                places: 2,
+            },
         );
+        label(commands, bar, "s");
 
         let loop_bar = commands.spawn((segmented_bar(), ChildOf(bar))).id();
         for mode in [LoopMode::Clamp, LoopMode::Wrap] {
@@ -220,16 +224,16 @@ pub fn spawn_toolbar(
         }
 
         label(commands, bar, "x");
-        numeric_field(
+        number_field(
             commands,
             bar,
             TimelineSpeedInput { clip },
-            48.0,
-            TextEditProps::default()
-                .numeric_f32()
-                .with_min(0.05)
-                .with_max(10.0)
-                .with_default_value(format!("{:.2}", state.speed)),
+            NumberFieldProps {
+                width: 48.0,
+                value: state.speed,
+                limit: 0.05..=10.0,
+                places: 2,
+            },
         );
     }
 
@@ -247,18 +251,18 @@ pub fn spawn_toolbar(
         ButtonOperatorCall::new("clip.snap").with_param("enabled", !state.snap.enabled),
         ChildOf(bar),
     ));
-    numeric_field(
+    number_field(
         commands,
         bar,
         TimelineSnapRateInput,
-        56.0,
-        TextEditProps::default()
-            .numeric_f32()
-            .with_suffix("fps")
-            .with_min(1.0)
-            .with_max(240.0)
-            .with_default_value(format!("{:.0}", state.snap.rate)),
+        NumberFieldProps {
+            width: 56.0,
+            value: state.snap.rate,
+            limit: 1.0..=240.0,
+            places: 0,
+        },
     );
+    label(commands, bar, "fps");
 
     // Onion skin is present so the toolbar reads as finished; nothing draws
     // the neighbouring poses yet.
@@ -322,25 +326,43 @@ fn spawn_clip_selector(commands: &mut Commands, bar: Entity, state: &ToolbarStat
     ));
 }
 
-/// A field with a marker on its wrapper, which is where the commit observers
-/// look: the text edit spawns its own node, so the marker cannot share it.
-fn numeric_field(
+/// How one toolbar number field is drawn and what it holds.
+struct NumberFieldProps {
+    width: f32,
+    value: f32,
+    limit: RangeInclusive<f32>,
+    places: i32,
+}
+
+/// A number field with `marker` on its root, which is the `source` of every
+/// `ValueChange<f32>` it sends.
+fn number_field(
     commands: &mut Commands,
     bar: Entity,
     marker: impl Component,
-    width: f32,
-    props: TextEditProps,
+    props: NumberFieldProps,
 ) {
-    commands.spawn((
-        marker,
-        Node {
-            width: Val::Px(width),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        children![text_edit(props)],
-        ChildOf(bar),
-    ));
+    let NumberFieldProps {
+        width,
+        value,
+        limit,
+        places,
+    } = props;
+    commands
+        .spawn_scene(bsn! {
+            @FeathersNumberInput
+            Node {
+                width: px(width),
+                flex_shrink: 0.0,
+            }
+        })
+        .insert((
+            marker,
+            NumericValue::F32(value),
+            HardLimit::f32(limit),
+            decimal_places(places),
+            ChildOf(bar),
+        ));
 }
 
 fn label(commands: &mut Commands, bar: Entity, text: &str) {
