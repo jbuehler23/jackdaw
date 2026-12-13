@@ -3410,10 +3410,7 @@ fn spawn_outliner_header_controls(world: &mut World, header: Entity) -> Result {
             ));
         let popup = commands
             .spawn_scene(bsn! { @FeathersMenuPopup })
-            .insert((
-                menu_popover(PopoverAlign::End, PopoverAlign::Start),
-                ChildOf(menu),
-            ))
+            .insert((menu_popover(PopoverAlign::End), ChildOf(menu)))
             .id();
         let mut entry = commands.spawn_scene(bsn! {
             @FeathersMenuItemCheckbox {

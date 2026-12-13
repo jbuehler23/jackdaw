@@ -439,3 +439,139 @@ fn a_committed_f2_rename_is_one_history_entry() {
         entries + 1
     );
 }
+
+/// Where the pointer goes to land on `entity`, in window pixels.
+fn pointer_at(app: &App, entity: Entity) -> Vec2 {
+    use bevy::ui::UiGlobalTransform;
+    let transform = app
+        .world()
+        .get::<UiGlobalTransform>(entity)
+        .expect("the target is placed");
+    let computed = app
+        .world()
+        .get::<ComputedNode>(entity)
+        .expect("the target is laid out");
+    transform.translation * computed.inverse_scale_factor() * app.world().resource::<UiScale>().0
+}
+
+/// An outliner showing a node named `name`, with the editor's per-frame passes
+/// running.
+fn editing_outliner_app(name: &str) -> (App, Entity, Entity) {
+    let (mut app, panel, _) = outliner_app();
+    app.world_mut()
+        .resource_mut::<NextState<jackdaw::AppState>>()
+        .set(jackdaw::AppState::Editor);
+    let node = app
+        .world_mut()
+        .spawn((Name::new(name.to_string()), Node::default()))
+        .id();
+    jackdaw::scene_io::register_entity_in_ast(app.world_mut(), node);
+    settle(&mut app);
+    (app, panel, node)
+}
+
+/// Right-click the row of `node` and choose the entry whose action is `action`.
+fn choose_from_row_menu(app: &mut App, panel: Entity, node: Entity, action: &str) {
+    use jackdaw_widgets::context_menu::ContextMenuItem;
+    use jackdaw_widgets::tree_view::TreeRowContent;
+
+    let row = app
+        .world()
+        .resource::<TreeIndex>()
+        .get(panel, node)
+        .expect("the node has a row");
+    let content = app
+        .world()
+        .get::<Children>(row)
+        .expect("a row has children")
+        .iter()
+        .find(|&child| app.world().get::<TreeRowContent>(child).is_some())
+        .expect("a row has content");
+    let at = pointer_at(app, content);
+    run(
+        app,
+        &format!(
+            "input.pointer x={} y={} action=click button=secondary",
+            at.x, at.y
+        ),
+    );
+
+    let item = app
+        .world_mut()
+        .query::<(Entity, &ContextMenuItem)>()
+        .iter(app.world())
+        .find_map(|(entity, item)| (item.action == action).then_some(entity))
+        .unwrap_or_else(|| panic!("the row menu offers `{action}`"));
+    let at = pointer_at(app, item);
+    run(
+        app,
+        &format!("input.pointer x={} y={} action=click", at.x, at.y),
+    );
+}
+
+/// No context menu is left open or standing.
+fn assert_menu_closed(app: &mut App) {
+    use jackdaw_widgets::context_menu::{ContextMenu, ContextMenuState};
+
+    assert_eq!(
+        app.world().resource::<ContextMenuState>().menu_entity,
+        None,
+        "the menu is closed",
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<ContextMenu>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "and gone",
+    );
+}
+
+/// Rename from a row's context menu opens the entry on that row with the
+/// keyboard on it, as F2 does.
+#[test]
+fn rename_from_the_row_menu_opens_a_focused_entry() {
+    use jackdaw_feathers::text_edit::EditorTextEdit;
+
+    let (mut app, panel, node) = editing_outliner_app("Lantern");
+    choose_from_row_menu(&mut app, panel, node, "hierarchy.rename");
+
+    assert_menu_closed(&mut app);
+    assert!(entry_open(&mut app), "the entry is open");
+    let row = app
+        .world()
+        .resource::<TreeIndex>()
+        .get(panel, node)
+        .expect("the renamed node has a row");
+    let field = descendants(app.world(), row)
+        .into_iter()
+        .find(|&e| app.world().get::<EditorTextEdit>(e).is_some())
+        .expect("the row holds the entry's editable field");
+    assert_eq!(
+        app.world()
+            .resource::<bevy::input_focus::InputFocus>()
+            .get(),
+        Some(field),
+        "and the keyboard is on it",
+    );
+}
+
+/// Duplicate from a row's context menu closes the menu and copies the node.
+#[test]
+fn duplicate_from_the_row_menu_copies_the_node() {
+    let (mut app, panel, node) = editing_outliner_app("Lantern");
+    let lanterns = |app: &mut App| {
+        app.world_mut()
+            .query::<&Name>()
+            .iter(app.world())
+            .filter(|name| name.as_str().starts_with("Lantern"))
+            .count()
+    };
+    let before = lanterns(&mut app);
+
+    choose_from_row_menu(&mut app, panel, node, "hierarchy.duplicate");
+
+    assert_menu_closed(&mut app);
+    assert_eq!(lanterns(&mut app), before + 1, "the node was copied");
+}

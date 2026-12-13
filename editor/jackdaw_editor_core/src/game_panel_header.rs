@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::ui_widgets::popover::{PopoverAlign, PopoverSide};
 use bevy::ui_widgets::{Activate, observe};
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::button::{
     ButtonContentText, ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button,
 };
 use jackdaw_feathers::icons::Icon;
-use jackdaw_feathers::popover::{EditorPopover, PopoverPlacement, PopoverProps, popover};
+use jackdaw_feathers::popover::{EditorPopover, PopoverProps, popover};
 use jackdaw_feathers::separator::{SeparatorProps, separator};
 use jackdaw_feathers::tokens;
 use jackdaw_pie_protocol::manifest::RunConfig;
@@ -333,7 +334,7 @@ pub(crate) fn toggle_menu(world: &mut World, anchor: Entity, rows: Vec<MenuRow>)
     let menu = world
         .spawn(popover(
             PopoverProps::new(anchor)
-                .with_placement(PopoverPlacement::BottomStart)
+                .with_placement(PopoverSide::Bottom, PopoverAlign::Start)
                 .with_padding(tokens::SPACING_XS)
                 .with_gap(2.0)
                 .with_z_index(1000)

@@ -7,13 +7,14 @@ use bevy::picking::events::{PointerDrag, PointerDragEnd, PointerPress, PointerRe
 use bevy::picking::pointer::{PointerButton, PointerId, PointerLocation};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, InteractionDisabled, UiGlobalTransform, UiTransform};
+use bevy::ui_widgets::popover::{PopoverAlign, PopoverSide};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::operator::{report_to_caller, warn_caller};
 use jackdaw_feathers::button::{ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, combobox_compact_with_selected};
 use jackdaw_feathers::icons::Icon;
-use jackdaw_feathers::popover::{PopoverDismissed, PopoverPlacement, PopoverProps, popover};
+use jackdaw_feathers::popover::{PopoverDismissed, PopoverProps, popover};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_input::prelude::{ContextActivity, ContextPriority, InputContext};
@@ -513,7 +514,8 @@ pub(crate) fn open_shape_editor(world: &mut World, root: Entity, sheet: u32, til
     let at = (world.query::<(&PointerId, &PointerLocation)>().iter(world))
         .find(|(id, _)| **id == PointerId::Mouse)
         .and_then(|(_, l)| l.location.as_ref().map(|l| l.position))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        / world.resource::<UiScale>().0;
     let mut views = world.resource_mut::<TilesetDockViews>();
     let Some(view) = views.0.get_mut(&path) else {
         return;
@@ -621,7 +623,7 @@ pub(crate) fn sync(world: &mut World, root: Entity, tileset: &Tileset, view: &Do
         None => {
             let props = PopoverProps::new(root)
                 .with_position(edit.at)
-                .with_placement(PopoverPlacement::RightStart)
+                .with_placement(PopoverSide::Right, PopoverAlign::Start)
                 .with_padding(tokens::SPACING_MD)
                 .with_gap(tokens::SPACING_MD);
             let tile = (edit.sheet, edit.tile);

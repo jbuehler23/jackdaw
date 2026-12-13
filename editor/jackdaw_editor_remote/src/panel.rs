@@ -141,7 +141,10 @@ pub fn on_connection_indicator_click(
     let popover_entity = commands
         .spawn(popover::popover(
             popover::PopoverProps::new(entity)
-                .with_placement(popover::PopoverPlacement::TopStart)
+                .with_placement(
+                    bevy::ui_widgets::popover::PopoverSide::Top,
+                    bevy::ui_widgets::popover::PopoverAlign::Start,
+                )
                 .with_padding(8.0)
                 .with_z_index(200),
         ))

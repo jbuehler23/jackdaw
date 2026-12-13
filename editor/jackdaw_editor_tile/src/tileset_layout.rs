@@ -8,11 +8,12 @@ use bevy::picking::pointer::{PointerButton, PointerId, PointerPressState};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui_widgets::Button;
+use bevy::ui_widgets::popover::{PopoverAlign, PopoverSide};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{report_to_caller, warn_caller};
 use jackdaw_feathers::button::{ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, combobox_compact_with_selected};
-use jackdaw_feathers::popover::{PopoverDismissed, PopoverPlacement, PopoverProps, popover};
+use jackdaw_feathers::popover::{PopoverDismissed, PopoverProps, popover};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_tilemap::{
@@ -657,7 +658,7 @@ pub(crate) fn spawn_draft(
     }
     spawn_ghosts(world, frame, root, tileset, draft);
     let props = PopoverProps::new(anchor)
-        .with_placement(PopoverPlacement::RightStart)
+        .with_placement(PopoverSide::Right, PopoverAlign::Start)
         .with_padding(tokens::SPACING_MD)
         .with_gap(tokens::SPACING_MD)
         .with_node(Node {

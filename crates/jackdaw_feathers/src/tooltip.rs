@@ -21,10 +21,14 @@ use std::time::Duration;
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    ui::{UiGlobalTransform, UiSystems},
-    window::PrimaryWindow,
+    ui::{
+        ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform, UiSystems,
+        UiTransform, Val2,
+    },
+    ui_widgets::popover::{PopoverAlign, PopoverAnchor, PopoverSide},
 };
 
+use crate::popover::popover_placement;
 use crate::tokens;
 
 /// Delay before the title-only popover appears. Long enough to skip
@@ -53,7 +57,8 @@ const TOOLTIP_GAP: f32 = 4.0;
 const TOOLTIP_WINDOW_MARGIN: f32 = 8.0;
 
 /// A shown tooltip, spawned at the UI root so it sizes to its text rather
-/// than to the element it describes, and placed beside that element.
+/// than to the element it describes, and placed beside that element by
+/// [`popover_placement`].
 #[derive(Component)]
 pub struct TooltipPopover {
     /// The hovered element.
@@ -122,7 +127,10 @@ impl Plugin for TooltipPlugin {
         app.world_mut().register_component::<Tooltip>();
         app.init_resource::<TooltipState>()
             .add_systems(Update, tick_tooltip)
-            .add_systems(PostUpdate, place_tooltips.after(UiSystems::Layout));
+            .add_systems(
+                PostUpdate,
+                reveal_placed_tooltips.in_set(UiSystems::Clipping),
+            );
     }
 }
 
@@ -150,6 +158,9 @@ struct TooltipState {
 /// Two-stage: a glance gets the title, lingering
 /// expands to the full description + signature.
 ///
+/// The tooltip opens under an element in the top half of the window and over
+/// one in the bottom half, so it does not cover the bars along the bottom.
+///
 /// Any pointer button held down tears down and blocks the tooltip, checked before
 /// the hover lookup, so no popover sits under the cursor over a control the user
 /// is operating.
@@ -159,6 +170,12 @@ struct TooltipState {
 fn tick_tooltip(
     time: Res<Time>,
     targets: Query<(Entity, &Tooltip, &Hovered)>,
+    target_frames: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &ComputedUiRenderTargetInfo,
+        Option<&ComputedUiTargetCamera>,
+    )>,
     mouse: Res<ButtonInput<MouseButton>>,
     menus: Option<Res<jackdaw_widgets::menu_bar::MenuBarState>>,
     context_menu: Option<Res<jackdaw_widgets::context_menu::ContextMenuState>>,
@@ -209,9 +226,26 @@ fn tick_tooltip(
 
     match state.stage {
         TooltipStage::None if elapsed >= SHORT_HOVER_DELAY => {
+            let frame = target_frames.get(entity).ok();
+            let in_lower_half = frame.is_some_and(|(node, transform, target, _)| {
+                transform.translation.y * node.inverse_scale_factor()
+                    >= target.logical_size().y / 2.0
+            });
+            let side = if in_lower_half {
+                PopoverSide::Top
+            } else {
+                PopoverSide::Bottom
+            };
             let popover_entity = commands
                 .spawn((
                     TooltipPopover { target: entity },
+                    PopoverAnchor::Entity(entity),
+                    popover_placement(
+                        side,
+                        PopoverAlign::Start,
+                        TOOLTIP_GAP,
+                        TOOLTIP_WINDOW_MARGIN,
+                    ),
                     Node {
                         position_type: PositionType::Absolute,
                         flex_direction: FlexDirection::Column,
@@ -237,6 +271,14 @@ fn tick_tooltip(
                     bevy::picking::Pickable::IGNORE,
                 ))
                 .id();
+            if let Some(camera) = frame
+                .and_then(|(_, _, _, camera)| camera)
+                .and_then(ComputedUiTargetCamera::get)
+            {
+                commands
+                    .entity(popover_entity)
+                    .insert(UiTargetCamera(camera));
+            }
             spawn_title(&mut commands, popover_entity, tip, &default_font.0);
             state.active = Some(popover_entity);
             state.stage = TooltipStage::Title;
@@ -257,47 +299,15 @@ fn tick_tooltip(
     }
 }
 
-/// Put each tooltip beside the element it describes, inside the window: under
-/// it when the element is in the top half of the window, over it otherwise,
-/// so a tooltip on a control near the bottom does not cover the bars below.
-/// Shown once its size is known.
-fn place_tooltips(
-    mut tips: Query<(&TooltipPopover, &ComputedNode, &mut Node, &mut Visibility)>,
-    targets: Query<(&ComputedNode, &UiGlobalTransform), Without<TooltipPopover>>,
-    window: Single<&Window, With<PrimaryWindow>>,
+/// Show a tooltip once its popover has placed it beside its target, so one
+/// whose target has no place yet is not drawn at the window origin.
+fn reveal_placed_tooltips(
+    mut tips: Query<(&UiTransform, &mut Visibility), (With<TooltipPopover>, Changed<UiTransform>)>,
 ) {
-    for (tip, computed, mut node, mut visibility) in &mut tips {
-        let Ok((target, transform)) = targets.get(tip.target) else {
-            continue;
-        };
-        let size = computed.size() * computed.inverse_scale_factor();
-        if size.x <= 0.0 || size.y <= 0.0 {
-            continue;
+    for (transform, mut visibility) in &mut tips {
+        if transform.translation != Val2::default() {
+            visibility.set_if_neq(Visibility::Inherited);
         }
-        let scale = target.inverse_scale_factor();
-        let center = transform.translation * scale;
-        let half = target.size() * scale / 2.0;
-        let (width, height) = (window.width(), window.height());
-        let left = (center.x - half.x).clamp(
-            TOOLTIP_WINDOW_MARGIN,
-            (width - size.x - TOOLTIP_WINDOW_MARGIN).max(TOOLTIP_WINDOW_MARGIN),
-        );
-        let below = center.y + half.y + TOOLTIP_GAP;
-        let above = center.y - half.y - TOOLTIP_GAP - size.y;
-        let below_fits = below + size.y <= height - TOOLTIP_WINDOW_MARGIN;
-        let above_fits = above >= TOOLTIP_WINDOW_MARGIN;
-        let top = if (center.y < height / 2.0 && below_fits) || !above_fits {
-            below
-        } else {
-            above
-        };
-        if node.left != Val::Px(left) {
-            node.left = Val::Px(left);
-        }
-        if node.top != Val::Px(top) {
-            node.top = Val::Px(top);
-        }
-        visibility.set_if_neq(Visibility::Inherited);
     }
 }
 
@@ -428,16 +438,13 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     /// Bare `World` with what `tick_tooltip` reads: `Time`, the mouse
-    /// button table, `TooltipState`, and a stand-in primary window (the
-    /// system only reads its cursor position, so a bare `Window` with no
-    /// backend is enough).
+    /// button table and `TooltipState`.
     fn test_world() -> World {
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<ButtonInput<MouseButton>>();
         world.init_resource::<TooltipState>();
         world.insert_resource(crate::icons::FeathersDefaultFont(Handle::default()));
-        world.spawn((Window::default(), PrimaryWindow));
         world
     }
 

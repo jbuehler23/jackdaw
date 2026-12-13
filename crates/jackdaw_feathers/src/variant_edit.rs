@@ -1,13 +1,14 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui_widgets::popover::{PopoverAlign, PopoverSide};
 use lucide_icons::Icon;
 
 use crate::button::{ButtonClickEvent, ButtonProps, ButtonVariant, EditorButton, button};
 use crate::combobox::{ComboBoxChangeEvent, ComboBoxOptionData, combobox_with_selected};
 use crate::icons::{EditorFont, IconFont};
 use crate::popover::{
-    EditorPopover, PopoverHeaderProps, PopoverPlacement, PopoverProps, PopoverTracker,
-    activate_trigger, deactivate_trigger, popover, popover_header,
+    EditorPopover, PopoverHeaderProps, PopoverProps, PopoverTracker, activate_trigger,
+    deactivate_trigger, popover, popover_header,
 };
 use crate::tokens::{BORDER_COLOR, TEXT_MUTED_COLOR, TEXT_SIZE_SM};
 use crate::utils::is_descendant_of;
@@ -338,7 +339,7 @@ fn handle_variant_edit_click(
 
     let default_width = 256.0;
     let popover_props = PopoverProps::new(trigger.entity)
-        .with_placement(PopoverPlacement::Right)
+        .with_placement(PopoverSide::Right, PopoverAlign::Center)
         .with_padding(0.0);
 
     let popover_props = if let Some(width) = config.popover_width {

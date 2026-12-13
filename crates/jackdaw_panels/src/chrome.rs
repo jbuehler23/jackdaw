@@ -323,7 +323,7 @@ pub(crate) fn add_group_add_buttons(
             .observe(fill_group_menu);
         commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
             GroupMenuPopup,
-            menu_popover(PopoverAlign::End, PopoverAlign::Start),
+            menu_popover(PopoverAlign::End),
             ChildOf(menu),
         ));
     }
@@ -383,7 +383,7 @@ pub(crate) fn add_pane_menu_buttons(
             .observe(fill_pane_menu);
         commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
             GroupMenuPopup,
-            menu_popover(PopoverAlign::Start, PopoverAlign::End),
+            menu_popover(PopoverAlign::Start),
             ChildOf(menu),
         ));
     }

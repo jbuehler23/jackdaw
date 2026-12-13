@@ -131,7 +131,7 @@ fn build_workspace_menu(
         .observe(fill_workspace_menu);
     commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
         WorkspaceMenuPopup,
-        menu_popover(PopoverAlign::End, PopoverAlign::Start),
+        menu_popover(PopoverAlign::End),
         ChildOf(menu),
     ));
 }

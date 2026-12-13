@@ -499,7 +499,7 @@ fn spawn_card_menu(commands: &mut Commands, trailing: Entity) -> (Entity, Entity
         .spawn_scene(bsn! { @FeathersMenuPopup })
         .insert((
             PanelCardMenu,
-            menu_popover(PopoverAlign::End, PopoverAlign::Start),
+            menu_popover(PopoverAlign::End),
             ChildOf(menu),
         ))
         .observe(keep_menu_clicks_off_the_header)
