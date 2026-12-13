@@ -229,7 +229,7 @@ pub mod ui {
 
     /// Build cards matching the editor's look, and standard field rows.
     pub use jackdaw_feathers::panel_card::{
-        InspectorCardEntities, InspectorCardOpts, InspectorCardRemoveButton, spawn_inspector_card,
+        InspectorCardEntities, InspectorCardOpts, InspectorCardRemoveItem, spawn_inspector_card,
         spawn_inspector_field_row,
     };
 

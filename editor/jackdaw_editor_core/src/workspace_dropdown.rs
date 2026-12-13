@@ -14,11 +14,12 @@ use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::prelude::*;
 use bevy::text::{EditableText, LineBreak, TextEdit};
 use bevy::ui::Checked;
-use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
+use bevy::ui_widgets::popover::PopoverAlign;
 use bevy::ui_widgets::{Activate, MenuAction, MenuEvent, ValueChange};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::warn_caller;
 use jackdaw_feathers::icons::icon_scene;
+use jackdaw_feathers::menu::menu_popover;
 use jackdaw_feathers::tokens;
 use jackdaw_localization::Localization;
 use jackdaw_panels::workspace::{WorkspaceChanged, WorkspaceRegistry};
@@ -28,7 +29,6 @@ const SLOT_MAX_WIDTH: f32 = 220.0;
 /// The longest workspace name, in characters.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 40;
 const MENU_ICON_SIZE: f32 = 16.0;
-const MENU_Z_INDEX: i32 = 1000;
 
 pub struct WorkspaceDropdownPlugin;
 
@@ -131,8 +131,7 @@ fn build_workspace_menu(
         .observe(fill_workspace_menu);
     commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
         WorkspaceMenuPopup,
-        end_aligned_popover(),
-        GlobalZIndex(MENU_Z_INDEX),
+        menu_popover(PopoverAlign::End, PopoverAlign::Start),
         ChildOf(menu),
     ));
 }
@@ -158,18 +157,6 @@ fn active_name(registry: &WorkspaceRegistry) -> String {
     (registry.active_workspace())
         .map(|workspace| workspace.name.clone())
         .unwrap_or_default()
-}
-
-fn end_aligned_popover() -> Popover {
-    let placement = |side| PopoverPlacement {
-        side,
-        align: PopoverAlign::End,
-        gap: 2.0,
-    };
-    Popover {
-        positions: vec![placement(PopoverSide::Bottom), placement(PopoverSide::Top)],
-        window_margin: 10.0,
-    }
 }
 
 fn update_trigger_label(

@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod field_row;
 pub mod file_browser;
 pub mod icons;
+pub mod menu;
 pub mod menu_bar;
 pub mod number_input;
 pub mod options_bar;

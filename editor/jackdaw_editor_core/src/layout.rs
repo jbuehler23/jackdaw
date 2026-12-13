@@ -1061,7 +1061,7 @@ pub fn inspector_components_content() -> impl Bundle {
             // Strip mount: the category tab rail is spawned here by the
             // On<Add<InspectorCategoryStripMount>> observer in InspectorPlugin.
             (crate::inspector::category_strip::InspectorCategoryStripMount,),
-            // Content column: add-header + search header + scrollable card list.
+            // Content column: filter, add-header and tags, then the scrollable card list.
             (
                 Node {
                     flex_direction: FlexDirection::Column,
@@ -1075,15 +1075,12 @@ pub fn inspector_components_content() -> impl Bundle {
                     ..Default::default()
                 },
                 children![
-                    // Add-header mount: per-category add UI populated by
-                    // `rebuild_add_header` whenever `ActiveInspectorCategory` changes.
-                    (crate::inspector::add_header::InspectorAddHeaderMount,),
                     (
                         Node {
                             flex_direction: FlexDirection::Column,
                             width: percent(100),
                             padding: UiRect::all(px(tokens::SPACING_SM)),
-                            row_gap: px(tokens::SPACING_XS),
+                            row_gap: px(tokens::SPACING_SM),
                             flex_shrink: 0.0,
                             border_radius: BorderRadius::all(px(tokens::BORDER_RADIUS_SM)),
                             ..Default::default()
@@ -1112,6 +1109,8 @@ pub fn inspector_components_content() -> impl Bundle {
                                     )],
                                 ),],
                             ),
+                            // Per-category add UI populated by `rebuild_add_header`.
+                            (crate::inspector::add_header::InspectorAddHeaderMount,),
                             (crate::tags::InspectorTagsMount,),
                             crate::inspector::unavailable::unavailable_notice(),
                         ],

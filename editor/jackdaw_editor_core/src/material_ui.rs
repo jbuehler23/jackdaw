@@ -705,7 +705,13 @@ pub(crate) fn spawn_combobox_row(
 
     let popup = commands
         .spawn_scene(bsn! { @FeathersMenuPopup })
-        .insert(ChildOf(menu))
+        .insert((
+            jackdaw_feathers::menu::menu_popover(
+                bevy::ui_widgets::popover::PopoverAlign::Start,
+                bevy::ui_widgets::popover::PopoverAlign::End,
+            ),
+            ChildOf(menu),
+        ))
         .id();
 
     for (idx, option) in options.into_iter().enumerate() {

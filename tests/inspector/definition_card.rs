@@ -350,3 +350,30 @@ fn the_card_lists_the_documents_that_reference_the_asset() {
         "the scene spelling the asset's path is on the card"
     );
 }
+
+#[test]
+fn the_definition_card_has_no_menu_button() {
+    let (mut app, _tmp) = app_with_open_definition();
+    let card = all_entities(&mut app)
+        .into_iter()
+        .find(|&entity| {
+            app.world()
+                .get::<jackdaw::inspector::ComponentDisplay>(entity)
+                .is_some()
+                && jackdaw::inspector::component_card_type_path(app.world(), entity)
+                    == Some(MobDef::type_path())
+        })
+        .expect("the open definition shows as a card");
+    let mut stack = vec![card];
+    while let Some(entity) = stack.pop() {
+        assert!(
+            app.world()
+                .get::<jackdaw_feathers::panel_card::PanelCardMenuButton>(entity)
+                .is_none(),
+            "a card with nothing to offer has no menu"
+        );
+        if let Some(children) = app.world().get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+    }
+}

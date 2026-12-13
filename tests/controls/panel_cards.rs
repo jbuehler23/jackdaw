@@ -1,17 +1,18 @@
 //! Panel cards fold and unfold from a real click on the chevron or the title,
-//! and a click on a header button, or with another button, leaves the card as
-//! it was.
+//! and a click on the header's menu button or one of its entries, or with
+//! another button, leaves the card as it was.
 
 use crate::util;
 use crate::util::OperatorResultExt as _;
 
 use bevy::prelude::*;
 use bevy::ui::{Checked, UiGlobalTransform};
+use bevy::ui_widgets::Activate;
 use bevy::window::{PrimaryWindow, WindowResolution};
 use jackdaw::test_input::SyntheticInput;
 use jackdaw_feathers::icons::IconFont;
 use jackdaw_feathers::panel_card::{
-    InspectorCardEntities, InspectorCardOpts, spawn_inspector_card,
+    InspectorCardEntities, InspectorCardOpts, PanelCardMenuButton, spawn_inspector_card,
 };
 
 fn settle(app: &mut App) {
@@ -80,7 +81,7 @@ fn removable_card(app: &mut App) -> InspectorCardEntities {
         "Folding",
         &icon_font,
         InspectorCardOpts {
-            removable: true,
+            remove_label: Some("Remove".into()),
             collapsible: true,
             ..default()
         },
@@ -117,6 +118,20 @@ fn title(app: &mut App, card: &InspectorCardEntities) -> Entity {
     entity
 }
 
+/// The "..." button that opens the card's menu.
+fn menu_button(app: &mut App, card: &InspectorCardEntities) -> Entity {
+    let mut stack = vec![card.header];
+    while let Some(entity) = stack.pop() {
+        if app.world().get::<PanelCardMenuButton>(entity).is_some() {
+            return entity;
+        }
+        if let Some(children) = app.world().get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+    }
+    panic!("the card has a menu button");
+}
+
 #[test]
 fn clicking_the_chevron_or_the_title_folds_and_unfolds_the_card() {
     let mut app = util::editor_test_app();
@@ -135,23 +150,55 @@ fn clicking_the_chevron_or_the_title_folds_and_unfolds_the_card() {
 }
 
 #[test]
-fn clicking_a_header_button_leaves_the_card_open() {
+fn clicking_the_menu_button_leaves_the_card_open() {
     let mut app = util::editor_test_app();
     let card = removable_card(&mut app);
-    click_on(&mut app, card.remove_button.expect("the card is removable"));
+    let button = menu_button(&mut app, &card);
+    click_on(&mut app, button);
     assert!(is_open(&app, &card));
+}
+
+#[derive(Resource, Default)]
+struct Chosen(usize);
+
+#[test]
+fn choosing_a_menu_entry_leaves_the_card_as_it_is() {
+    let mut app = util::editor_test_app();
+    let card = removable_card(&mut app);
+    let entry = card.remove_item.expect("the card has a remove entry");
+    app.init_resource::<Chosen>();
+    app.world_mut()
+        .entity_mut(entry)
+        .observe(|_: On<Activate>, mut chosen: ResMut<Chosen>| chosen.0 += 1);
+    let button = menu_button(&mut app, &card);
+    click_on(&mut app, button);
+    let popup = app
+        .world()
+        .get::<ChildOf>(entry)
+        .map(ChildOf::parent)
+        .expect("the entry sits in the popup");
+    assert_eq!(
+        app.world().get::<Visibility>(popup),
+        Some(&Visibility::Visible),
+        "the menu is open"
+    );
+
+    click_on(&mut app, entry);
+    assert_eq!(
+        app.world().resource::<Chosen>().0,
+        1,
+        "the click chose the entry"
+    );
+    assert!(is_open(&app, &card), "the card stays open");
 }
 
 #[test]
 fn a_secondary_click_on_the_header_or_its_buttons_leaves_the_card_as_it_is() {
     let mut app = util::editor_test_app();
     let card = removable_card(&mut app);
-    click_with(
-        &mut app,
-        card.remove_button.expect("the card is removable"),
-        "secondary",
-    );
-    assert!(is_open(&app, &card), "a right click on a header button");
+    let button = menu_button(&mut app, &card);
+    click_with(&mut app, button, "secondary");
+    assert!(is_open(&app, &card), "a right click on the menu button");
     let title = title(&mut app, &card);
     click_with(&mut app, title, "secondary");
     assert!(is_open(&app, &card), "a right click on the title");

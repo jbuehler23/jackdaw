@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::reflect::ReflectFromReflect;
 use jackdaw_api::op::Operator as _;
 use jackdaw_api::prelude::AssetKinds;
-use jackdaw_feathers::panel_card::PanelCardHeader;
+use jackdaw_feathers::panel_card::panel_card_actions;
 use jackdaw_feathers::{
     button::{ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button},
     icons::{EditorFont, IconFont},
@@ -126,6 +126,7 @@ pub(crate) fn fill_definition_card(world: &mut World, inspector: Entity, source:
                 is_overridden: false,
                 is_derived: false,
                 removable: false,
+                type_settings: None,
                 prefab_ctx: None,
                 revert_through_prefab: false,
                 icon_font: &icon_font,
@@ -259,13 +260,9 @@ pub(crate) fn keep_broken_marker_in_step(
     }
 }
 
-/// Put Save, and the unsaved-edits marker, in the card's header.
+/// Put Save, and the unsaved-edits marker, in the card header's actions.
 fn spawn_save_action(world: &mut World, section: Entity, source: Entity, dirty: bool) {
-    let Some(header) = world.get::<Children>(section).and_then(|children| {
-        children
-            .iter()
-            .find(|&child| world.get::<PanelCardHeader>(child).is_some())
-    }) else {
+    let Some(actions) = panel_card_actions(world, section) else {
         return;
     };
     let row = world
@@ -276,7 +273,7 @@ fn spawn_save_action(world: &mut World, section: Entity, source: Entity, dirty: 
                 column_gap: Val::Px(tokens::SPACING_XS),
                 ..default()
             },
-            ChildOf(header),
+            ChildOf(actions),
         ))
         .id();
     world.spawn((

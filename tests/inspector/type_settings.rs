@@ -1,5 +1,6 @@
-//! A card's type settings: shown from the header's "..." button between the
-//! header and the body, and writing only the type's settings.
+//! A card's type settings: shown from the "Type settings" entry of the card's
+//! "..." menu between the header and the body, and writing only the type's
+//! settings.
 
 use crate::util;
 

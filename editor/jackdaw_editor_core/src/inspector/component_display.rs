@@ -12,14 +12,16 @@ use bevy::{
         component::{ComponentId, Components},
         reflect::{AppTypeRegistry, ReflectComponent},
     },
-    feathers::controls::{ButtonVariant, FeathersToolButton},
     prelude::*,
     reflect::serde::TypedReflectSerializer,
 };
 use jackdaw_feathers::{
     button::ButtonOperatorCall,
-    icons::{EditorFont, Icon, IconFont, icon_scene},
-    panel_card::{PanelCardCollapseState, PanelCardProps, spawn_detached_panel_card},
+    icons::{EditorFont, Icon, IconFont},
+    panel_card::{
+        PanelCardCollapseState, PanelCardProps, spawn_detached_panel_card,
+        spawn_panel_card_menu_item,
+    },
     tokens,
 };
 use jackdaw_localization::LocalizedText;
@@ -1069,6 +1071,7 @@ fn build_inspector_cards(
                 is_overridden,
                 is_derived,
                 removable: true,
+                type_settings: Some((chrome, type_metadata)),
                 prefab_ctx: spec_prefab_ctx,
                 revert_through_prefab,
                 icon_font: &icon_font.0,
@@ -1077,13 +1080,6 @@ fn build_inspector_cards(
             },
         );
         commands.entity(card.section).insert(InspectorCardKey(key));
-        super::type_metadata_pane::spawn_type_metadata_ui(
-            commands,
-            &card,
-            type_path,
-            chrome,
-            type_metadata,
-        );
         jackdaw_feathers::utils::attach_or_despawn(commands, inspector_entity, card.section);
         let body_entity = card.body;
 
@@ -1278,6 +1274,7 @@ fn build_inspector_cards(
                     is_overridden: false,
                     is_derived: false,
                     removable: true,
+                    type_settings: Some((&chrome, type_metadata)),
                     prefab_ctx: None,
                     revert_through_prefab: false,
                     icon_font: &icon_font.0,
@@ -1286,13 +1283,6 @@ fn build_inspector_cards(
                 },
             );
             commands.entity(card.section).insert(InspectorCardKey(key));
-            super::type_metadata_pane::spawn_type_metadata_ui(
-                commands,
-                &card,
-                &type_path,
-                &chrome,
-                type_metadata,
-            );
             jackdaw_feathers::utils::attach_or_despawn(commands, inspector_entity, card.section);
             match schema {
                 Some(_) => {
@@ -1417,6 +1407,7 @@ fn spawn_unavailable_group(
                 is_overridden: false,
                 is_derived: false,
                 removable: true,
+                type_settings: None,
                 prefab_ctx: None,
                 revert_through_prefab: false,
                 icon_font,
@@ -1484,8 +1475,11 @@ pub struct ComponentDisplaySpec<'a> {
     /// True when the component is on the live entity but has no authored
     /// document patch (`#[require]` companions, runtime inserts, etc.).
     pub is_derived: bool,
-    /// Show the header X that dispatches `component.remove`.
+    /// Offer "Remove component" in the card's menu, dispatching `component.remove`.
     pub removable: bool,
+    /// Offer "Type settings" in the card's menu, showing the type's chrome
+    /// with what the project's metadata overlay holds for it.
+    pub type_settings: Option<(&'a TypeChrome, &'a TypeMetadata)>,
     /// When `Some`, the entity sits inside a prefab instance. Drives
     /// the right-click menu for every component on the entity.
     pub prefab_ctx: Option<PrefabInstanceCtx>,
@@ -1509,8 +1503,13 @@ pub struct ComponentDisplayCard {
     pub section: Entity,
     pub body: Entity,
     pub header: Entity,
-    /// The row holding the disclosure, icon and name, for chips beside the name.
+    /// The centered row holding the icon and name, for chips beside the name.
     pub title_row: Entity,
+    /// The slot at the right of the header, before the menu, for buttons and badges.
+    pub actions: Entity,
+    /// The popup of the card's "..." menu, for its entries. Absent on a card
+    /// whose menu would be empty.
+    pub menu: Option<Entity>,
     pub type_settings: Entity,
 }
 
@@ -1525,6 +1524,7 @@ pub fn spawn_component_display(
         is_overridden,
         is_derived,
         removable,
+        type_settings,
         prefab_ctx,
         revert_through_prefab,
         icon_font,
@@ -1532,17 +1532,24 @@ pub fn spawn_component_display(
         collapse_state,
     } = spec;
     let font = icon_font.clone();
+    let offers_remove = removable && !is_derived;
 
+    let mut props = PanelCardProps::new(name)
+        .with_icon(Icon::Move3d)
+        .default_collapsed(collapse_state.collapsed(name))
+        .with_details();
+    if offers_remove || type_settings.is_some() {
+        props = props.with_menu();
+    }
     let card = spawn_detached_panel_card(
         commands,
-        PanelCardProps::new(name)
-            .with_icon(Icon::Move3d)
-            .default_collapsed(collapse_state.collapsed(name))
-            .with_details(),
+        props,
         icon_font,
         &PanelCardCollapseState::default(),
     );
     let header = card.header;
+    let actions = card.actions;
+    let type_settings_slot = card.details.unwrap_or(card.body);
     commands.entity(card.section).insert((
         ComponentDisplay,
         ComponentName(name.to_string()),
@@ -1595,7 +1602,7 @@ pub fn spawn_component_display(
                 },
                 TextColor(default_style::INSPECTOR_OVERRIDE),
                 Hovered::default(),
-                ChildOf(header),
+                ChildOf(actions),
                 bevy::ui_widgets::observe(
                     move |mut click: On<PointerClick>, mut commands: Commands| {
                         click.propagate(false);
@@ -1631,7 +1638,7 @@ pub fn spawn_component_display(
                 TextColor(default_style::INSPECTOR_OVERRIDE),
                 Hovered::default(),
                 bo_call,
-                ChildOf(header),
+                ChildOf(actions),
                 bevy::ui_widgets::observe(
                     move |mut click: On<PointerClick>, mut commands: Commands| {
                         click.propagate(false);
@@ -1646,22 +1653,24 @@ pub fn spawn_component_display(
         }
     }
 
-    // Remove component button (X icon). See revert button for the
-    // tooltip-data + manual-dispatch pattern.
-    if removable && !is_derived {
-        let remove_path = type_path.to_string();
-        let entity_param = entity;
-        let remove_call = ButtonOperatorCall::new(super::ops::ComponentRemoveOp::ID)
-            .with_param("entity", entity_param)
-            .with_param("type_path", remove_path.clone());
-        commands
-            .spawn_scene(bsn! {
-                @FeathersToolButton {
-                    @caption: bsn! { @icon_scene(Icon::X.unicode(), tokens::TEXT_SIZE_SM_PX) },
-                    @variant: {ButtonVariant::Plain}
-                }
-            })
-            .insert((Hovered::default(), remove_call, ChildOf(header)));
+    if let (Some(menu), Some((chrome, type_metadata))) = (card.menu, type_settings) {
+        super::type_metadata_pane::spawn_type_metadata_ui(
+            commands,
+            card.section,
+            type_settings_slot,
+            menu,
+            type_path,
+            chrome,
+            type_metadata,
+        );
+    }
+    if let Some(menu) = card.menu.filter(|_| offers_remove) {
+        let item = spawn_panel_card_menu_item(commands, menu, "Remove component");
+        commands.entity(item).insert(
+            ButtonOperatorCall::new(super::ops::ComponentRemoveOp::ID)
+                .with_param("entity", entity)
+                .with_param("type_path", type_path.to_string()),
+        );
     }
 
     // Right-click context menu on prefab-instance component headers.
@@ -1723,7 +1732,9 @@ pub fn spawn_component_display(
         body: card.body,
         header,
         title_row: card.title_row,
-        type_settings: card.details.unwrap_or(card.body),
+        actions,
+        menu: card.menu,
+        type_settings: type_settings_slot,
     }
 }
 
@@ -1808,7 +1819,7 @@ pub(crate) fn filter_inspector_components(
 #[cfg(test)]
 mod tests {
     use super::{ComponentDisplaySpec, hidden_by_namespace, source_note, spawn_component_display};
-    use bevy::feathers::controls::FeathersToolButton;
+    use bevy::feathers::controls::FeathersMenuItem;
     use bevy::prelude::*;
     use jackdaw_api_internal::operator::Operator;
     use jackdaw_feathers::button::ButtonOperatorCall;
@@ -1825,9 +1836,9 @@ mod tests {
         );
     }
 
-    /// The card's remove control is a tool button carrying the remove operator.
+    /// The card's remove control is an entry in its menu carrying the remove operator.
     #[test]
-    fn the_remove_control_is_a_feathers_tool_button() {
+    fn the_remove_control_is_a_feathers_menu_item() {
         let mut app = App::new();
         app.add_plugins((
             bevy::app::TaskPoolPlugin::default(),
@@ -1852,6 +1863,7 @@ mod tests {
                         is_overridden: false,
                         is_derived: false,
                         removable: true,
+                        type_settings: None,
                         prefab_ctx: None,
                         revert_through_prefab: false,
                         icon_font: &font,
@@ -1865,12 +1877,12 @@ mod tests {
 
         let mut removes = app
             .world_mut()
-            .query_filtered::<&ButtonOperatorCall, With<FeathersToolButton>>();
+            .query_filtered::<&ButtonOperatorCall, With<FeathersMenuItem>>();
         assert!(
             removes
                 .iter(app.world())
                 .any(|call| call.id == crate::inspector::ops::ComponentRemoveOp::ID),
-            "the remove control is a feathers tool button carrying the remove operator",
+            "the remove control is a feathers menu item carrying the remove operator",
         );
     }
 
@@ -1901,6 +1913,7 @@ mod tests {
                         is_overridden: false,
                         is_derived: false,
                         removable: true,
+                        type_settings: None,
                         prefab_ctx: None,
                         revert_through_prefab: false,
                         icon_font: &font,
@@ -1914,7 +1927,7 @@ mod tests {
 
         let mut removes = app
             .world_mut()
-            .query_filtered::<&ButtonOperatorCall, With<FeathersToolButton>>();
+            .query_filtered::<&ButtonOperatorCall, With<FeathersMenuItem>>();
         assert!(
             removes
                 .iter(app.world())
@@ -1923,11 +1936,11 @@ mod tests {
         );
     }
 
-    /// The card's layout is patched onto the feathers pane rather than replacing its
-    /// `Node`, which would drop the padding, row gap and rounded corners `pane_body`
-    /// spawns with.
+    /// The card's layout is patched onto the feathers subpane rather than replacing
+    /// its `Node`, which would drop the padding, row gap and rounded corners
+    /// `subpane_body` spawns with.
     #[test]
-    fn the_card_layout_is_added_to_the_panes_own_node_not_swapped_for_it() {
+    fn the_card_layout_is_added_to_the_subpanes_own_node_not_swapped_for_it() {
         let mut app = App::new();
         app.add_plugins((
             bevy::app::TaskPoolPlugin::default(),
@@ -1937,7 +1950,7 @@ mod tests {
 
         let spawn = app.world_mut().register_system(|mut commands: Commands| {
             commands.spawn_scene((
-                bevy::feathers::containers::pane_body(),
+                bevy::feathers::containers::subpane_body(),
                 bsn! {
                     Node {
                         flex_direction: FlexDirection::Column,
@@ -1963,8 +1976,8 @@ mod tests {
             FlexDirection::Column,
             "the card's own direction",
         );
-        assert_ne!(node.padding, UiRect::ZERO, "the pane's frame padding");
-        assert_ne!(node.row_gap, Val::ZERO, "the pane's row gap");
+        assert_ne!(node.padding, UiRect::ZERO, "the subpane's frame padding");
+        assert_ne!(node.row_gap, Val::ZERO, "the subpane's row gap");
     }
 
     #[test]

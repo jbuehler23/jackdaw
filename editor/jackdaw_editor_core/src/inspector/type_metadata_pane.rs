@@ -1,4 +1,5 @@
-//! Type-settings sub-pane toggled from an inspector card header.
+//! Type-settings sub-pane toggled from the "Type settings" entry of an
+//! inspector card's menu.
 
 use bevy::feathers::controls::{ButtonVariant, FeathersToolButton};
 use bevy::picking::cursor::EntityCursor;
@@ -7,8 +8,10 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
 use bevy::ui_widgets::Activate;
 use bevy::window::SystemCursorIcon;
+use jackdaw_api::prelude::*;
+use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::icons::{Icon, icon_scene};
-use jackdaw_feathers::panel_card::{PanelCards, SectionDisclosure};
+use jackdaw_feathers::panel_card::{PanelCards, spawn_panel_card_menu_item};
 use jackdaw_feathers::text_edit::{self, TextEditCommitEvent, TextEditProps};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
@@ -18,9 +21,9 @@ use crate::preview_model::import_preview_model;
 use crate::project::ProjectRoot;
 use crate::type_metadata::{TypeChrome, TypeMetadata, set_category, set_description, set_preview};
 
-use super::component_display::ComponentDisplayCard;
+use super::ComponentDisplayTypePath;
 
-/// The header button that shows a card's type settings.
+/// The card menu entry that shows a card's type settings.
 #[derive(Component)]
 pub struct TypeMetadataToggle;
 
@@ -66,9 +69,13 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-pub fn spawn_type_metadata_ui(
+/// Spawn the type settings for `type_path` hidden in `slot` of `card`, and the
+/// "Type settings" entry in the card's `menu` that shows them.
+pub(super) fn spawn_type_metadata_ui(
     commands: &mut Commands,
-    card: &ComponentDisplayCard,
+    card: Entity,
+    slot: Entity,
+    menu: Entity,
     type_path: &str,
     chrome: &TypeChrome,
     type_metadata: &TypeMetadata,
@@ -90,7 +97,7 @@ pub fn spawn_type_metadata_ui(
             BackgroundColor(tokens::COMPONENT_CARD_BG)
             BorderColor::all(tokens::COMPONENT_CARD_BORDER)
         })
-        .insert((TypeMetadataPane, ChildOf(card.type_settings)))
+        .insert((TypeMetadataPane, ChildOf(slot)))
         .id();
 
     spawn_preview_row(
@@ -131,10 +138,11 @@ pub fn spawn_type_metadata_ui(
         ChildOf(pane),
     ));
 
-    commands
-        .spawn_scene(type_metadata_toggle_button())
-        .insert((ChildOf(card.header), TypeMetadataToggle))
-        .observe(on_toggle_type_metadata);
+    let toggle = spawn_panel_card_menu_item(commands, menu, "Type settings");
+    commands.entity(toggle).insert((
+        TypeMetadataToggle,
+        ButtonOperatorCall::new(InspectorTypeSettingsOp::ID).with_param("card", card),
+    ));
 }
 
 fn spawn_preview_row(
@@ -245,17 +253,6 @@ fn spawn_preview_placeholder(commands: &mut Commands, parent: Entity) {
         ));
 }
 
-fn type_metadata_toggle_button() -> impl Scene {
-    let glyph = String::from(Icon::Ellipsis.unicode());
-    bsn! {
-        @FeathersToolButton {
-            @caption: bsn! { @icon_scene(glyph, tokens::TEXT_SIZE_SM_PX) },
-            @variant: {ButtonVariant::Plain}
-        }
-        Tooltip::title("Type settings")
-    }
-}
-
 fn clear_preview_button() -> impl Scene {
     let glyph = String::from(Icon::X.unicode());
     bsn! {
@@ -267,39 +264,51 @@ fn clear_preview_button() -> impl Scene {
     }
 }
 
-fn on_toggle_type_metadata(
-    activate: On<Activate>,
-    mut commands: Commands,
-    toggles: Query<&TypeMetadataToggle>,
-    child_of: Query<&ChildOf>,
+/// Show or hide the type settings on one inspector card, opening the card when
+/// it shows them.
+#[operator(
+    id = "inspector.type_settings",
+    label = "Type Settings",
+    description = "Show or hide the type settings on an inspector card.",
+    allows_undo = false,
+    params(card(
+        Entity,
+        doc = "The inspector card whose type settings to show or hide."
+    ))
+)]
+pub(crate) fn inspector_type_settings(
+    params: In<OperatorParameters>,
+    cards: Query<(), With<ComponentDisplayTypePath>>,
     children: Query<&Children>,
-    sections: Query<&SectionDisclosure>,
-    cards: PanelCards,
+    panel_cards: PanelCards,
     mut panes: Query<&mut Node, With<TypeMetadataPane>>,
-) {
-    if find_ancestor(activate.event_target(), &toggles, &child_of).is_none() {
-        return;
-    }
-    let Some((section, _)) = find_ancestor(activate.event_target(), &sections, &child_of) else {
-        return;
+    mut commands: Commands,
+) -> OperatorResult {
+    let Some(card) = params.as_entity("card") else {
+        warn!("inspector.type_settings: missing 'card' parameter");
+        return OperatorResult::Cancelled;
     };
-    let Some(pane_entity) = children
-        .iter_descendants(section)
-        .find(|&e| panes.contains(e))
+    if !cards.contains(card) {
+        warn!("inspector.type_settings: {card} is not an inspector card");
+        return OperatorResult::Cancelled;
+    }
+    let Some(pane) = children
+        .iter_descendants(card)
+        .find(|&entity| panes.contains(entity))
     else {
-        return;
+        warn!("inspector.type_settings: the card {card} has no type settings");
+        return OperatorResult::Cancelled;
     };
-    let Ok(mut node) = panes.get_mut(pane_entity) else {
-        return;
+    let Ok(mut node) = panes.get_mut(pane) else {
+        return OperatorResult::Cancelled;
     };
-    let pane_open = node.display != Display::None;
-
-    if cards.is_open(section) == Some(true) && pane_open {
+    if panel_cards.is_open(card) == Some(true) && node.display != Display::None {
         node.display = Display::None;
-        return;
+    } else {
+        panel_cards.set_open(&mut commands, card, true);
+        node.display = Display::Flex;
     }
-    cards.set_open(&mut commands, section, true);
-    node.display = Display::Flex;
+    OperatorResult::Finished
 }
 
 fn on_type_metadata_commit(

@@ -517,7 +517,13 @@ fn spawn_type_menu(commands: &mut Commands, add_row: Entity, type_names: &[Strin
 
     let popup = commands
         .spawn_scene(bsn! { @FeathersMenuPopup })
-        .insert(ChildOf(menu))
+        .insert((
+            jackdaw_feathers::menu::menu_popover(
+                bevy::ui_widgets::popover::PopoverAlign::Start,
+                bevy::ui_widgets::popover::PopoverAlign::End,
+            ),
+            ChildOf(menu),
+        ))
         .id();
 
     for name in type_names {

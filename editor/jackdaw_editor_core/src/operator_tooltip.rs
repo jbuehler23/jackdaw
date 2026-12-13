@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 
+use bevy::feathers::controls::{FeathersMenuItem, FeathersMenuItemCheckbox};
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
 use jackdaw_api_internal::keymap::{PresetInput, ShortcutPlatform, key_code_from_name};
@@ -47,16 +48,20 @@ impl Plugin for OperatorTooltipPlugin {
 /// [`ButtonOperatorCall`] and insert it on the same entity. Skips
 /// when the operator id doesn't resolve (e.g. extension not loaded
 /// yet); the button renders without a tooltip until the next layout
-/// pass.
+/// pass. Menu entries get none, since a tooltip draws under the open menu.
 fn auto_attach_button_tooltip(
     trigger: On<Add<ButtonOperatorCall>>,
     calls: Query<&ButtonOperatorCall>,
+    menu_entries: Query<(), Or<(With<FeathersMenuItem>, With<FeathersMenuItemCheckbox>)>>,
     operators: Query<&OperatorEntity>,
     actions: Query<(&OperatorAction, &Bindings)>,
     binding_components: Query<&Binding>,
     mut commands: Commands,
 ) {
     let entity = trigger.event_target();
+    if menu_entries.contains(entity) {
+        return;
+    }
     let Ok(call) = calls.get(entity) else {
         return;
     };

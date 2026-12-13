@@ -21,8 +21,7 @@ use crate::project_types::ProjectTypes;
 use crate::type_metadata::TypeMetadata;
 
 /// Marker on the "Add Component" button in the add-header of every category
-/// without an add action of its own. `on_add_component_button_click` guards on
-/// this to avoid reacting to unrelated button clicks.
+/// without an add action of its own.
 #[derive(Component)]
 pub struct InspectorAddComponentButton;
 
@@ -166,12 +165,41 @@ impl Matchable for ComponentInfo {
     }
 }
 
-/// Handle click on an "Add Component" button in the per-category
-/// add-header. Opens the unscoped component picker listing all
-/// addable components for the selected entity.
-pub(crate) fn on_add_component_button_click(
-    event: On<jackdaw_feathers::button::ButtonClickEvent>,
-    add_buttons: Query<(), With<InspectorAddComponentButton>>,
+/// Open the searchable Add Component picker for the primary selection, the
+/// way the inspector's Add Component button does. Calling it again closes it.
+#[operator(
+    id = "component.add_picker",
+    label = "Add Component",
+    description = "Open the searchable Add Component picker for the selected entity.",
+    allows_undo = false,
+    is_available = super::ops::has_primary_selection
+)]
+pub(crate) fn component_add_picker(
+    _: In<OperatorParameters>,
+    open: Query<(), With<ComponentPicker>>,
+    selection: Res<Selection>,
+    targets: Query<(), (With<Selected>, Without<EditorEntity>)>,
+    mut commands: Commands,
+) -> OperatorResult {
+    if open.is_empty()
+        && !selection
+            .primary()
+            .is_some_and(|primary| targets.contains(primary))
+    {
+        warn!("component.add_picker: the selection has no entity to add a component to");
+        return OperatorResult::Cancelled;
+    }
+    commands.queue(|world: &mut World| {
+        if let Err(err) = world.run_system_cached(open_component_picker) {
+            warn!("component.add_picker: {err}");
+        }
+    });
+    OperatorResult::Finished
+}
+
+/// Open the component picker listing every addable component for the primary
+/// selection, or close the one already open.
+fn open_component_picker(
     existing_pickers: Query<Entity, With<ComponentPicker>>,
     mut commands: Commands,
     selection: Res<Selection>,
@@ -183,10 +211,6 @@ pub(crate) fn on_add_component_button_click(
     type_metadata: Res<crate::type_metadata::TypeMetadata>,
     doc: Res<jackdaw_bsn::SceneBsnAst>,
 ) {
-    if add_buttons.get(event.entity).is_err() {
-        return;
-    }
-
     if let Some(picker) = existing_pickers.iter().next() {
         commands.entity(picker).despawn();
         return;
