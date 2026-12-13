@@ -308,9 +308,7 @@ fn spawn_tag_chips(world: &mut World, mount: Entity, entity: Entity, tags: &[Str
         TagAddField(entity),
         ChildOf(mount),
         children![text_edit(
-            TextEditProps::default()
-                .with_placeholder("Add tag...")
-                .allow_empty()
+            TextEditProps::default().with_placeholder("Add tag...")
         )],
     ));
 }

@@ -266,6 +266,27 @@ fn a_drag_over_a_number_field_is_one_undo_entry() {
 }
 
 #[test]
+fn up_and_down_step_a_focused_number_field_one_undo_entry_each() {
+    let (mut app, blocks) = inspected_blocks(&[1.0]);
+    let y = field(&mut app, "translation.y");
+    let before = undo_depth(&app);
+
+    let at = centre_of(&app, text_entry(&app, y));
+    click(&mut app, at);
+    run(&mut app, "input.key key=ArrowUp");
+    assert_eq!(height(&app, blocks[0]), 2.0);
+    assert_eq!(undo_depth(&app), before + 1, "one press, one entry");
+
+    run(&mut app, "input.key key=ArrowDown mods=shift");
+    assert_eq!(
+        height(&app, blocks[0]),
+        -8.0,
+        "Shift steps ten times as far"
+    );
+    assert_eq!(undo_depth(&app), before + 2);
+}
+
+#[test]
 fn a_hard_limit_clamps_typed_and_dragged_values() {
     let (mut app, blocks) = inspected_blocks(&[1.0]);
     let y = field(&mut app, "translation.y");
@@ -689,9 +710,22 @@ fn a_time_typed_into_the_timeline_moves_the_playhead() {
     );
 }
 
+#[derive(Resource, Default)]
+struct SentRates(Vec<f32>);
+
 #[test]
 fn a_snap_rate_typed_into_the_timeline_sets_the_rate_and_clamps() {
     let mut app = timeline_app();
+    app.init_resource::<SentRates>();
+    app.add_observer(
+        |change: On<bevy::ui_widgets::ValueChange<f32>>,
+         rates: Query<(), With<jackdaw_animation::TimelineSnapRateInput>>,
+         mut sent: ResMut<SentRates>| {
+            if rates.contains(change.source) && change.is_final {
+                sent.0.push(change.value);
+            }
+        },
+    );
     let rate = timeline_field::<jackdaw_animation::TimelineSnapRateInput>(&mut app);
 
     scroll_toolbar_to_its_end(&mut app, rate);
@@ -707,12 +741,82 @@ fn a_snap_rate_typed_into_the_timeline_sets_the_rate_and_clamps() {
     scroll_toolbar_to_its_end(&mut app, rate);
     type_and_enter(&mut app, rate, "500");
     assert_eq!(
+        app.world().resource::<SentRates>().0.last(),
+        Some(&240.0),
+        "the field clamps a rate past its limit before it reaches the operator"
+    );
+    assert_eq!(
         app.world()
             .resource::<jackdaw_animation::TimelineSnap>()
             .rate,
-        240.0,
-        "a rate past the field's limit is clamped"
+        240.0
     );
+}
+
+#[test]
+fn a_frame_typed_into_the_timeline_moves_the_playhead_at_the_snap_rate() {
+    let mut app = timeline_app();
+    let rate = app
+        .world()
+        .resource::<jackdaw_animation::TimelineSnap>()
+        .rate;
+    let frame = timeline_field::<jackdaw_animation::TimelineFrameInput>(&mut app);
+
+    type_and_enter(&mut app, frame, "12");
+
+    let seek = app
+        .world()
+        .resource::<jackdaw_animation::TimelineCursor>()
+        .seek_time;
+    assert!((seek - 12.0 / rate).abs() < 1e-5, "{seek}");
+}
+
+#[test]
+fn a_zoom_typed_into_the_timeline_footer_zooms_the_sheet() {
+    let mut app = timeline_app();
+    let zoom = timeline_field::<jackdaw_animation::TimelineZoomSlider>(&mut app);
+
+    type_and_enter(&mut app, zoom, "4");
+
+    assert_eq!(
+        app.world().resource::<jackdaw_animation::TimelineZoom>().0,
+        4.0
+    );
+}
+
+#[test]
+fn a_drag_over_the_timeline_time_seeks_while_dragging() {
+    let mut app = timeline_app();
+    let time = timeline_field::<jackdaw_animation::TimelineTimeInput>(&mut app);
+
+    let held_at = drag_and_hold(&mut app, time);
+    let seek = |app: &App| {
+        app.world()
+            .resource::<jackdaw_animation::TimelineCursor>()
+            .seek_time
+    };
+    assert!(seek(&app) > 0.0, "the playhead follows the drag");
+    pointer(&mut app, held_at, "release");
+    assert!(seek(&app) > 0.0);
+}
+
+#[test]
+fn the_timeline_time_readout_shows_two_decimals_during_playback() {
+    let mut app = timeline_app();
+    app.world_mut()
+        .resource_mut::<jackdaw_animation::TimelineCursor>()
+        .seek_time = 1.0 / 24.0;
+    settle(&mut app);
+
+    let time = timeline_field::<jackdaw_animation::TimelineTimeInput>(&mut app);
+    let entry = text_entry(&app, time);
+    let shown = app
+        .world()
+        .get::<EditableText>(entry)
+        .expect("the field has text")
+        .value()
+        .into_owned();
+    assert_eq!(shown, "0.04");
 }
 
 #[test]
@@ -732,13 +836,92 @@ fn a_drag_over_the_clip_speed_is_one_undo_entry() {
 }
 
 #[test]
-fn a_clip_length_typed_past_its_limit_is_clamped_in_one_undo_entry() {
+fn a_clip_length_typed_past_its_limits_is_clamped_in_one_undo_entry_each() {
     let mut app = timeline_app();
     let length = timeline_field::<jackdaw_animation::TimelineDurationInput>(&mut app);
     let before = undo_depth(&app);
 
     type_and_enter(&mut app, length, "9000");
-
     assert_eq!(the_clip(&mut app).duration, 3600.0);
     assert_eq!(undo_depth(&app), before + 1, "one Enter, one entry");
+
+    let length = timeline_field::<jackdaw_animation::TimelineDurationInput>(&mut app);
+    type_and_enter(&mut app, length, "0");
+    assert_eq!(the_clip(&mut app).duration, 0.01);
+    assert_eq!(undo_depth(&app), before + 2);
+}
+
+#[test]
+fn a_clip_speed_typed_below_its_limit_is_clamped() {
+    let mut app = timeline_app();
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+
+    type_and_enter(&mut app, speed, "0");
+
+    assert_eq!(the_clip(&mut app).speed, 0.05);
+}
+
+#[test]
+fn clicking_into_the_clip_speed_and_away_writes_nothing() {
+    let mut app = timeline_app();
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+    let before_speed = the_clip(&mut app).speed;
+    let before = undo_depth(&app);
+
+    let at = centre_of(&app, text_entry(&app, speed));
+    click(&mut app, at);
+    click(&mut app, Vec2::new(600.0, 100.0));
+
+    assert_eq!(the_clip(&mut app).speed, before_speed);
+    assert_eq!(
+        undo_depth(&app),
+        before,
+        "a blur with no change adds no entry"
+    );
+}
+
+#[test]
+fn escape_while_typing_a_clip_speed_keeps_it() {
+    let mut app = timeline_app();
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+    let before_speed = the_clip(&mut app).speed;
+    let before = undo_depth(&app);
+
+    type_into(&mut app, speed, "7");
+    run(&mut app, "input.key key=Escape");
+
+    assert_eq!(the_clip(&mut app).speed, before_speed);
+    assert_eq!(shown(&app, speed), f64::from(before_speed));
+    assert_eq!(undo_depth(&app), before);
+}
+
+#[test]
+fn up_and_down_step_the_clip_speed_by_its_step_within_its_limits() {
+    let mut app = timeline_app();
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+    let before = undo_depth(&app);
+
+    let at = centre_of(&app, text_entry(&app, speed));
+    click(&mut app, at);
+    run(&mut app, "input.key key=ArrowUp");
+    assert_eq!(the_clip(&mut app).speed, 1.05);
+    assert_eq!(undo_depth(&app), before + 1, "one press, one entry");
+
+    let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+    let at = centre_of(&app, text_entry(&app, speed));
+    click(&mut app, at);
+    run(&mut app, "input.key key=ArrowUp mods=shift");
+    assert!((the_clip(&mut app).speed - 1.55).abs() < 1e-6);
+
+    for _ in 0..4 {
+        let speed = timeline_field::<jackdaw_animation::TimelineSpeedInput>(&mut app);
+        let at = centre_of(&app, text_entry(&app, speed));
+        click(&mut app, at);
+        run(&mut app, "input.key key=ArrowDown mods=shift");
+    }
+    assert_eq!(
+        the_clip(&mut app).speed,
+        0.05,
+        "the step stops at the limit"
+    );
 }

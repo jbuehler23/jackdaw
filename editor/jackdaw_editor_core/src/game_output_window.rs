@@ -294,11 +294,7 @@ fn build_game_output_window(world: &mut World, parent: Entity) {
                 },
                 children![(
                     GameOutputFilter,
-                    text_edit::text_edit(
-                        TextEditProps::default()
-                            .with_placeholder("Filter")
-                            .allow_empty()
-                    ),
+                    text_edit::text_edit(TextEditProps::default().with_placeholder("Filter")),
                 )],
             ),
             Node {

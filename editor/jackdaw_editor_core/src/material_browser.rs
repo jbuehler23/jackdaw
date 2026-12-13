@@ -1071,9 +1071,7 @@ pub fn material_browser_panel(icon_font: Handle<Font>) -> impl Bundle {
                 children![(
                     MaterialBrowserFilter,
                     text_edit::text_edit(
-                        TextEditProps::default()
-                            .with_placeholder("Filter materials")
-                            .allow_empty()
+                        TextEditProps::default().with_placeholder("Filter materials")
                     )
                 ),],
             ),

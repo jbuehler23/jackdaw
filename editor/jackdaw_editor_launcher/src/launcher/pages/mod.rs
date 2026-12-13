@@ -452,9 +452,7 @@ pub fn fill_text_slots(
             LauncherField::NewProjectName => form.name.clone(),
             LauncherField::NewProjectLocation => form.location.to_string_lossy().into_owned(),
         };
-        let mut props = TextEditProps::default()
-            .with_placeholder(slot.placeholder.clone())
-            .allow_empty();
+        let mut props = TextEditProps::default().with_placeholder(slot.placeholder.clone());
         if !value.is_empty() {
             props = props.with_default_value(value);
         }

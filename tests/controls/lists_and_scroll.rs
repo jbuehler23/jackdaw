@@ -322,3 +322,64 @@ fn a_scrollbar_shows_only_while_its_container_overflows() {
         "the content overflows, so the bar is shown",
     );
 }
+
+fn picker_row(
+    input: In<jackdaw_feathers::picker::SpawnItemInput>,
+    mut commands: Commands,
+) -> Result {
+    commands
+        .entity(input.entities.list)
+        .with_child(jackdaw_feathers::picker::picker_item(input.matched.index));
+    Ok(())
+}
+
+fn picked(_: In<jackdaw_feathers::picker::SelectInput>) -> Result {
+    Ok(())
+}
+
+/// The picker's list scrolls in a `ScrollArea` with a feathers scrollbar
+/// beside it, aimed at that list.
+#[test]
+fn the_picker_list_has_a_feathers_scrollbar_aimed_at_it() {
+    let mut app = util::editor_test_app();
+    app.world_mut().spawn(
+        jackdaw_feathers::picker::PickerProps::new(picker_row, picked)
+            .items((0..40).map(|row| format!("Row {row}"))),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+
+    let picker = app
+        .world_mut()
+        .query_filtered::<Entity, With<jackdaw_feathers::picker::Picker>>()
+        .single(app.world())
+        .expect("one picker");
+    let under_picker = |world: &World, mut entity: Entity| {
+        while let Some(parent) = world.get::<ChildOf>(entity) {
+            entity = parent.parent();
+            if entity == picker {
+                return true;
+            }
+        }
+        false
+    };
+    let world = app.world_mut();
+    let lists: Vec<Entity> = world
+        .query_filtered::<Entity, With<ScrollArea>>()
+        .iter(world)
+        .filter(|list| under_picker(world, *list))
+        .collect();
+    assert_eq!(lists.len(), 1, "the picker has one scrolling list");
+    let bars: Vec<Entity> = world
+        .query_filtered::<(Entity, &Scrollbar), With<FeathersScrollbar>>()
+        .iter(world)
+        .filter(|(bar, scrollbar)| under_picker(world, *bar) && scrollbar.target == lists[0])
+        .map(|(bar, _)| bar)
+        .collect();
+    assert_eq!(bars.len(), 1, "one feathers scrollbar is aimed at the list");
+    assert_eq!(
+        world.get::<Scrollbar>(bars[0]).map(|bar| bar.orientation),
+        Some(ControlOrientation::Vertical)
+    );
+}

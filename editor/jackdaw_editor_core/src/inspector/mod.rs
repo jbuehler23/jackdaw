@@ -113,8 +113,7 @@ impl Displayable for Name {
             .insert(jackdaw_feathers::text_edit::text_edit(
                 jackdaw_feathers::text_edit::TextEditProps::default()
                     .with_placeholder("Name...")
-                    .with_default_value(self.to_string())
-                    .allow_empty(),
+                    .with_default_value(self.to_string()),
             ))
             .insert(NameFieldInput(source));
     }

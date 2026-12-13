@@ -1043,9 +1043,7 @@ pub fn inspector_components_content() -> impl Bundle {
                                     children![(
                                         crate::inspector::InspectorSearch,
                                         text_edit::text_edit(
-                                            TextEditProps::default()
-                                                .with_placeholder("Filter...")
-                                                .allow_empty()
+                                            TextEditProps::default().with_placeholder("Filter...")
                                         ),
                                     )],
                                 ),],

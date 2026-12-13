@@ -467,7 +467,6 @@ fn populate_dialog(
                 text_edit(TextEditProps {
                     label: Some(label.to_string()),
                     default_value: Some(value),
-                    allow_empty: true,
                     grow: true,
                     ..Default::default()
                 }),

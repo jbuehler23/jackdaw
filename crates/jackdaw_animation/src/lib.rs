@@ -40,7 +40,7 @@ pub use player::{
 };
 pub use sheet::{
     SheetRow, TimelineAddPropertyInput, TimelineEventHandle, TimelineKeyframeHandle,
-    TimelineTrackRow, TimelineViewSegment, TimelineZoomSlider,
+    TimelineTrackRow, TimelineViewSegment, TimelineZoomSlider, ZOOM_PLACES,
 };
 pub use timeline::{
     KeyframeRetimed, KeyframesMarqueeSelected, TimelineCreateBlendGraphButton,
@@ -51,8 +51,8 @@ pub use timeline::{
     update_keyframe_highlight, update_playhead_position,
 };
 pub use toolbar::{
-    TimelineClipSelector, TimelineDurationInput, TimelineFrameInput, TimelineLoopSegment,
-    TimelineSnapRateInput, TimelineSpeedInput, TimelineTimeInput,
+    TIME_PLACES, TimelineClipSelector, TimelineDurationInput, TimelineFrameInput,
+    TimelineLoopSegment, TimelineSnapRateInput, TimelineSpeedInput, TimelineTimeInput,
 };
 
 /// Plugin that registers the animation authoring data model and wires

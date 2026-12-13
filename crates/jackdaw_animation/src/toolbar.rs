@@ -6,7 +6,7 @@
 
 use std::ops::RangeInclusive;
 
-use bevy::feathers::controls::{FeathersNumberInput, HardLimit};
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit, NumberInputStep};
 use bevy::prelude::*;
 use bevy::ui_widgets::NumericValue;
 use jackdaw_feathers::button::{
@@ -14,7 +14,7 @@ use jackdaw_feathers::button::{
     icon_button,
 };
 use jackdaw_feathers::icons::IconFont;
-use jackdaw_feathers::number_input::decimal_places;
+use jackdaw_feathers::number_input::{decimal_places, round_to_places};
 use jackdaw_feathers::segmented::{segment_background, segment_label, segment_node, segmented_bar};
 use jackdaw_feathers::tokens;
 use lucide_icons::Icon;
@@ -28,6 +28,9 @@ pub struct TimelineClipSelector {
     /// The clips the combobox lists, in the order it lists them.
     pub sibling_clips: Vec<Entity>,
 }
+
+/// Decimal places the playhead's time is shown with.
+pub const TIME_PLACES: i32 = 2;
 
 /// Marker on the field holding the playhead's time in seconds.
 #[derive(Component, Clone, Copy)]
@@ -168,7 +171,8 @@ pub fn spawn_toolbar(
             width: 56.0,
             value: state.time,
             limit: 0.0..=3600.0,
-            places: 2,
+            places: TIME_PLACES,
+            step: 0.1,
         },
     );
     label(commands, bar, "s");
@@ -181,6 +185,7 @@ pub fn spawn_toolbar(
             value: state.snap.frame_of(state.time) as f32,
             limit: 0.0..=216_000.0,
             places: 0,
+            step: 1.0,
         },
     );
     label(commands, bar, "f");
@@ -196,6 +201,7 @@ pub fn spawn_toolbar(
                 value: state.duration,
                 limit: 0.01..=3600.0,
                 places: 2,
+                step: 0.1,
             },
         );
         label(commands, bar, "s");
@@ -233,6 +239,7 @@ pub fn spawn_toolbar(
                 value: state.speed,
                 limit: 0.05..=10.0,
                 places: 2,
+                step: 0.05,
             },
         );
     }
@@ -260,6 +267,7 @@ pub fn spawn_toolbar(
             value: state.snap.rate,
             limit: 1.0..=240.0,
             places: 0,
+            step: 1.0,
         },
     );
     label(commands, bar, "fps");
@@ -332,6 +340,7 @@ struct NumberFieldProps {
     value: f32,
     limit: RangeInclusive<f32>,
     places: i32,
+    step: f64,
 }
 
 /// A number field with `marker` on its root, which is the `source` of every
@@ -347,6 +356,7 @@ fn number_field(
         value,
         limit,
         places,
+        step,
     } = props;
     commands
         .spawn_scene(bsn! {
@@ -358,8 +368,9 @@ fn number_field(
         })
         .insert((
             marker,
-            NumericValue::F32(value),
+            NumericValue::F32(round_to_places(value, places)),
             HardLimit::f32(limit),
+            NumberInputStep(step),
             decimal_places(places),
             ChildOf(bar),
         ));

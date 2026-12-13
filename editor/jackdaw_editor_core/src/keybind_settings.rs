@@ -898,9 +898,7 @@ fn populate_keybind_dialog(
                 ..Default::default()
             })
             .id();
-        let mut filter_props = TextEditProps::default()
-            .with_placeholder("Search commands...")
-            .allow_empty();
+        let mut filter_props = TextEditProps::default().with_placeholder("Search commands...");
         filter_props.grow = true;
         let filter_input_wrapper = commands
             .spawn((

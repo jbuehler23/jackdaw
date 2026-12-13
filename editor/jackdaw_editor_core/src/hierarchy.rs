@@ -2977,8 +2977,7 @@ pub fn rename_begin(
             text_edit::text_edit(
                 TextEditProps::default()
                     .with_default_value(name)
-                    .select_all_on_open()
-                    .allow_empty(),
+                    .select_all_on_open(),
             ),
         ))
         .id();
@@ -3137,8 +3136,7 @@ fn populate_prefab_dialog(
             text_edit::text_edit(
                 TextEditProps::default()
                     .with_placeholder("Prefab name...")
-                    .with_default_value(default_name.0.clone())
-                    .allow_empty(),
+                    .with_default_value(default_name.0.clone()),
             ),
             ChildOf(slot_entity),
         ));
@@ -3382,11 +3380,7 @@ fn spawn_outliner_header_controls(world: &mut World, header: Entity) -> Result {
             ChildOf(header),
             children![(
                 HierarchyFilter,
-                text_edit::text_edit(
-                    TextEditProps::default()
-                        .with_placeholder("Filter...")
-                        .allow_empty()
-                ),
+                text_edit::text_edit(TextEditProps::default().with_placeholder("Filter...")),
             )],
         ));
         let menu = commands

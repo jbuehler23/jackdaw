@@ -1935,11 +1935,7 @@ fn project_toolbar(icon_font: Handle<Font>) -> impl Bundle {
                         },
                         children![(
                             ProjectSearchInput,
-                            text_edit(
-                                TextEditProps::default()
-                                    .with_placeholder("Search...")
-                                    .allow_empty()
-                            ),
+                            text_edit(TextEditProps::default().with_placeholder("Search...")),
                         )],
                     ),
                     assets_folder_button(icon_font),

@@ -108,7 +108,6 @@ pub struct TextEditProps {
     pub default_value: Option<String>,
     pub disabled: bool,
     pub auto_focus: bool,
-    pub allow_empty: bool,
     pub grow: bool,
     /// Whether the value the field opens on is selected, so the first
     /// thing typed replaces it rather than being added to it.
@@ -127,10 +126,6 @@ impl TextEditProps {
     }
     pub fn with_default_value(mut self, value: impl Into<String>) -> Self {
         self.default_value = Some(value.into());
-        self
-    }
-    pub fn allow_empty(mut self) -> Self {
-        self.allow_empty = true;
         self
     }
     /// Open with the default value selected, so typing replaces it. For a field
@@ -167,7 +162,6 @@ pub fn text_edit(props: TextEditProps) -> impl Bundle {
         placeholder,
         default_value,
         auto_focus,
-        allow_empty: _,
         disabled,
         select_all_on_open,
         grow: _,

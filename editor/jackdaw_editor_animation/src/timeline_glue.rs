@@ -14,7 +14,9 @@ use jackdaw_animation::{
     TimelineSnap, TimelineZoom,
 };
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::number_input::{NumberEdit, NumberEdits, is_scrubbing_or_focused};
+use jackdaw_feathers::number_input::{
+    NumberEdit, NumberEdits, is_scrubbing_or_focused, round_to_places,
+};
 use jackdaw_feathers::text_edit::TextEditCommitEvent;
 
 use crate::preview::AnimationPreview;
@@ -42,25 +44,39 @@ fn owner<'a, M: Component>(
     None
 }
 
+/// Moves a number field to the value a change carries, unless the change is
+/// one to ignore, and says what the change asks of the field's owner.
+fn follow(change: &ValueChange<f32>, edits: &NumberEdits, commands: &mut Commands) -> NumberEdit {
+    let edit = edits.read(change.source, f64::from(change.value), change.is_final);
+    if edit != NumberEdit::Ignore {
+        commands
+            .entity(change.source)
+            .try_insert(NumericValue::F32(change.value));
+    }
+    edit
+}
+
 /// Moves a number field to the value a change carries, and says whether the
-/// change is one to act on: a typed value, a step or a finished drag.
+/// change is one to record: a typed value, a step or a finished drag.
 pub(crate) fn follow_number_change(
     change: &ValueChange<f32>,
     edits: &NumberEdits,
     commands: &mut Commands,
 ) -> bool {
-    let commit = match edits.read(change.source, f64::from(change.value), change.is_final) {
-        NumberEdit::Preview => false,
-        NumberEdit::Commit => true,
-        NumberEdit::Ignore => return false,
-    };
-    commands
-        .entity(change.source)
-        .try_insert(NumericValue::F32(change.value));
-    commit
+    follow(change, edits, commands) == NumberEdit::Commit
 }
 
-/// The playhead field: seconds straight into a seek.
+/// Moves a number field to the value a change carries, and says whether the
+/// change is one to show live: a drag tick as well as a committed value.
+fn follow_number_live(
+    change: &ValueChange<f32>,
+    edits: &NumberEdits,
+    commands: &mut Commands,
+) -> bool {
+    follow(change, edits, commands) != NumberEdit::Ignore
+}
+
+/// The playhead field: seconds straight into a seek, live while dragging.
 pub(super) fn on_time_change(
     change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineTimeInput>>,
@@ -68,13 +84,14 @@ pub(super) fn on_time_change(
     mut seek: MessageWriter<jackdaw_animation::AnimationSeek>,
     mut commands: Commands,
 ) {
-    if !markers.contains(change.source) || !follow_number_change(&change, &edits, &mut commands) {
+    if !markers.contains(change.source) || !follow_number_live(&change, &edits, &mut commands) {
         return;
     }
     seek.write(jackdaw_animation::AnimationSeek(change.value.max(0.0)));
 }
 
-/// The frame field: the same reading, counted at the snap rate.
+/// The frame field: the same reading, counted at the snap rate, live while
+/// dragging.
 pub(super) fn on_frame_change(
     change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineFrameInput>>,
@@ -83,7 +100,7 @@ pub(super) fn on_frame_change(
     mut seek: MessageWriter<jackdaw_animation::AnimationSeek>,
     mut commands: Commands,
 ) {
-    if !markers.contains(change.source) || !follow_number_change(&change, &edits, &mut commands) {
+    if !markers.contains(change.source) || !follow_number_live(&change, &edits, &mut commands) {
         return;
     }
     if snap.rate > 0.0 {
@@ -448,7 +465,7 @@ pub(super) fn refresh_timeline_readouts(world: &mut World) {
     let wanted: [(Vec<Entity>, f32); 3] = [
         (
             fields_of::<jackdaw_animation::TimelineTimeInput>(world),
-            seek_time,
+            round_to_places(seek_time, jackdaw_animation::TIME_PLACES),
         ),
         (
             fields_of::<jackdaw_animation::TimelineFrameInput>(world),
@@ -456,7 +473,7 @@ pub(super) fn refresh_timeline_readouts(world: &mut World) {
         ),
         (
             fields_of::<jackdaw_animation::TimelineZoomSlider>(world),
-            zoom,
+            round_to_places(zoom, jackdaw_animation::ZOOM_PLACES),
         ),
     ];
     let focused = world.resource::<bevy::input_focus::InputFocus>().get();
