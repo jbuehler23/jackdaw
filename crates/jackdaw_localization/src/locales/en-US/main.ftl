@@ -1,7 +1,6 @@
 cancel = Cancel
 submit = Submit
 add-node = Add Node
-add-entity = Add Entity
 add-component = Add Component
 ready = Ready
 no-animation-clip-on-selection = No animation clip on selection. Pick a named entity and create one.

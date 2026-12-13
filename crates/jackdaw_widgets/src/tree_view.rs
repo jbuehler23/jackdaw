@@ -103,6 +103,11 @@ pub struct TreeRowVisibilityToggled {
 #[derive(Component)]
 pub struct TreeRowLockToggle;
 
+/// On a row's lock toggle while the entity the row stands for is locked. A
+/// locked row keeps its lock shown when the pointer is elsewhere.
+#[derive(Component)]
+pub struct TreeRowLocked;
+
 /// Event fired when a lock toggle is clicked.
 #[derive(EntityEvent)]
 pub struct TreeRowLockToggled {

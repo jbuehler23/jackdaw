@@ -8,6 +8,7 @@ mod multi_outliner;
 mod new_scene_kinds;
 mod outliner_asset_instances;
 mod outliner_drag_cleanup;
+mod outliner_header_and_rows;
 mod outliner_keyboard_walk;
 mod outliner_missing_prefab;
 mod outliner_range_select;
