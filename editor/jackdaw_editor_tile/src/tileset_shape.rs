@@ -7,13 +7,14 @@ use bevy::picking::events::{PointerDrag, PointerDragEnd, PointerPress, PointerRe
 use bevy::picking::pointer::{PointerButton, PointerId, PointerLocation};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, InteractionDisabled, UiGlobalTransform, UiTransform};
+use bevy::ui_widgets::popover::{PopoverAlign, PopoverSide};
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::keymap::PresetInput;
 use jackdaw_api_internal::operator::{report_to_caller, warn_caller};
 use jackdaw_feathers::button::{ButtonProps, ButtonVariant, button};
 use jackdaw_feathers::combobox::{ComboBoxChangeEvent, combobox_compact_with_selected};
 use jackdaw_feathers::icons::Icon;
-use jackdaw_feathers::popover::{PopoverDismissed, PopoverPlacement, PopoverProps, popover};
+use jackdaw_feathers::popover::{PopoverDismissed, PopoverProps, popover};
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::tooltip::Tooltip;
 use jackdaw_input::prelude::{ContextActivity, ContextPriority, InputContext};
@@ -621,7 +622,7 @@ pub(crate) fn sync(world: &mut World, root: Entity, tileset: &Tileset, view: &Do
         None => {
             let props = PopoverProps::new(root)
                 .with_position(edit.at)
-                .with_placement(PopoverPlacement::RightStart)
+                .with_placement(PopoverSide::Right, PopoverAlign::Start)
                 .with_padding(tokens::SPACING_MD)
                 .with_gap(tokens::SPACING_MD);
             let tile = (edit.sheet, edit.tile);

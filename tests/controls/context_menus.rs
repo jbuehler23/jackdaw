@@ -1,14 +1,16 @@
 //! Context menus.
 //!
 //! A menu opened at the cursor is a `FeathersMenuPopup` of
-//! `FeathersMenuItem` rows: the frame, the row painting and the
-//! activation are the widget's, and the editor supplies the actions.
+//! `FeathersMenuItem` rows: the frame, the row painting, the placement
+//! and the activation are the widget's, and the editor supplies the actions.
 
 use crate::util;
 
 use bevy::ecs::world::CommandQueue;
 use bevy::feathers::controls::{FeathersMenuItem, FeathersMenuPopup};
 use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use bevy::ui_widgets::popover::PopoverAnchor;
 use bevy::ui_widgets::{Activate, MenuItem, MenuPopup};
 
 use jackdaw_feathers::context_menu::spawn_context_menu;
@@ -59,14 +61,72 @@ fn a_context_menu_is_a_feathers_menu_popup_of_menu_items() {
     }
 }
 
-/// The menu is placed where it was opened.
+/// The menu opens below and after the point it was opened at.
 #[test]
 fn a_context_menu_stands_where_it_was_opened() {
     let mut app = util::editor_test_app();
     let (menu, _) = open_menu(&mut app, &[("rename", "Rename")]);
 
-    let node = app.world().get::<Node>(menu).expect("the menu is laid out");
-    assert_eq!((node.left, node.top), (px(40.0), px(60.0)));
+    assert_eq!(
+        app.world().get::<PopoverAnchor>(menu),
+        Some(&PopoverAnchor::Point(Vec2::new(40.0, 60.0))),
+        "the menu is placed against the point it was opened at",
+    );
+    let computed = app
+        .world()
+        .get::<ComputedNode>(menu)
+        .expect("the menu is laid out");
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(menu)
+        .expect("the menu is placed")
+        .translation
+        * computed.inverse_scale_factor();
+    let top_left = center - computed.size() * computed.inverse_scale_factor() / 2.0;
+    assert!(
+        top_left.distance(Vec2::new(40.0, 60.0)) < 0.5,
+        "with its top left corner on it: {top_left}",
+    );
+}
+
+/// A menu opened near the bottom right corner of the window opens above and
+/// before the point instead, inside the window.
+#[test]
+fn a_context_menu_opened_in_a_corner_stays_in_the_window() {
+    let mut app = util::editor_test_app();
+    let window = app
+        .world_mut()
+        .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+        .single(app.world())
+        .expect("headless apps still have a primary window")
+        .size();
+    let at = window / app.world().resource::<UiScale>().0 - Vec2::splat(8.0);
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, app.world());
+    let menu = spawn_context_menu(&mut commands, at, None, &[("rename", "Rename")]);
+    queue.apply(app.world_mut());
+    app.update();
+    app.update();
+
+    let computed = app
+        .world()
+        .get::<ComputedNode>(menu)
+        .expect("the menu is laid out");
+    let scale = computed.inverse_scale_factor();
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(menu)
+        .expect("the menu is placed")
+        .translation
+        * scale;
+    let rect = Rect::from_center_size(center, computed.size() * scale);
+    assert!(
+        rect.min.x >= 0.0
+            && rect.min.y >= 0.0
+            && rect.max.x <= at.x + 0.5
+            && rect.max.y <= at.y + 0.5,
+        "the menu at {rect:?} opens up and to the left of {at}",
+    );
 }
 
 /// Activating a row dispatches its action.

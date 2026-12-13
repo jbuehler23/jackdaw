@@ -7,9 +7,10 @@ use bevy::feathers::theme::ThemedText;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSourceTemplate};
 use bevy::ui::{Checked, InteractionDisabled};
-use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
+use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverSide};
 use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::icons::{Icon, font_paths};
+use jackdaw_feathers::popover::popover_placement;
 use jackdaw_feathers::tokens;
 
 /// The operator a checkbox, radio or toggle switch runs when it changes,
@@ -347,15 +348,7 @@ pub fn column(gap: f32, children: impl SceneList) -> impl Scene {
 /// over its button, lined up with the button's right edge so it stays in
 /// the window.
 pub fn end_aligned_popover() -> Popover {
-    let placement = |side| PopoverPlacement {
-        side,
-        align: PopoverAlign::End,
-        gap: 2.0,
-    };
-    Popover {
-        positions: vec![placement(PopoverSide::Bottom), placement(PopoverSide::Top)],
-        window_margin: 10.0,
-    }
+    popover_placement(PopoverSide::Bottom, PopoverAlign::End, 2.0, 10.0)
 }
 
 /// A list of boxed scenes, for children whose kinds differ.
