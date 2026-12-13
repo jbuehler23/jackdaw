@@ -121,6 +121,79 @@ fn workspace_rename_names_a_workspace_and_refuses_an_empty_name() {
     );
 }
 
+fn names(app: &App) -> Vec<(String, String)> {
+    (app.world().resource::<WorkspaceRegistry>().iter())
+        .map(|w| (w.id.clone(), w.name.clone()))
+        .collect()
+}
+
+fn rename(app: &mut App, id: &str, name: &str) -> OperatorResult {
+    let result = app
+        .world_mut()
+        .operator("workspace.rename")
+        .param("id", PropertyValue::from(id.to_string()))
+        .param("name", PropertyValue::from(name.to_string()))
+        .call()
+        .expect("dispatches");
+    settle(app);
+    result
+}
+
+#[test]
+fn workspace_rename_refuses_an_unknown_id_a_taken_name_and_a_long_name() {
+    let mut app = app();
+    let before = names(&app);
+    assert_eq!(
+        rename(&mut app, "sculpt", "Fresh"),
+        OperatorResult::Cancelled
+    );
+    assert_eq!(
+        rename(&mut app, "2d", " animation "),
+        OperatorResult::Cancelled
+    );
+    let long = "x".repeat(jackdaw::workspace_dropdown::MAX_WORKSPACE_NAME_CHARS + 1);
+    assert_eq!(rename(&mut app, "2d", &long), OperatorResult::Cancelled);
+    assert_eq!(names(&app), before, "nothing was renamed");
+    assert_eq!(rename(&mut app, "2d", "2d"), OperatorResult::Finished);
+}
+
+fn add(app: &mut App) {
+    let result = app
+        .world_mut()
+        .operator("workspace.add")
+        .call()
+        .expect("dispatches");
+    assert_eq!(result, OperatorResult::Finished);
+    settle(app);
+}
+
+#[test]
+fn workspace_add_gives_each_workspace_its_own_id_and_name() {
+    let mut app = app();
+    let next = app.world().resource::<WorkspaceRegistry>().workspaces.len() + 1;
+    app.world_mut()
+        .resource_mut::<WorkspaceRegistry>()
+        .register(jackdaw_panels::WorkspaceDescriptor {
+            id: format!("workspace_{next}"),
+            name: format!("Workspace {}", next + 1),
+            icon: None,
+            accent_color: Color::WHITE,
+            dock: None,
+        });
+    add(&mut app);
+    add(&mut app);
+    let all = names(&app);
+    for (index, (id, name)) in all.iter().enumerate() {
+        assert!(
+            (all[index + 1..].iter())
+                .all(|(other_id, other_name)| other_id != id
+                    && !other_name.eq_ignore_ascii_case(name)),
+            "{all:?}"
+        );
+    }
+    assert_eq!(all.len(), next + 2);
+}
+
 fn window(app: &mut App) -> Entity {
     app.world_mut()
         .query_filtered::<Entity, With<PrimaryWindow>>()
@@ -392,4 +465,36 @@ fn renaming_a_workspace_from_its_menu_is_dropped_on_escape() {
     assert_eq!(active_name(&app), name, "the name is kept");
     assert_eq!(rename_fields(&mut app), 0, "Escape closed the field");
     assert!(menu_shown(&app, button));
+}
+
+#[test]
+fn clicking_away_from_the_rename_field_commits_the_name() {
+    let mut app = app();
+    let button = menu_button(&mut app);
+    rename_to(&mut app, button, "Blocking");
+
+    app.world_mut().resource_mut::<InputFocus>().clear();
+    settle(&mut app);
+    assert_eq!(active_name(&app).as_deref(), Some("Blocking"));
+    assert_eq!(
+        rename_fields(&mut app),
+        0,
+        "the click away closed the field"
+    );
+    assert!(menu_shown(&app, button));
+}
+
+#[test]
+fn the_workspace_menu_closes_when_a_workspace_is_added_while_it_is_open() {
+    let mut app = app();
+    let button = menu_button(&mut app);
+    let popup = popup(&app, button);
+    click(&mut app, button);
+    assert!(is_open(&app, popup));
+
+    add(&mut app);
+    assert!(
+        !is_open(&app, popup),
+        "the menu closed with the workspaces it listed"
+    );
 }

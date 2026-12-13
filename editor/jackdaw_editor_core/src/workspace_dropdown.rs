@@ -12,7 +12,7 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextEdit};
+use bevy::text::{EditableText, LineBreak, TextEdit};
 use bevy::ui::Checked;
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{Activate, MenuAction, MenuEvent, ValueChange};
@@ -24,6 +24,9 @@ use jackdaw_localization::Localization;
 use jackdaw_panels::workspace::{WorkspaceChanged, WorkspaceRegistry};
 
 const SLOT_MIN_WIDTH: f32 = 120.0;
+const SLOT_MAX_WIDTH: f32 = 220.0;
+/// The longest workspace name, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 40;
 const MENU_ICON_SIZE: f32 = 16.0;
 const MENU_Z_INDEX: i32 = 1000;
 
@@ -37,7 +40,8 @@ impl Plugin for WorkspaceDropdownPlugin {
             .add_systems(
                 Update,
                 (
-                    update_trigger_label.run_if(resource_changed::<WorkspaceRegistry>),
+                    (update_trigger_label, close_workspace_menus)
+                        .run_if(resource_changed::<WorkspaceRegistry>),
                     follow_rename_focus.run_if(any_with_component::<WorkspaceRenameInput>),
                 ),
             );
@@ -47,6 +51,10 @@ impl Plugin for WorkspaceDropdownPlugin {
 /// The title bar slot the workspace menu is built in.
 #[derive(Component)]
 pub struct WorkspaceDropdownSlot;
+
+/// The popup of the workspace menu.
+#[derive(Component)]
+pub struct WorkspaceMenuPopup;
 
 /// The button that opens the workspace menu.
 #[derive(Component)]
@@ -88,6 +96,7 @@ pub fn workspace_dropdown_trigger() -> impl Bundle {
         WorkspaceDropdownSlot,
         Node {
             min_width: px(SLOT_MIN_WIDTH),
+            max_width: px(SLOT_MAX_WIDTH),
             align_items: AlignItems::Center,
             ..default()
         },
@@ -102,23 +111,47 @@ fn build_workspace_menu(
     let slot = add.entity;
     let name = active_name(&registry);
     let menu = commands
-        .spawn_scene(bsn! { @FeathersMenu Node { flex_grow: 1.0 } })
+        .spawn_scene(bsn! { @FeathersMenu Node { flex_grow: 1.0, min_width: px(0) } })
         .insert(ChildOf(slot))
         .id();
     commands
         .spawn_scene(bsn! {
             @FeathersMenuButton {
-                @caption: bsn! { Text({name}) ThemedText WorkspaceDropdownTriggerLabel },
+                @caption: bsn! {
+                    Text({name})
+                    ThemedText
+                    TextLayout { linebreak: LineBreak::NoWrap }
+                    Node { min_width: px(0), flex_shrink: 1.0 }
+                    WorkspaceDropdownTriggerLabel
+                },
             }
-            Node { flex_grow: 1.0 }
+            Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }
         })
         .insert((WorkspaceDropdownTrigger, ChildOf(menu)))
         .observe(fill_workspace_menu);
     commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
+        WorkspaceMenuPopup,
         end_aligned_popover(),
         GlobalZIndex(MENU_Z_INDEX),
         ChildOf(menu),
     ));
+}
+
+/// Closes an open workspace menu when the workspaces change, so no item
+/// names a workspace that has moved, gone or been renamed.
+fn close_workspace_menus(
+    popups: Query<(Entity, &Visibility), With<WorkspaceMenuPopup>>,
+    mut commands: Commands,
+) {
+    for (popup, visibility) in &popups {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        commands.trigger(MenuEvent {
+            source: popup,
+            action: MenuAction::CloseAll,
+        });
+    }
 }
 
 fn active_name(registry: &WorkspaceRegistry) -> String {
@@ -300,8 +333,11 @@ fn open_rename_field(world: &mut World, slot: Entity) -> Result {
         .id();
     let input = (world.get::<Children>(field).into_iter().flatten())
         .copied()
-        .find(|child| world.get::<EditableText>(*child).is_some())
-        .ok_or("the rename field holds no text input")?;
+        .find(|child| world.get::<EditableText>(*child).is_some());
+    let Some(input) = input else {
+        world.entity_mut(field).despawn();
+        return Err("the rename field holds no text input".into());
+    };
     if let Some(mut node) = world.get_mut::<Node>(menu) {
         node.display = Display::None;
     }
@@ -326,7 +362,7 @@ fn rename_field_scene() -> impl Scene {
     bsn! {
         @FeathersTextInputContainer
         Children [
-            @FeathersTextInput
+            @FeathersTextInput { @max_characters: {Some(MAX_WORKSPACE_NAME_CHARS)} }
             on(rename_on_key)
         ]
     }
@@ -487,6 +523,19 @@ pub(crate) fn workspace_rename(
                 WorkspaceRenameOp::ID
             ),
         );
+        return OperatorResult::Cancelled;
+    }
+    let refusal = if name.chars().count() > MAX_WORKSPACE_NAME_CHARS {
+        Some(format!(
+            "a workspace name is at most {MAX_WORKSPACE_NAME_CHARS} characters"
+        ))
+    } else if (world.resource::<WorkspaceRegistry>()).name_taken(&name, Some(&wanted)) {
+        Some(format!("another workspace is already named `{name}`"))
+    } else {
+        None
+    };
+    if let Some(reason) = refusal {
+        warn_caller(world, format!("{}: {reason}", WorkspaceRenameOp::ID));
         return OperatorResult::Cancelled;
     }
     let Some(current) =

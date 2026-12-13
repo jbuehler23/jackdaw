@@ -103,6 +103,14 @@ impl WorkspaceRegistry {
         }
     }
 
+    /// Whether a workspace other than `except` is named `name`, ignoring case
+    /// and surrounding spaces.
+    pub fn name_taken(&self, name: &str, except: Option<&str>) -> bool {
+        let name = name.trim();
+        (self.workspaces.iter())
+            .any(|w| Some(w.id.as_str()) != except && w.name.trim().eq_ignore_ascii_case(name))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &WorkspaceDescriptor> {
         self.workspaces.iter()
     }
@@ -120,7 +128,9 @@ pub fn add_workspace(world: &mut World) -> String {
     let dock = crate::dock::saved_dock(world);
     let mut registry = world.resource_mut::<WorkspaceRegistry>();
     let mut next_index = registry.workspaces.len() + 1;
-    while registry.get(&format!("workspace_{next_index}")).is_some() {
+    while registry.get(&format!("workspace_{next_index}")).is_some()
+        || registry.name_taken(&format!("Workspace {next_index}"), None)
+    {
         next_index += 1;
     }
     let new_id = format!("workspace_{next_index}");
@@ -257,7 +267,7 @@ impl WorkspacesPersist {
     /// workspaces registered at startup are preserved, with their dock
     /// (and accent / icon / name overrides) updated from the persist if a
     /// matching id is present. Workspaces only in the persist (e.g.
-    /// user-created ones via the `+` tab) are appended. New built-in
+    /// ones added from the workspace menu) are appended. New built-in
     /// workspaces added in editor updates show up alongside the persisted
     /// ones rather than being silently dropped.
     ///
