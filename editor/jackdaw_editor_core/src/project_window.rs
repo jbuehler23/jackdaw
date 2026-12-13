@@ -691,10 +691,11 @@ fn spawn_folder_row(
     commands.entity(content).observe(
         move |click: On<PointerClick>,
               mut commands: Commands,
-              windows: Query<&Window>,
+              ui_scale: Res<UiScale>,
               mut menu: ResMut<jackdaw_widgets::context_menu::ContextMenuState>| {
             if click.event().button == PointerButton::Secondary {
-                open_context_menu(&mut commands, &windows, &mut menu, &folder, true);
+                let at = click.event().pointer.position / ui_scale.0;
+                open_context_menu(&mut commands, at, &mut menu, &folder, true);
                 return;
             }
             let path = folder.clone();
@@ -1420,12 +1421,13 @@ fn attach_tile_behaviour(commands: &mut Commands, tile: Entity, entry: &DirEntry
     commands.entity(tile).observe(
         move |click: On<PointerClick>,
               mut commands: Commands,
-              windows: Query<&Window>,
+              ui_scale: Res<UiScale>,
               mut menu: ResMut<jackdaw_widgets::context_menu::ContextMenuState>| {
             if click.event().button != PointerButton::Secondary {
                 return;
             }
-            open_context_menu(&mut commands, &windows, &mut menu, &path, is_directory);
+            let at = click.event().pointer.position / ui_scale.0;
+            open_context_menu(&mut commands, at, &mut menu, &path, is_directory);
             let path = path.clone();
             commands.queue(move |world: &mut World| {
                 select_path(world, &path);
@@ -1728,18 +1730,14 @@ const CONVERT_TO_BINARY_ACTION: &str = "project.convert_to_binary";
 const CONVERT_TO_TEXT_ACTION: &str = "project.convert_to_text";
 pub const IMPORT_TILESET_ACTION: &str = "project.import_tileset";
 
+/// Open the context menu for `path` at `at`, in UI logical pixels.
 fn open_context_menu(
     commands: &mut Commands,
-    windows: &Query<&Window>,
+    at: Vec2,
     menu: &mut jackdaw_widgets::context_menu::ContextMenuState,
     path: &Path,
     is_directory: bool,
 ) {
-    let cursor = windows
-        .single()
-        .ok()
-        .and_then(bevy::prelude::Window::cursor_position)
-        .unwrap_or_default();
     if let Some(open) = menu.menu_entity.take()
         && let Ok(mut entity) = commands.get_entity(open)
     {
@@ -1747,7 +1745,7 @@ fn open_context_menu(
     }
 
     let items = context_items(path, is_directory);
-    let entity = jackdaw_feathers::context_menu::spawn_context_menu(commands, cursor, None, &items);
+    let entity = jackdaw_feathers::context_menu::spawn_context_menu(commands, at, None, &items);
     menu.menu_entity = Some(entity);
     commands.insert_resource(MenuTarget {
         path: path.to_path_buf(),

@@ -138,14 +138,11 @@ fn should_close_on_pointer_press(
     mouse.just_pressed(MouseButton::Left)
 }
 
-/// Close the open menu once one of its items activates. The state is cleared
-/// and the menu hidden here, before any item action runs: those are queued by
-/// the other `Activate` observers and applied after this one returns. The
-/// despawn is queued, so the other observers still see the item.
+/// Close the open menu once one of its items activates. The despawn is
+/// deferred, so the other `Activate` observers still see the item.
 fn close_context_menu_on_item_activate(
     activate: On<Activate>,
     items: Query<(), With<ContextMenuItem>>,
-    mut menus: Query<&mut Visibility, With<ContextMenu>>,
     mut commands: Commands,
     mut state: Option<ResMut<ContextMenuState>>,
 ) {
@@ -156,9 +153,6 @@ fn close_context_menu_on_item_activate(
         return;
     };
     if let Some(menu) = state.menu_entity.take() {
-        if let Ok(mut visibility) = menus.get_mut(menu) {
-            *visibility = Visibility::Hidden;
-        }
         commands.entity(menu).despawn();
     }
     state.target_entity = None;

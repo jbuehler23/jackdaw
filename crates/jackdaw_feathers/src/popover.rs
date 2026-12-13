@@ -1,6 +1,10 @@
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::OverrideClip;
+use bevy::ui::clipping::update_clipping_system;
+use bevy::ui::{
+    ComputedUiRenderTargetInfo, ComputedUiTargetCamera, OverrideClip, UiGlobalTransform, UiSystems,
+    UiTransform, Val2,
+};
 use bevy::ui_widgets::popover::{
     Popover, PopoverAlign, PopoverAnchor, PopoverPlacement, PopoverSide,
 };
@@ -20,17 +24,30 @@ const WINDOW_MARGIN: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
     app.add_observer(handle_popover_close_click)
-        .add_systems(Update, (handle_popover_dismiss, cleanup_tracked_popovers));
+        .add_observer(hang_popover_off_owner)
+        .add_systems(Update, (handle_popover_dismiss, cleanup_tracked_popovers))
+        .add_systems(
+            PostUpdate,
+            keep_popovers_in_window
+                .in_set(UiSystems::Clipping)
+                .before(update_clipping_system),
+        );
 }
 
+/// Slides a placed popover along its cross axis until it lies inside the
+/// window margin, when it fits in the window but none of its placements did.
+#[derive(Component, Clone, Copy, Default, Debug)]
+pub struct KeepInWindow;
+
 /// Placement beside an anchor that keeps a popover inside the window: `side`
-/// with `align` first, then the opposite side, then the other alignments on both.
+/// with `align` first, then the opposite side, then the other alignments on
+/// both, then sliding along the window edge.
 pub fn popover_placement(
     side: PopoverSide,
     align: PopoverAlign,
     gap: f32,
     window_margin: f32,
-) -> Popover {
+) -> (Popover, KeepInWindow) {
     let others = match align {
         PopoverAlign::Start => [PopoverAlign::End, PopoverAlign::Center],
         PopoverAlign::Center => [PopoverAlign::Start, PopoverAlign::End],
@@ -41,9 +58,120 @@ pub fn popover_placement(
         .chain(others)
         .flat_map(|align| [side, side.mirror()].map(|side| PopoverPlacement { side, align, gap }))
         .collect();
-    Popover {
-        positions,
-        window_margin,
+    (
+        Popover {
+            positions,
+            window_margin,
+        },
+        KeepInWindow,
+    )
+}
+
+fn keep_popovers_in_window(
+    mut popovers: Query<
+        (
+            Entity,
+            &Popover,
+            &ComputedNode,
+            &ComputedUiRenderTargetInfo,
+            &mut UiTransform,
+            &mut UiGlobalTransform,
+        ),
+        With<KeepInWindow>,
+    >,
+    children: Query<&Children>,
+    mut descendants: Query<&mut UiGlobalTransform, Without<KeepInWindow>>,
+) {
+    for (entity, popover, node, target, mut transform, mut global) in &mut popovers {
+        let Some(placement) = popover.positions.first() else {
+            continue;
+        };
+        let scale = node.inverse_scale_factor();
+        if scale <= 0.0 {
+            continue;
+        }
+        let size = node.size() * scale;
+        let center = global.translation * scale;
+        let window =
+            Rect::from_corners(Vec2::ZERO, target.logical_size()).inflate(-popover.window_margin);
+        let shift = match placement.side {
+            PopoverSide::Top | PopoverSide::Bottom => Vec2::new(
+                slide_into(center.x, size.x, window.min.x, window.max.x),
+                0.0,
+            ),
+            PopoverSide::Left | PopoverSide::Right => Vec2::new(
+                0.0,
+                slide_into(center.y, size.y, window.min.y, window.max.y),
+            ),
+        };
+        if shift == Vec2::ZERO {
+            continue;
+        }
+        let Val::Px(x) = transform.translation.x else {
+            continue;
+        };
+        let Val::Px(y) = transform.translation.y else {
+            continue;
+        };
+        transform.translation = Val2::px(x + shift.x, y + shift.y);
+        let physical = shift / scale;
+        let mut affine = global.affine();
+        affine.translation += physical;
+        *global = affine.into();
+        let mut stack: Vec<Entity> = children.get(entity).map(|c| c.to_vec()).unwrap_or_default();
+        while let Some(child) = stack.pop() {
+            let Ok(mut child_global) = descendants.get_mut(child) else {
+                continue;
+            };
+            let mut affine = child_global.affine();
+            affine.translation += physical;
+            *child_global = affine.into();
+            if let Ok(grandchildren) = children.get(child) {
+                stack.extend(grandchildren.iter());
+            }
+        }
+    }
+}
+
+/// How far a span of `size` centered on `center` must move to lie within
+/// `min..max`, or zero when it already does or cannot.
+fn slide_into(center: f32, size: f32, min: f32, max: f32) -> f32 {
+    if size > max - min {
+        return 0.0;
+    }
+    let low = center - size / 2.0;
+    let high = center + size / 2.0;
+    if low < min {
+        min - low
+    } else if high > max {
+        max - high
+    } else {
+        0.0
+    }
+}
+
+/// What a popover belongs to: a press on its owner leaves it to the owner, and a
+/// popover without a point position hangs off its owner.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct PopoverOwner(pub Entity);
+
+fn hang_popover_off_owner(
+    add: On<Add<PopoverOwner>>,
+    popovers: Query<(&PopoverOwner, &PopoverAnchor)>,
+    cameras: Query<&ComputedUiTargetCamera>,
+    mut commands: Commands,
+) {
+    let Ok((owner, anchor)) = popovers.get(add.entity) else {
+        return;
+    };
+    if *anchor == PopoverAnchor::Parent {
+        commands.entity(add.entity).insert(ChildOf(owner.0));
+    } else if let Some(camera) = cameras
+        .get(owner.0)
+        .ok()
+        .and_then(ComputedUiTargetCamera::get)
+    {
+        commands.entity(add.entity).insert(UiTargetCamera(camera));
     }
 }
 
@@ -143,19 +271,20 @@ impl PopoverProps {
 }
 
 /// The behavior a popover needs and none of its looks: it hangs off its
-/// anchor, is placed by [`Popover`], is dismissed by Escape or an outside
-/// press, and draws above clipping and other UI. [`popover`] is this plus
-/// the editor's own frame.
+/// anchor, or stands at the UI root when given a point, is placed by
+/// [`Popover`], is dismissed by Escape or an outside press, and draws above
+/// clipping and other UI. [`popover`] is this plus the editor's own frame.
 pub fn popover_shell(props: &PopoverProps) -> impl Bundle + use<> {
     (
         EditorPopover,
-        ChildOf(props.anchor),
+        PopoverOwner(props.anchor),
         props
             .position
             .map_or(PopoverAnchor::Parent, PopoverAnchor::Point),
         popover_placement(props.side, props.align, POPOVER_GAP, WINDOW_MARGIN),
         OverrideClip,
         Hovered::default(),
+        Visibility::Visible,
         GlobalZIndex(props.z_index),
     )
 }
@@ -186,7 +315,7 @@ pub fn popover(props: PopoverProps) -> impl Bundle {
 
 fn handle_popover_dismiss(
     mut commands: Commands,
-    popovers: Query<(Entity, &ChildOf, &Hovered), With<EditorPopover>>,
+    popovers: Query<(Entity, &PopoverOwner, &Hovered), With<EditorPopover>>,
     parents: Query<&ChildOf>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -209,7 +338,7 @@ fn handle_popover_dismiss(
         // Don't dismiss on click if the anchor (trigger) is hovered,
         // let the anchor's click handler manage open/close toggling.
         if clicked && !esc_pressed {
-            let anchor_is_hovered = anchor_hovered.get(anchor.parent()).is_ok_and(Hovered::get);
+            let anchor_is_hovered = anchor_hovered.get(anchor.0).is_ok_and(Hovered::get);
             if anchor_is_hovered {
                 continue;
             }
@@ -241,20 +370,20 @@ fn handle_popover_dismiss(
 fn is_nested_in_popover(
     popover_entity: Entity,
     target: Entity,
-    popovers: &Query<(Entity, &ChildOf, &Hovered), With<EditorPopover>>,
+    popovers: &Query<(Entity, &PopoverOwner, &Hovered), With<EditorPopover>>,
     parents: &Query<&ChildOf>,
 ) -> bool {
     let Ok((_, anchor, _)) = popovers.get(popover_entity) else {
         return false;
     };
-    if is_descendant_of(anchor.parent(), target, parents) {
+    if is_descendant_of(anchor.0, target, parents) {
         return true;
     }
     for (intermediate, _, _) in popovers.iter() {
         if intermediate == target || intermediate == popover_entity {
             continue;
         }
-        if is_descendant_of(anchor.parent(), intermediate, parents)
+        if is_descendant_of(anchor.0, intermediate, parents)
             && is_nested_in_popover(intermediate, target, popovers, parents)
         {
             return true;
@@ -366,11 +495,12 @@ fn handle_popover_close_click(
 mod tests {
     use super::*;
 
-    /// A popover hangs off its anchor, and one opened at a free position is
-    /// placed against that point.
+    /// A popover hangs off its anchor, and one opened at a free position
+    /// stands at the root, placed against that point.
     #[test]
     fn a_popover_hangs_off_its_anchor() {
         let mut world = World::new();
+        world.add_observer(hang_popover_off_owner);
         let anchor = world.spawn(Node::default()).id();
 
         let anchored = world.spawn(popover(PopoverProps::new(anchor))).id();
@@ -379,10 +509,16 @@ mod tests {
                 PopoverProps::new(anchor).with_position(Vec2::new(40.0, 60.0)),
             ))
             .id();
+        world.flush();
 
+        assert_eq!(
+            world.get::<ChildOf>(anchored).map(ChildOf::parent),
+            Some(anchor)
+        );
+        assert_eq!(world.get::<ChildOf>(free), None, "a point needs no parent");
         for entity in [anchored, free] {
             assert_eq!(
-                world.get::<ChildOf>(entity).map(ChildOf::parent),
+                world.get::<PopoverOwner>(entity).map(|owner| owner.0),
                 Some(anchor)
             );
         }
@@ -400,7 +536,7 @@ mod tests {
     /// alignments on both sides.
     #[test]
     fn placement_tries_the_other_side_then_the_other_alignments() {
-        let popover = popover_placement(PopoverSide::Right, PopoverAlign::Start, 2.0, 4.0);
+        let (popover, _) = popover_placement(PopoverSide::Right, PopoverAlign::Start, 2.0, 4.0);
         let order: Vec<_> = popover
             .positions
             .iter()
@@ -426,10 +562,20 @@ mod tests {
         assert_eq!(popover.window_margin, 4.0);
     }
 
+    /// A span sticking out of either end moves back in, and one larger than
+    /// the room is left where it is.
+    #[test]
+    fn sliding_brings_an_overhanging_span_inside() {
+        assert_eq!(slide_into(100.0, 40.0, 0.0, 200.0), 0.0);
+        assert_eq!(slide_into(190.0, 40.0, 0.0, 200.0), -10.0);
+        assert_eq!(slide_into(5.0, 40.0, 0.0, 200.0), 15.0);
+        assert_eq!(slide_into(5.0, 400.0, 0.0, 200.0), 0.0);
+    }
+
     /// A centered popover can still move to either end of its anchor.
     #[test]
     fn a_centered_placement_falls_back_to_both_ends() {
-        let popover = popover_placement(PopoverSide::Bottom, PopoverAlign::Center, 0.0, 0.0);
+        let (popover, _) = popover_placement(PopoverSide::Bottom, PopoverAlign::Center, 0.0, 0.0);
         let aligns: Vec<_> = popover
             .positions
             .iter()
@@ -460,7 +606,7 @@ mod tests {
         let anchor = app.world_mut().spawn(Hovered::default()).id();
         let popover = app
             .world_mut()
-            .spawn((EditorPopover, ChildOf(anchor), Hovered::default()))
+            .spawn((EditorPopover, PopoverOwner(anchor), Hovered::default()))
             .id();
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()

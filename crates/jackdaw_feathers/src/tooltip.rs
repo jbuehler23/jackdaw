@@ -21,7 +21,10 @@ use std::time::Duration;
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    ui::{ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform},
+    ui::{
+        ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform, UiSystems,
+        UiTransform, Val2,
+    },
     ui_widgets::popover::{PopoverAlign, PopoverAnchor, PopoverSide},
 };
 
@@ -123,7 +126,11 @@ impl Plugin for TooltipPlugin {
     fn build(&self, app: &mut App) {
         app.world_mut().register_component::<Tooltip>();
         app.init_resource::<TooltipState>()
-            .add_systems(Update, tick_tooltip);
+            .add_systems(Update, tick_tooltip)
+            .add_systems(
+                PostUpdate,
+                reveal_placed_tooltips.in_set(UiSystems::Clipping),
+            );
     }
 }
 
@@ -252,6 +259,7 @@ fn tick_tooltip(
                     BackgroundColor(tokens::BACKGROUND_COLOR.into()),
                     BorderColor::all(tokens::BORDER_COLOR),
                     GlobalZIndex(300),
+                    Visibility::Hidden,
                     // Tooltips are decorative; they must not capture
                     // pointer events. Without this, the popover spawns
                     // at the cursor and blocks the next click on the
@@ -288,6 +296,18 @@ fn tick_tooltip(
             }
         }
         _ => {}
+    }
+}
+
+/// Show a tooltip once its popover has placed it beside its target, so one
+/// whose target has no place yet is not drawn at the window origin.
+fn reveal_placed_tooltips(
+    mut tips: Query<(&UiTransform, &mut Visibility), (With<TooltipPopover>, Changed<UiTransform>)>,
+) {
+    for (transform, mut visibility) in &mut tips {
+        if transform.translation != Val2::default() {
+            visibility.set_if_neq(Visibility::Inherited);
+        }
     }
 }
 

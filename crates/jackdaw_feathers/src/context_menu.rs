@@ -1,10 +1,13 @@
 use bevy::feathers::controls::{FeathersMenuItem, FeathersMenuPopup};
 use bevy::feathers::rounded_corners::RoundedCorners;
 use bevy::feathers::theme::ThemedText;
+use bevy::picking::hover::HoverMap;
+use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
+use bevy::ui::ComputedUiTargetCamera;
 use bevy::ui_widgets::Activate;
 use bevy::ui_widgets::popover::{PopoverAlign, PopoverAnchor, PopoverSide};
-use jackdaw_widgets::context_menu::{ContextMenuAction, ContextMenuItem};
+use jackdaw_widgets::context_menu::{ContextMenu, ContextMenuAction, ContextMenuItem};
 
 use crate::button::ButtonOperatorCall;
 use crate::menu::MENU_Z_INDEX;
@@ -14,7 +17,32 @@ use crate::popover::popover_placement;
 const WINDOW_MARGIN: f32 = 4.0;
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(on_context_menu_item_activate);
+    app.add_observer(on_context_menu_item_activate)
+        .add_observer(draw_context_menu_on_pointer_camera);
+}
+
+/// Draw a context menu with the UI camera of what the pointer is over, so a
+/// menu opened in another window opens in that window.
+fn draw_context_menu_on_pointer_camera(
+    add: On<Add<ContextMenu>>,
+    hover_map: Option<Res<HoverMap>>,
+    cameras: Query<&ComputedUiTargetCamera>,
+    mut commands: Commands,
+) {
+    let camera = hover_map
+        .as_deref()
+        .and_then(|map| map.get(&PointerId::Mouse))
+        .and_then(|hits| {
+            hits.keys().find_map(|entity| {
+                cameras
+                    .get(*entity)
+                    .ok()
+                    .and_then(ComputedUiTargetCamera::get)
+            })
+        });
+    if let Some(camera) = camera {
+        commands.entity(add.entity).insert(UiTargetCamera(camera));
+    }
 }
 
 fn on_context_menu_item_activate(
@@ -57,7 +85,7 @@ pub fn spawn_context_menu(
     let menu = commands
         .spawn_scene(bsn! { @FeathersMenuPopup })
         .insert((
-            jackdaw_widgets::context_menu::ContextMenu,
+            ContextMenu,
             Node {
                 position_type: PositionType::Absolute,
                 flex_direction: FlexDirection::Column,

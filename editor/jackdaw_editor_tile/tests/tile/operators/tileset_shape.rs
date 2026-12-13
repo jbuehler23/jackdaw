@@ -742,3 +742,66 @@ fn a_double_click_held_up_between_frames_still_opens_the_editor() {
     assert_eq!(editors(&mut app, root).len(), 1, "the editor opens");
     assert_eq!(on_disk(&dir), before, "the first click is taken back");
 }
+
+fn open_editor(app: &mut App, root: Entity) -> Entity {
+    (app.world_mut().query::<(Entity, &ShapePopover)>())
+        .iter(app.world())
+        .find(|(_, p)| p.root == root)
+        .map(|(e, _)| e)
+        .expect("an editor")
+}
+
+/// The open editor is the same editor after the tileset changes and the dock
+/// rebuilds, so it keeps its keyboard and hover.
+#[test]
+fn the_open_editor_outlives_a_tileset_change() {
+    let (mut app, _dir) = handmade();
+    let root = colliding(&mut app);
+    edit_tile(&mut app, root, 1);
+    settle(&mut app);
+    let before = open_editor(&mut app, root);
+
+    call(
+        &mut app,
+        "tileset.collision.set",
+        &[("tiles", "0:3"), ("preset", "solid")],
+    );
+    settle(&mut app);
+
+    assert_eq!(open_editor(&mut app, root), before, "the same editor");
+}
+
+/// A press inside the open editor is the editor's: it does not reach the dock.
+#[test]
+fn a_press_inside_the_editor_does_not_reach_the_dock() {
+    use bevy::picking::events::PointerPress;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut app, _dir) = handmade();
+    let root = colliding(&mut app);
+    edit_tile(&mut app, root, 1);
+    settle(&mut app);
+    let popover = open_editor(&mut app, root);
+    let reached = Arc::new(AtomicUsize::new(0));
+    let seen = reached.clone();
+    app.world_mut()
+        .entity_mut(root)
+        .observe(move |_: On<PointerPress>| {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+
+    let at = screen_rect(&app, popover).min + Vec2::splat(3.0);
+    input(
+        &mut app,
+        &format!("input.pointer x={} y={} action=click", at.x, at.y),
+    );
+    settle(&mut app);
+
+    assert_eq!(reached.load(Ordering::Relaxed), 0, "the dock saw no press");
+    assert_eq!(
+        open_editor(&mut app, root),
+        popover,
+        "and the editor is open"
+    );
+}

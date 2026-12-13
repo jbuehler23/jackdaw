@@ -514,7 +514,8 @@ pub(crate) fn open_shape_editor(world: &mut World, root: Entity, sheet: u32, til
     let at = (world.query::<(&PointerId, &PointerLocation)>().iter(world))
         .find(|(id, _)| **id == PointerId::Mouse)
         .and_then(|(_, l)| l.location.as_ref().map(|l| l.position))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        / world.resource::<UiScale>().0;
     let mut views = world.resource_mut::<TilesetDockViews>();
     let Some(view) = views.0.get_mut(&path) else {
         return;

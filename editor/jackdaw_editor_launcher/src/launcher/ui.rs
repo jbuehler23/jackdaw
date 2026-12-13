@@ -348,7 +348,7 @@ pub fn column(gap: f32, children: impl SceneList) -> impl Scene {
 /// over its button, lined up with the button's right edge so it stays in
 /// the window.
 pub fn end_aligned_popover() -> Popover {
-    popover_placement(PopoverSide::Bottom, PopoverAlign::End, 2.0, 10.0)
+    popover_placement(PopoverSide::Bottom, PopoverAlign::End, 2.0, 10.0).0
 }
 
 /// A list of boxed scenes, for children whose kinds differ.
