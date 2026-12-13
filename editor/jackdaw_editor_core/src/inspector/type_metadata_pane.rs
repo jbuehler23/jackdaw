@@ -117,8 +117,7 @@ pub(super) fn spawn_type_metadata_ui(
             TextEditProps::default()
                 .with_label("Category")
                 .with_placeholder("Actor, Gameplay, ...")
-                .with_default_value(chrome.category.clone())
-                .allow_empty(),
+                .with_default_value(chrome.category.clone()),
         ),
         ChildOf(pane),
     ));
@@ -132,7 +131,6 @@ pub(super) fn spawn_type_metadata_ui(
             TextEditProps::default()
                 .with_label("Description")
                 .with_default_value(chrome.description.clone())
-                .allow_empty()
                 .multiline(),
         ),
         ChildOf(pane),

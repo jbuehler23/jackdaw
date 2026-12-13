@@ -89,6 +89,8 @@ pub const HEADER_CONTROL_BORDER: Color = Color::srgb(0.255, 0.255, 0.259);
 pub const HEADER_CONTROL_LABEL: Color = Color::srgb(0.855, 0.855, 0.855);
 /// Height shared by header pills: scene tabs, workspace dropdown, play/pause.
 pub const HEADER_CONTROL_HEIGHT: f32 = 24.0;
+/// Width of a vertical scrollbar that sits beside its container in a row.
+pub const SCROLLBAR_WIDTH: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
 // Viewport-specific backgrounds

@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 
 use bevy::text::{FontSize, FontSourceTemplate};
 use bevy::{
+    feathers::controls::FeathersScrollbar,
     input_focus::InputFocus,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures_lite::future},
     ui::InteractionDisabled,
+    ui_widgets::ControlOrientation,
     window::{PrimaryWindow, RawHandleWrapper},
 };
 use jackdaw_feathers::{
@@ -1623,7 +1625,16 @@ fn show_package_picker_card(
     };
     list.insert(ChildOf(list_shell));
     let list = list.id();
-    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(list)) {
+    match world.spawn_scene(bsn! {
+        @FeathersScrollbar {
+            @target: {list},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }) {
         Ok(mut bar) => {
             bar.insert(ChildOf(list_shell));
         }
@@ -2061,7 +2072,16 @@ pub fn open_new_project_modal(world: &mut World, kind: TemplateKind) {
             ChildOf(card_root),
         ))
         .id();
-    match world.spawn_scene(jackdaw_feathers::scroll::scrollbar(card)) {
+    match world.spawn_scene(bsn! {
+        @FeathersScrollbar {
+            @target: {card},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }) {
         Ok(mut bar) => {
             bar.insert(ChildOf(card_root));
         }

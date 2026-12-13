@@ -14,11 +14,24 @@ use bevy::picking::{
     pointer::{Location, PointerId},
 };
 use bevy::prelude::*;
-use bevy::ui_widgets::{ListBox, ScrollArea, Scrollbar, ScrollbarThumb};
+use bevy::ui_widgets::{ControlOrientation, ListBox, ScrollArea, Scrollbar, ScrollbarThumb};
 use bevy::window::{PrimaryWindow, WindowRef};
 
 use jackdaw_editor_remote::debug::style::spawn_rows_list;
-use jackdaw_feathers::scroll::scrollbar;
+
+/// A vertical feathers scrollbar for `container`, sized to sit beside it in a row.
+fn scrollbar_beside(container: Entity) -> impl Scene {
+    bsn! {
+        @FeathersScrollbar {
+            @target: {container},
+            @orientation: {ControlOrientation::Vertical},
+        }
+        Node {
+            width: px(jackdaw_feathers::tokens::SCROLLBAR_WIDTH),
+            flex_shrink: 0.0,
+        }
+    }
+}
 
 fn window_target(app: &mut App) -> NormalizedRenderTarget {
     let window = app
@@ -154,7 +167,7 @@ fn a_scrollbar_is_the_widget_aimed_at_its_container() {
         .id();
     let bar = app
         .world_mut()
-        .spawn_scene(scrollbar(container))
+        .spawn_scene(scrollbar_beside(container))
         .expect("the scrollbar scene spawns")
         .id();
     app.update();
@@ -282,7 +295,7 @@ fn a_scrollbar_shows_only_while_its_container_overflows() {
         .id();
     let bar = app
         .world_mut()
-        .spawn_scene(scrollbar(container))
+        .spawn_scene(scrollbar_beside(container))
         .expect("the scrollbar scene spawns")
         .insert(ChildOf(row))
         .id();
@@ -307,5 +320,66 @@ fn a_scrollbar_shows_only_while_its_container_overflows() {
         app.world().get::<Visibility>(bar),
         Some(&Visibility::Inherited),
         "the content overflows, so the bar is shown",
+    );
+}
+
+fn picker_row(
+    input: In<jackdaw_feathers::picker::SpawnItemInput>,
+    mut commands: Commands,
+) -> Result {
+    commands
+        .entity(input.entities.list)
+        .with_child(jackdaw_feathers::picker::picker_item(input.matched.index));
+    Ok(())
+}
+
+fn picked(_: In<jackdaw_feathers::picker::SelectInput>) -> Result {
+    Ok(())
+}
+
+/// The picker's list scrolls in a `ScrollArea` with a feathers scrollbar
+/// beside it, aimed at that list.
+#[test]
+fn the_picker_list_has_a_feathers_scrollbar_aimed_at_it() {
+    let mut app = util::editor_test_app();
+    app.world_mut().spawn(
+        jackdaw_feathers::picker::PickerProps::new(picker_row, picked)
+            .items((0..40).map(|row| format!("Row {row}"))),
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+
+    let picker = app
+        .world_mut()
+        .query_filtered::<Entity, With<jackdaw_feathers::picker::Picker>>()
+        .single(app.world())
+        .expect("one picker");
+    let under_picker = |world: &World, mut entity: Entity| {
+        while let Some(parent) = world.get::<ChildOf>(entity) {
+            entity = parent.parent();
+            if entity == picker {
+                return true;
+            }
+        }
+        false
+    };
+    let world = app.world_mut();
+    let lists: Vec<Entity> = world
+        .query_filtered::<Entity, With<ScrollArea>>()
+        .iter(world)
+        .filter(|list| under_picker(world, *list))
+        .collect();
+    assert_eq!(lists.len(), 1, "the picker has one scrolling list");
+    let bars: Vec<Entity> = world
+        .query_filtered::<(Entity, &Scrollbar), With<FeathersScrollbar>>()
+        .iter(world)
+        .filter(|(bar, scrollbar)| under_picker(world, *bar) && scrollbar.target == lists[0])
+        .map(|(bar, _)| bar)
+        .collect();
+    assert_eq!(bars.len(), 1, "one feathers scrollbar is aimed at the list");
+    assert_eq!(
+        world.get::<Scrollbar>(bars[0]).map(|bar| bar.orientation),
+        Some(ControlOrientation::Vertical)
     );
 }

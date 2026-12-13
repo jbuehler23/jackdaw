@@ -464,8 +464,7 @@ fn spawn_library_tab(
         text_edit(
             TextEditProps::default()
                 .with_placeholder("Filter clips...")
-                .with_default_value(state.filter.clone())
-                .allow_empty(),
+                .with_default_value(state.filter.clone()),
         ),
         ChildOf(toolbar),
     ));
@@ -789,8 +788,7 @@ fn spawn_graph_tab(commands: &mut Commands, body: Entity, state: &AnimationPanel
         text_edit(
             TextEditProps::default()
                 .with_placeholder("New graph name...")
-                .with_default_value(state.graph_name.clone())
-                .allow_empty(),
+                .with_default_value(state.graph_name.clone()),
         ),
         ChildOf(toolbar),
     ));

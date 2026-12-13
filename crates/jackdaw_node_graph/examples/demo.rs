@@ -5,19 +5,20 @@
 //! through the graph. This exercises the full interaction + evaluation
 //! stack end-to-end.
 //!
-//! The `Constant` nodes use `jackdaw_feathers::text_edit` so the numeric
-//! inputs match Jackdaw's editor styling (pre-focus prefix drag, enter/
-//! escape to commit, tabular-figure font, muted border, etc.) and the
-//! `Add` node's read-only sum display uses the same feathers typography
-//! tokens via [`body_label`].
+//! The `Constant` nodes use the feathers number input with Jackdaw's
+//! editor behavior on top (drag to adjust, Enter to commit, Escape to drop
+//! what was typed), and the `Add` node's read-only sum display uses the
+//! same feathers typography tokens via [`body_label`].
 //!
 //! Run with: `cargo run -p jackdaw_node_graph --example demo`
 
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit};
 use bevy::prelude::*;
+use bevy::ui_widgets::{NumericValue, ValueChange};
 
 use jackdaw_feathers::{
     EditorFeathersPlugin,
-    text_edit::{self, TextEditProps, TextEditValue},
+    number_input::{NumberEdit, NumberEdits, decimal_places},
 };
 use jackdaw_node_graph::{
     Connection, GraphCanvasView, GraphNode, GraphNodeBody, NodeGraph, NodeGraphPlugin,
@@ -30,11 +31,11 @@ fn main() -> AppExit {
         .add_plugins(EditorFeathersPlugin)
         .add_plugins(NodeGraphPlugin)
         .add_systems(Startup, setup)
+        .add_observer(sync_constant_inputs)
         .add_systems(
             Update,
             (
                 populate_demo_node_bodies,
-                sync_constant_inputs,
                 evaluate_demo_graph,
                 update_demo_body_labels.after(evaluate_demo_graph),
             ),
@@ -46,8 +47,8 @@ fn main() -> AppExit {
 // Demo components
 // --------------------------------------------------------------------------
 
-/// Per-entity numeric value for `demo.constant` nodes. Edited through the
-/// feathers `text_edit` widget via [`sync_constant_inputs`].
+/// Per-entity numeric value for `demo.constant` nodes. Edited through a
+/// feathers number input via [`sync_constant_inputs`].
 #[derive(Component, Debug, Clone, Copy)]
 struct ConstantValue(f32);
 
@@ -64,8 +65,8 @@ struct DemoBodyLabel {
     node: Entity,
 }
 
-/// Marker on a feathers `text_edit` wrapper that should write its parsed
-/// value into `ConstantValue` on the referenced `GraphNode` data entity.
+/// Marker on a feathers number input that writes its value into
+/// `ConstantValue` on the referenced `GraphNode` data entity.
 #[derive(Component, Debug, Clone, Copy)]
 struct ConstantInputTarget {
     node: Entity,
@@ -151,8 +152,7 @@ fn setup(mut commands: Commands, mut registry: ResMut<NodeTypeRegistry>) {
 // --------------------------------------------------------------------------
 
 /// Runs once per newly-spawned `GraphNodeBody`. Constants get a feathers
-/// `text_edit` field configured as `numeric_f32` with its default value
-/// seeded from `ConstantValue`. Adds get a read-only result label using
+/// number input seeded from `ConstantValue`. Adds get a read-only result label using
 /// `body_label` (which itself resolves to feathers typography tokens).
 fn populate_demo_node_bodies(
     added_bodies: Query<(Entity, &GraphNodeBody), Added<GraphNodeBody>>,
@@ -166,14 +166,10 @@ fn populate_demo_node_bodies(
         match graph_node.node_type.as_str() {
             "demo.constant" => {
                 let value = constant.map(|c| c.0).unwrap_or(0.0);
-                commands.spawn((
-                    text_edit::text_edit(
-                        TextEditProps::default()
-                            .numeric_f32()
-                            .with_default_value(format!("{value:.2}"))
-                            .with_min(-100.0)
-                            .with_max(100.0),
-                    ),
+                commands.spawn_scene(bsn! { @FeathersNumberInput }).insert((
+                    NumericValue::F32(value),
+                    HardLimit::f32(-100.0..=100.0),
+                    decimal_places(2),
                     ConstantInputTarget { node: body.node },
                     ChildOf(body_entity),
                 ));
@@ -191,25 +187,26 @@ fn populate_demo_node_bodies(
     }
 }
 
-/// Watch feathers `TextEditValue` changes on any `ConstantInputTarget`
-/// wrapper and push the parsed value into the bound `GraphNode` data
-/// entity's `ConstantValue`. This runs while the user types, while they
-/// drag-scrub the `<->` prefix, and when they commit via Enter/unfocus ;
-/// all three paths update the value live.
+/// Push a constant field's value into the bound `GraphNode` data entity's
+/// `ConstantValue`, live while dragging and again when the value commits.
 fn sync_constant_inputs(
-    changed: Query<(&ConstantInputTarget, &TextEditValue), Changed<TextEditValue>>,
+    change: On<ValueChange<f32>>,
+    targets: Query<&ConstantInputTarget>,
+    edits: NumberEdits,
     mut values: Query<&mut ConstantValue>,
+    mut commands: Commands,
 ) {
-    for (target, value) in changed.iter() {
-        // `text_edit::numeric_f32` stores the number with optional decimals,
-        // possibly wrapped in a suffix. The feathers input filter already
-        // restricts the buffer to `Decimal`, so a plain parse is safe.
-        let Ok(parsed) = value.0.parse::<f32>() else {
-            continue;
-        };
-        if let Ok(mut val) = values.get_mut(target.node) {
-            val.0 = parsed;
-        }
+    let Ok(target) = targets.get(change.source) else {
+        return;
+    };
+    if edits.read(change.source, f64::from(change.value), change.is_final) == NumberEdit::Ignore {
+        return;
+    }
+    commands
+        .entity(change.source)
+        .try_insert(NumericValue::F32(change.value));
+    if let Ok(mut value) = values.get_mut(target.node) {
+        value.0 = change.value;
     }
 }
 

@@ -1709,8 +1709,7 @@ fn spawn_text_input(
         text_edit(
             TextEditProps::default()
                 .with_placeholder(placeholder)
-                .with_default_value(value)
-                .allow_empty(),
+                .with_default_value(value),
         ),
         BindingControl::new(source, index, control),
         ChildOf(row.control),
@@ -1732,8 +1731,7 @@ fn spawn_literal_input(
         text_edit(
             TextEditProps::default()
                 .with_placeholder("constant")
-                .with_default_value(literal_at(binding, field))
-                .allow_empty(),
+                .with_default_value(literal_at(binding, field)),
         ),
         BindingControl::for_event_field(source, index, BindControl::Literal, field),
         ChildOf(row.control),

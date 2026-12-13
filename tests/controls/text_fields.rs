@@ -2,7 +2,7 @@
 //!
 //! A field is a `FeathersTextInputContainer` around a `FeathersTextInput`:
 //! the caret, the selection, the focus ring and the keyboard are the
-//! widget's, and the editor supplies only the label, prefix, suffix and
+//! widget's, and the editor supplies only the label, placeholder and
 //! the commit the inspector listens for.
 
 use crate::util;

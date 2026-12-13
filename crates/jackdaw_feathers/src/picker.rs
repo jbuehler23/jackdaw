@@ -34,19 +34,19 @@ use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::relationship::RelatedSpawner;
 use bevy::ecs::system::SystemId;
 use bevy::ecs::world::DeferredWorld;
+use bevy::feathers::controls::FeathersScrollbar;
 use bevy::feathers::font_styles::InheritableFont;
 use bevy::feathers::theme::ThemedText;
 use bevy::input_focus::{InputFocus, tab_navigation::TabGroup};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::{ScrollArea, observe};
+use bevy::ui_widgets::{ControlOrientation, ScrollArea, observe};
 use jackdaw_fuzzy::FuzzyMatcher;
 pub use jackdaw_fuzzy::{Category, Match, Matchable, MatchedStr};
 use lucide_icons::Icon;
 
 use crate::button::{ButtonClickEvent, ButtonSize, ButtonVariant, IconButtonProps, icon_button};
 use crate::icons::{EditorFont, IconFont};
-use crate::scroll::scrollbar;
 use crate::separator::{SeparatorProps, separator};
 use crate::text_edit::{TextEditCommitEvent, TextEditProps, TextEditValue, text_edit};
 use crate::tokens;
@@ -215,7 +215,18 @@ impl<T: Pickable> PickerProps<T> {
             ))
             .id();
 
-        let scrollbar = commands.spawn_scene(scrollbar(list)).id();
+        let scrollbar = commands
+            .spawn_scene(bsn! {
+                @FeathersScrollbar {
+                    @target: {list},
+                    @orientation: {ControlOrientation::Vertical},
+                }
+                Node {
+                    width: px(tokens::SCROLLBAR_WIDTH),
+                    flex_shrink: 0.0,
+                }
+            })
+            .id();
 
         let mut dismiss = if props.dismissible {
             Some((

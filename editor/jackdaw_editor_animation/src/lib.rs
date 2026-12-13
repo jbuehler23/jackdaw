@@ -72,7 +72,7 @@ impl Plugin for AnimationEditorPlugin {
         .add_observer(keyframe_ops::on_create_clip_for_selection)
         .add_observer(keyframe_ops::on_create_blend_graph_for_selection)
         .add_observer(keyframe_ops::on_clip_selector_change)
-        .add_observer(keyframe_ops::on_duration_input_commit)
+        .add_observer(keyframe_ops::on_duration_change)
         .add_observer(keyframe_ops::on_timeline_keyframe_click);
         let world = app.world_mut();
         {

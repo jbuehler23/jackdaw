@@ -5,11 +5,14 @@
 //! scanline, so neither builds its own idea of what the rows are. Both are
 //! handed the same [`SheetRow`] list, and every row is the same height.
 
+use bevy::feathers::controls::{FeathersNumberInput, HardLimit, NumberInputStep};
 use bevy::prelude::*;
+use bevy::ui_widgets::NumericValue;
 use jackdaw_animation_runtime::ClipEvent;
 use jackdaw_feathers::button::{
     ButtonOperatorCall, ButtonProps, ButtonSize, ButtonVariant, button,
 };
+use jackdaw_feathers::number_input::{decimal_places, round_to_places};
 use jackdaw_feathers::segmented::{segment_background, segment_label, segment_node, segmented_bar};
 use jackdaw_feathers::tokens;
 
@@ -490,8 +493,7 @@ fn spawn_add_property(commands: &mut Commands, row: Entity, clip: Entity) {
         },
         children![jackdaw_feathers::text_edit::text_edit(
             jackdaw_feathers::text_edit::TextEditProps::default()
-                .with_placeholder("Component.field")
-                .allow_empty(),
+                .with_placeholder("Component.field"),
         )],
         ChildOf(row),
     ));
@@ -1010,6 +1012,9 @@ pub struct TimelineViewSegment {
 #[derive(Component)]
 pub struct TimelineKeyReadout;
 
+/// Decimal places the sheet's zoom is shown with.
+pub const ZOOM_PLACES: i32 = 1;
+
 /// Marker on the zoom slider, which widens the sheet under the ruler.
 #[derive(Component)]
 pub struct TimelineZoomSlider;
@@ -1081,21 +1086,21 @@ pub fn spawn_footer(commands: &mut Commands, parent: Entity, view: TimelineView,
         },
         ChildOf(footer),
     ));
-    commands.spawn((
-        TimelineZoomSlider,
-        Node {
-            width: Val::Px(120.0),
-            ..default()
-        },
-        children![jackdaw_feathers::text_edit::text_edit(
-            jackdaw_feathers::text_edit::TextEditProps::default()
-                .numeric_f32()
-                .with_min(1.0)
-                .with_max(20.0)
-                .with_default_value(format!("{zoom:.1}")),
-        )],
-        ChildOf(footer),
-    ));
+    commands
+        .spawn_scene(bsn! {
+            @FeathersNumberInput
+            Node {
+                width: px(120.0),
+            }
+        })
+        .insert((
+            TimelineZoomSlider,
+            NumericValue::F32(round_to_places(zoom, ZOOM_PLACES)),
+            HardLimit::f32(1.0..=20.0),
+            NumberInputStep(0.5),
+            decimal_places(ZOOM_PLACES),
+            ChildOf(footer),
+        ));
 }
 
 #[cfg(test)]

@@ -7,13 +7,17 @@
 
 use bevy::animation::AnimationTargetId;
 use bevy::prelude::*;
+use bevy::ui_widgets::{NumericValue, ValueChange};
 use jackdaw_animation::{
     AnimationTrack, Clip, ClipRecording, ImportedClipView, KeyframeRetimed,
     KeyframesMarqueeSelected, SelectedClip, SelectedTrack, TimelineCursor, TimelineDirty,
     TimelineSnap, TimelineZoom,
 };
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::text_edit::{TextEditCommitEvent, TextEditValue};
+use jackdaw_feathers::number_input::{
+    NumberEdit, NumberEdits, is_scrubbing_or_focused, round_to_places,
+};
+use jackdaw_feathers::text_edit::TextEditCommitEvent;
 
 use crate::preview::AnimationPreview;
 use jackdaw_editor_core::selection::Selection;
@@ -40,75 +44,88 @@ fn owner<'a, M: Component>(
     None
 }
 
-/// Whether any marker of the given kind sits above `from`.
-fn owned_by<M: Component>(
-    from: Entity,
-    markers: &Query<(), With<M>>,
-    parents: &Query<&ChildOf>,
-) -> bool {
-    let mut at = from;
-    for _ in 0..MARKER_DEPTH {
-        if markers.contains(at) {
-            return true;
-        }
-        let Ok(parent) = parents.get(at) else {
-            return false;
-        };
-        at = parent.parent();
+/// Moves a number field to the value a change carries, unless the change is
+/// one to ignore, and says what the change asks of the field's owner.
+fn follow(change: &ValueChange<f32>, edits: &NumberEdits, commands: &mut Commands) -> NumberEdit {
+    let edit = edits.read(change.source, f64::from(change.value), change.is_final);
+    if edit != NumberEdit::Ignore {
+        commands
+            .entity(change.source)
+            .try_insert(NumericValue::F32(change.value));
     }
-    false
+    edit
 }
 
-/// The playhead field: seconds straight into a seek.
-pub(super) fn on_time_commit(
-    event: On<TextEditCommitEvent>,
+/// Moves a number field to the value a change carries, and says whether the
+/// change is one to record: a typed value, a step or a finished drag.
+pub(crate) fn follow_number_change(
+    change: &ValueChange<f32>,
+    edits: &NumberEdits,
+    commands: &mut Commands,
+) -> bool {
+    follow(change, edits, commands) == NumberEdit::Commit
+}
+
+/// Moves a number field to the value a change carries, and says whether the
+/// change is one to show live: a drag tick as well as a committed value.
+fn follow_number_live(
+    change: &ValueChange<f32>,
+    edits: &NumberEdits,
+    commands: &mut Commands,
+) -> bool {
+    follow(change, edits, commands) != NumberEdit::Ignore
+}
+
+/// The playhead field: seconds straight into a seek, live while dragging.
+pub(super) fn on_time_change(
+    change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineTimeInput>>,
-    parents: Query<&ChildOf>,
+    edits: NumberEdits,
     mut seek: MessageWriter<jackdaw_animation::AnimationSeek>,
+    mut commands: Commands,
 ) {
-    if !owned_by(event.entity, &markers, &parents) {
+    if !markers.contains(change.source) || !follow_number_live(&change, &edits, &mut commands) {
         return;
     }
-    if let Ok(time) = event.text.trim().parse::<f32>() {
-        seek.write(jackdaw_animation::AnimationSeek(time.max(0.0)));
-    }
+    seek.write(jackdaw_animation::AnimationSeek(change.value.max(0.0)));
 }
 
-/// The frame field: the same reading, counted at the snap rate.
-pub(super) fn on_frame_commit(
-    event: On<TextEditCommitEvent>,
+/// The frame field: the same reading, counted at the snap rate, live while
+/// dragging.
+pub(super) fn on_frame_change(
+    change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineFrameInput>>,
-    parents: Query<&ChildOf>,
+    edits: NumberEdits,
     snap: Res<TimelineSnap>,
     mut seek: MessageWriter<jackdaw_animation::AnimationSeek>,
+    mut commands: Commands,
 ) {
-    if !owned_by(event.entity, &markers, &parents) {
+    if !markers.contains(change.source) || !follow_number_live(&change, &edits, &mut commands) {
         return;
     }
-    if let Ok(frame) = event.text.trim().parse::<f32>()
-        && snap.rate > 0.0
-    {
+    if snap.rate > 0.0 {
         seek.write(jackdaw_animation::AnimationSeek(
-            (frame / snap.rate).max(0.0),
+            (change.value / snap.rate).max(0.0),
         ));
     }
 }
 
 /// The speed field, which is authored on the clip.
-pub(super) fn on_speed_commit(
-    event: On<TextEditCommitEvent>,
+pub(super) fn on_speed_change(
+    change: On<ValueChange<f32>>,
     markers: Query<&jackdaw_animation::TimelineSpeedInput>,
-    parents: Query<&ChildOf>,
+    edits: NumberEdits,
     clips: Query<&Clip>,
     mut commands: Commands,
 ) {
-    let Some(marker) = owner(event.entity, &markers, &parents) else {
+    let Ok(marker) = markers.get(change.source) else {
         return;
     };
+    if !follow_number_change(&change, &edits, &mut commands) {
+        return;
+    }
     let clip = marker.clip;
-    let Ok(speed) = event.text.trim().parse::<f32>() else {
-        return;
-    };
+    let speed = change.value;
     if clips.get(clip).is_ok_and(|held| held.speed == speed) {
         return;
     }
@@ -125,39 +142,35 @@ pub(super) fn on_speed_commit(
 
 /// The snap rate field, which goes through the operator so a script and the
 /// field agree on what a rate is.
-pub(super) fn on_snap_rate_commit(
-    event: On<TextEditCommitEvent>,
+pub(super) fn on_snap_rate_change(
+    change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineSnapRateInput>>,
-    parents: Query<&ChildOf>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
-    if !owned_by(event.entity, &markers, &parents) {
+    if !markers.contains(change.source) || !follow_number_change(&change, &edits, &mut commands) {
         return;
     }
-    if let Ok(rate) = event.text.trim().parse::<f64>() {
-        commands
-            .operator(crate::timeline_ops::ClipSnapOp::ID)
-            .param("rate", rate)
-            .call();
-    }
+    commands
+        .operator(crate::timeline_ops::ClipSnapOp::ID)
+        .param("rate", f64::from(change.value))
+        .call();
 }
 
 /// The zoom field in the footer.
-pub(super) fn on_zoom_commit(
-    event: On<TextEditCommitEvent>,
+pub(super) fn on_zoom_change(
+    change: On<ValueChange<f32>>,
     markers: Query<(), With<jackdaw_animation::TimelineZoomSlider>>,
-    parents: Query<&ChildOf>,
+    edits: NumberEdits,
     mut commands: Commands,
 ) {
-    if !owned_by(event.entity, &markers, &parents) {
+    if !markers.contains(change.source) || !follow_number_change(&change, &edits, &mut commands) {
         return;
     }
-    if let Ok(factor) = event.text.trim().parse::<f64>() {
-        commands
-            .operator(crate::timeline_ops::ClipZoomOp::ID)
-            .param("factor", factor)
-            .call();
-    }
+    commands
+        .operator(crate::timeline_ops::ClipZoomOp::ID)
+        .param("factor", f64::from(change.value))
+        .call();
 }
 
 /// The Add property row: `Component.field` starts a track, through the same
@@ -441,35 +454,37 @@ pub(super) fn describe_previewed_clip(
 }
 
 /// Keep the toolbar's readouts on what they read: the playhead in seconds and
-/// in frames, and how far the sheet is zoomed.
-///
-/// A text edit publishes its own value rather than taking one, so a field is
-/// refreshed by writing the text under it, the way the inspector refreshes the
-/// name field. A field being typed into or dragged is left alone.
+/// in frames, and how far the sheet is zoomed. A field being typed into or
+/// dragged is left alone.
 pub(super) fn refresh_timeline_readouts(world: &mut World) {
     let cursor = world.resource::<TimelineCursor>();
     let seek_time = cursor.seek_time;
     let snap = *world.resource::<TimelineSnap>();
     let zoom = world.resource::<TimelineZoom>().0;
 
-    let wanted: [(Vec<Entity>, String); 3] = [
+    let wanted: [(Vec<Entity>, f32); 3] = [
         (
             fields_of::<jackdaw_animation::TimelineTimeInput>(world),
-            format!("{seek_time:.2}"),
+            round_to_places(seek_time, jackdaw_animation::TIME_PLACES),
         ),
         (
             fields_of::<jackdaw_animation::TimelineFrameInput>(world),
-            format!("{}", snap.frame_of(seek_time)),
+            snap.frame_of(seek_time) as f32,
         ),
         (
             fields_of::<jackdaw_animation::TimelineZoomSlider>(world),
-            format!("{zoom:.1}"),
+            round_to_places(zoom, jackdaw_animation::ZOOM_PLACES),
         ),
     ];
     let focused = world.resource::<bevy::input_focus::InputFocus>().get();
-    for (holders, text) in wanted {
-        for holder in holders {
-            write_field(world, holder, &text, focused);
+    for (fields, value) in wanted {
+        for field in fields {
+            if is_scrubbing_or_focused(world, field, focused)
+                || world.get::<NumericValue>(field) == Some(&NumericValue::F32(value))
+            {
+                continue;
+            }
+            world.entity_mut(field).insert(NumericValue::F32(value));
         }
     }
 }
@@ -481,54 +496,12 @@ fn fields_of<M: Component>(world: &mut World) -> Vec<Entity> {
         .collect()
 }
 
-/// Write `text` into the text edit under `holder`, unless the field is being
-/// typed into or dragged.
-fn write_field(world: &mut World, holder: Entity, text: &str, focused: Option<Entity>) {
-    let Some((wrapper, inner)) = text_edit_under(world, holder) else {
-        return;
-    };
-    if world
-        .get::<jackdaw_feathers::text_edit::TextEditDragging>(wrapper)
-        .is_some()
-        || focused == Some(inner)
-    {
-        return;
-    }
-    if world
-        .get::<TextEditValue>(holder)
-        .is_some_and(|value| value.0 == text)
-    {
-        return;
-    }
-    if let Some(mut editable) = world.get_mut::<bevy::text::EditableText>(inner) {
-        jackdaw_feathers::text_edit::set_text_input_value(&mut editable, text.to_string());
-    }
-}
-
-/// The `(wrapper, editable)` pair of the text edit under `holder`, which sits
-/// a level deeper than the marker because the field brings its own node.
-fn text_edit_under(world: &World, holder: Entity) -> Option<(Entity, Entity)> {
-    let mut frontier = vec![holder];
-    for _ in 0..MARKER_DEPTH {
-        let mut next = Vec::new();
-        for entity in frontier {
-            if let Some(wrapper) = world.get::<jackdaw_feathers::text_edit::TextEditWrapper>(entity)
-            {
-                return Some((entity, wrapper.0));
-            }
-            next.extend(world.get::<Children>(entity).into_iter().flatten());
-        }
-        frontier = next;
-    }
-    None
-}
-
 pub(super) fn plugin(app: &mut App) {
-    app.add_observer(on_time_commit)
-        .add_observer(on_frame_commit)
-        .add_observer(on_speed_commit)
-        .add_observer(on_snap_rate_commit)
-        .add_observer(on_zoom_commit)
+    app.add_observer(on_time_change)
+        .add_observer(on_frame_change)
+        .add_observer(on_speed_change)
+        .add_observer(on_snap_rate_change)
+        .add_observer(on_zoom_change)
         .add_observer(on_add_property_commit)
         .add_observer(on_track_row_click)
         .add_observer(on_view_segment_click)
