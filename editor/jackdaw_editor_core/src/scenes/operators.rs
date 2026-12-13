@@ -20,6 +20,9 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
         .register_operator::<SceneOpenOp>()
         .register_operator::<SceneExternalChangeOp>()
         .register_operator::<SceneCloseOp>()
+        .register_operator::<SceneCloseOthersOp>()
+        .register_operator::<SceneSaveTabOp>()
+        .register_operator::<SceneSaveTabAsOp>()
         .register_operator::<SceneSwitchOp>()
         .register_operator::<SceneSaveAllOp>()
         .register_operator::<SceneCycleNextOp>()
@@ -700,14 +703,116 @@ pub fn open_read_scene(world: &mut World, read: ReadScene) {
     id = "scene.close",
     leaves_history = true,
     label = "Close Tab",
-    allows_undo = false
+    allows_undo = false,
+    params(tab(
+        i64,
+        doc = "Index of the tab to close, counting from zero. The front tab when omitted."
+    ))
 )]
-pub fn scene_close(_: In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
-    commands.queue(|world: &mut World| {
-        let active = world.resource::<Scenes>().active;
-        scene_close_system(world, active);
+pub fn scene_close(In(params): In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
+    let tab = params.as_int("tab").map(|tab| tab.max(0) as usize);
+    commands.queue(move |world: &mut World| {
+        let target = tab.unwrap_or(world.resource::<Scenes>().active);
+        scene_close_system(world, target);
     });
     OperatorResult::Finished
+}
+
+#[operator(
+    id = "scene.close_others",
+    leaves_history = true,
+    label = "Close Other Tabs",
+    allows_undo = false,
+    params(tab(i64, doc = "Index of the tab to keep, counting from zero."))
+)]
+pub fn scene_close_others(
+    In(params): In<OperatorParameters>,
+    mut commands: Commands,
+) -> OperatorResult {
+    let Some(kept) = tab_param(&params, "scene.close_others") else {
+        return OperatorResult::Cancelled;
+    };
+    commands.queue(move |world: &mut World| {
+        let count = world.resource::<Scenes>().tabs.len();
+        for index in (0..count).rev() {
+            if index != kept {
+                scene_close_system(world, index);
+            }
+        }
+    });
+    OperatorResult::Finished
+}
+
+#[operator(
+    id = "scene.save_tab",
+    writes_disk = true,
+    leaves_history = true,
+    label = "Save Tab",
+    allows_undo = false,
+    params(tab(i64, doc = "Index of the tab to save, counting from zero."))
+)]
+pub fn scene_save_tab(
+    In(params): In<OperatorParameters>,
+    mut commands: Commands,
+) -> OperatorResult {
+    let Some(target) = tab_param(&params, "scene.save_tab") else {
+        return OperatorResult::Cancelled;
+    };
+    commands.queue(move |world: &mut World| {
+        if !bring_tab_forward(world, target) {
+            return;
+        }
+        let path = world.resource::<Scenes>().tabs[target].path.clone();
+        if let Some(path) = path
+            && let Some(mut file) = world.get_resource_mut::<crate::scene_io::SceneFilePath>()
+        {
+            file.path = Some(path.to_string_lossy().into_owned());
+        }
+        crate::scene_io::save_in_background(world);
+    });
+    OperatorResult::Finished
+}
+
+#[operator(
+    id = "scene.save_tab_as",
+    writes_disk = true,
+    leaves_history = true,
+    label = "Save Tab As...",
+    allows_undo = false,
+    params(tab(i64, doc = "Index of the tab to save, counting from zero."))
+)]
+pub fn scene_save_tab_as(
+    In(params): In<OperatorParameters>,
+    mut commands: Commands,
+) -> OperatorResult {
+    let Some(target) = tab_param(&params, "scene.save_tab_as") else {
+        return OperatorResult::Cancelled;
+    };
+    commands.queue(move |world: &mut World| {
+        if bring_tab_forward(world, target) {
+            crate::scene_io::save_scene_as(world);
+        }
+    });
+    OperatorResult::Finished
+}
+
+/// The `tab` parameter of `operator` as an index, warning when it is missing.
+fn tab_param(params: &OperatorParameters, operator: &str) -> Option<usize> {
+    let Some(tab) = params.as_int("tab") else {
+        warn!("{operator}: missing 'tab' parameter");
+        return None;
+    };
+    Some(tab.max(0) as usize)
+}
+
+/// Put tab `target` in front unless it already is. False when it is not open
+/// or did not come forward.
+fn bring_tab_forward(world: &mut World, target: usize) -> bool {
+    let scenes = world.resource::<Scenes>();
+    if target >= scenes.tabs.len() {
+        return false;
+    }
+    target == scenes.active || crate::scenes::swap::swap_active_tab(world, target)
 }
 
 /// Sync system body. Closes the tab at `target`. Blocks closing the
@@ -741,14 +846,14 @@ pub fn scene_close_system(world: &mut World, target: usize) {
         // If a dialog is already up, ignore the new request.
         if world
             .resource::<crate::scenes::confirm_dialog::PendingTabClose>()
-            .tab_index
+            .tab_id
             .is_some()
         {
             return;
         }
         world
             .resource_mut::<crate::scenes::confirm_dialog::PendingTabClose>()
-            .tab_index = Some(target);
+            .tab_id = Some(id);
         let display_name = world.resource::<Scenes>().tabs[target].display_name.clone();
         crate::scenes::confirm_dialog::spawn_confirm_dialog(world, &display_name);
         return;
@@ -829,7 +934,14 @@ pub fn scene_close_system_unprompted(world: &mut World, target: usize) {
     leaves_history = true,
     label = "Switch Scene",
     allows_undo = false,
-    params(tab(i64, doc = "Index of the tab to activate, counting from zero."))
+    params(
+        tab(i64, doc = "Index of the tab to activate, counting from zero."),
+        after_paint(
+            bool,
+            default = false,
+            doc = "Draw the tab as selected for a frame before its scene comes forward."
+        ),
+    )
 )]
 pub fn scene_switch(In(params): In<OperatorParameters>, mut commands: Commands) -> OperatorResult {
     let Some(target) = params.as_int("tab") else {
@@ -837,7 +949,12 @@ pub fn scene_switch(In(params): In<OperatorParameters>, mut commands: Commands) 
         return OperatorResult::Cancelled;
     };
     let target = target.max(0) as usize;
-    commands.queue(move |world: &mut World| scene_switch_system(world, target));
+    if params.as_bool("after_paint").unwrap_or(false) {
+        commands
+            .queue(move |world: &mut World| crate::scenes::ui::request_tab_switch(world, target));
+    } else {
+        commands.queue(move |world: &mut World| scene_switch_system(world, target));
+    }
     OperatorResult::Finished
 }
 

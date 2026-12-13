@@ -31,19 +31,11 @@ impl Plugin for ScenesPlugin {
             (
                 track_active_dirty_from_history,
                 persist_tabs_to_project_config,
-                ui::rebuild_scene_tab_strip,
-                ui::update_scene_tab_visuals,
-                ui::update_scene_tab_label_abbreviation,
-                ui::show_scene_tab_close_on_hover,
                 intercept_window_close,
                 swap::report_read_back_checks.run_if(resource_exists::<swap::ReadBackChecks>),
             ),
         );
-        app.add_systems(
-            First,
-            ui::run_pending_tab_switch.run_if(resource_exists::<ui::PendingTabSwitch>),
-        );
-        app.add_observer(ui::on_scene_tab_context_action);
+        ui::plugin(app);
         app.add_plugins(external_watch::ExternalSceneWatchPlugin);
     }
 }

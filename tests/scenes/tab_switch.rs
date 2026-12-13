@@ -5,12 +5,15 @@
 use std::path::{Path, PathBuf};
 
 use bevy::ecs::change_detection::Tick;
+use bevy::feathers::controls::FeathersTabList;
 use bevy::prelude::*;
+use bevy::ui::Selected;
 use jackdaw::boot_ops::run_op_clause_as_user;
 use jackdaw::project::{ProjectConfig, ProjectRoot};
 use jackdaw::scene_io::{emit_bsn_scene_for_file, emit_bsn_scene_with_inline_assets};
 use jackdaw::scenes::swap::swap_active_tab;
 use jackdaw::scenes::{Scenes, TabContent};
+use jackdaw_api::prelude::*;
 use jackdaw_bsn::{BsnPatch, SceneBsnAst};
 use jackdaw_scene_types::types::Brush;
 
@@ -394,57 +397,72 @@ fn a_scene_instancing_a_prefab_keeps_its_instance_after_the_prefab_tab_was_visit
     assert_eq!(spawned(&mut project.app), world);
 }
 
-/// A click at the point in the frame the pointer delivers one, before the frame's
-/// `Update`.
+/// A tab chosen at the point in the frame the pointer delivers a click, before
+/// the frame's `Update`, through the operator the tab runs.
 #[derive(Resource)]
-struct ClickTab(usize);
+struct ChooseTab(usize);
 
-fn deliver_click(world: &mut World) {
-    if let Some(ClickTab(target)) = world.remove_resource::<ClickTab>() {
-        jackdaw::scenes::ui::request_tab_switch(world, target);
+fn choose_tab(world: &mut World) {
+    if let Some(ChooseTab(target)) = world.remove_resource::<ChooseTab>() {
+        world
+            .operator("scene.switch")
+            .param("tab", target as i64)
+            .param("after_paint", true)
+            .call()
+            .expect("scene.switch dispatches")
+            .assert_finished();
     }
 }
 
 #[test]
-fn a_clicked_tab_comes_forward_after_a_frame_that_shows_it_selected() {
+fn a_chosen_tab_comes_forward_after_a_frame_that_shows_it_selected() {
     let mut project = project();
-    project.app.add_systems(PreUpdate, deliver_click);
+    project.app.add_systems(PreUpdate, choose_tab);
     let front = active(&project.app);
     let target = 1 - front.min(1);
-    let tab_colors = |app: &mut App| {
-        let mut tabs = app
-            .world_mut()
-            .query::<(&jackdaw::scenes::ui::SceneTabIndex, &BackgroundColor)>();
-        let mut color = |index: usize| {
-            tabs.iter(app.world())
-                .find(|(tab, _)| tab.0 == index)
-                .map(|(_, color)| color.0)
-        };
-        (color(front), color(target))
-    };
-    for index in [front, target] {
-        project.app.world_mut().spawn((
-            jackdaw::scenes::ui::SceneTabIndex(index),
-            BackgroundColor::default(),
-        ));
-    }
     project
         .app
         .world_mut()
-        .resource_mut::<Scenes>()
-        .set_changed();
-    project.app.update();
-    let (selected, unselected) = tab_colors(&mut project.app);
-    assert_ne!(selected, unselected);
+        .spawn(jackdaw::scenes::ui::scene_tab_strip());
+    for _ in 0..2 {
+        project.app.update();
+    }
+    let tabs = [front, target].map(|index| {
+        let mut query = project
+            .app
+            .world_mut()
+            .query::<(Entity, &jackdaw::scenes::ui::SceneTabIndex)>();
+        query
+            .iter(project.app.world())
+            .find(|(_, tab)| tab.0 == index)
+            .map(|(entity, _)| entity)
+            .expect("the strip holds a tab for the scene")
+    });
+    let parent = project
+        .app
+        .world()
+        .get::<ChildOf>(tabs[0])
+        .map(ChildOf::parent);
+    assert!(
+        parent.is_some_and(|list| project
+            .app
+            .world()
+            .entity(list)
+            .contains::<FeathersTabList>()),
+        "the tabs sit in a feathers tab list"
+    );
+    let selected = |app: &App, tab: Entity| app.world().entity(tab).contains::<Selected>();
+    assert!(selected(&project.app, tabs[0]));
+    assert!(!selected(&project.app, tabs[1]));
 
-    project.app.insert_resource(ClickTab(target));
+    project.app.insert_resource(ChooseTab(target));
     project.app.update();
     assert_eq!(active(&project.app), front, "the frame drawing the tab");
-    assert_eq!(
-        tab_colors(&mut project.app),
-        (unselected, selected),
-        "it draws the clicked tab as selected"
+    assert!(
+        selected(&project.app, tabs[1]),
+        "it draws the chosen tab as selected"
     );
+    assert!(!selected(&project.app, tabs[0]));
     assert!(
         project
             .app
@@ -454,6 +472,7 @@ fn a_clicked_tab_comes_forward_after_a_frame_that_shows_it_selected() {
 
     project.app.update();
     assert_eq!(active(&project.app), target);
+    assert!(selected(&project.app, tabs[1]));
     assert!(
         !project
             .app
@@ -591,11 +610,11 @@ fn a_write_in_the_frame_of_a_switch_reaches_the_held_document() {
     let tab = resolved_brushes_in_front(&mut project);
     project
         .app
-        .add_systems(PreUpdate, deliver_click)
+        .add_systems(PreUpdate, choose_tab)
         .add_systems(PostUpdate, write_late);
     let brush = named_entity(&mut project.app, "Plain");
 
-    project.app.insert_resource(ClickTab(0));
+    project.app.insert_resource(ChooseTab(0));
     project.app.insert_resource(WriteLate(brush));
     project.app.update();
     assert_eq!(active(&project.app), tab, "the switch has not run yet");

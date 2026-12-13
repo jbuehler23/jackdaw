@@ -952,6 +952,33 @@ pub fn icon_button(props: IconButtonProps, icon_font: &Handle<Font>) -> impl Bun
     )
 }
 
+/// Spawn a tab's close button with `bundle`: a ghost icon button showing
+/// [`Icon::X`], sized to sit after the tab's caption without shrinking.
+pub fn spawn_tab_close_button<'a>(
+    commands: &'a mut Commands,
+    icon_font: &Handle<Font>,
+    bundle: impl Bundle,
+) -> EntityCommands<'a> {
+    let props = IconButtonProps::new(Icon::X)
+        .variant(ButtonVariant::Ghost)
+        .with_size(ButtonSize::IconSM);
+    let mut button = commands.spawn((icon_button(props, icon_font), bundle));
+    button.insert(Node {
+        width: px(TAB_CLOSE_BUTTON_SIZE),
+        height: px(TAB_CLOSE_BUTTON_SIZE),
+        margin: UiRect::left(px(TAB_CLOSE_BUTTON_GAP)),
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border_radius: BorderRadius::all(px(2)),
+        ..default()
+    });
+    button
+}
+
+const TAB_CLOSE_BUTTON_SIZE: f32 = 16.0;
+const TAB_CLOSE_BUTTON_GAP: f32 = 6.0;
+
 impl Default for ButtonProps {
     fn default() -> Self {
         Self {
