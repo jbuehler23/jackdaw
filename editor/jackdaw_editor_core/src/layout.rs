@@ -174,8 +174,6 @@ pub fn spawn_editor(
             flex_grow: 1.0,
             min_height: px(0.0),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::horizontal(px(tokens::PANEL_GAP)),
-            row_gap: px(tokens::PANEL_GAP),
             overflow: Overflow::clip(),
             ..Default::default()
         },

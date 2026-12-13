@@ -1,6 +1,7 @@
-//! What the editor adds to Bevy's dock: a close button on each tab, a menu
-//! on each group to add a window or bring a tab to the front, a minimum
-//! group size, and no keyboard focus left on the dock after a click.
+//! What the editor adds to Bevy's dock: rounded groups with a gap between
+//! them, a close button on each tab, a pane menu for the front tab of each
+//! group, a menu on each group to add a window or bring a tab to the front, a
+//! minimum group size, and no keyboard focus left on the dock after a click.
 
 use bevy::feathers::controls::{
     ButtonVariant as FeathersButtonVariant, FeathersMenu, FeathersMenuDivider, FeathersMenuItem,
@@ -10,11 +11,12 @@ use bevy::feathers::theme::ThemedText;
 use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Checked;
+use bevy::ui::{Checked, InteractionDisabled};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
-    Activate, ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockSplit, DockTabBinding,
-    DockTabTitle, DockTree, MenuAction, MenuEvent, Pane, SplitPane, TabDragging, ValueChange,
+    Activate, ControlOrientation, DockEdge, DockNode, DockNodeBinding, DockNodeId, DockSplit,
+    DockTabBinding, DockTabTitle, DockTree, MenuAction, MenuEvent, Pane, SplitPane, TabDragging,
+    ValueChange,
 };
 use jackdaw_feathers::button::{ButtonSize, ButtonVariant, IconButtonProps, icon_button};
 use jackdaw_feathers::icons::{Icon, IconFont, icon_scene};
@@ -31,9 +33,14 @@ pub const MIN_GROUP_SIZE: f32 = 80.0;
 /// The width of the handle between two children of a split.
 pub const SPLIT_HANDLE_SIZE: f32 = 5.0;
 
-const ADD_BUTTON_SIZE: f32 = 20.0;
-const ADD_BUTTON_INSET: f32 = 4.0;
-const ADD_BUTTON_TOP: f32 = 6.0;
+/// The space between groups of the editor dock and around them. Between two
+/// groups the split handle fills it.
+pub const PANE_GAP: f32 = SPLIT_HANDLE_SIZE;
+
+const HEADER_BUTTON_SIZE: f32 = 20.0;
+const HEADER_BUTTON_INSET: f32 = 4.0;
+const HEADER_BUTTON_TOP: f32 = 6.0;
+const PANE_MENU_BUTTON_WIDTH: f32 = 32.0;
 const MENU_ICON_SIZE: f32 = 16.0;
 const MENU_Z_INDEX: i32 = 1000;
 const CLOSE_BUTTON_SIZE: f32 = 16.0;
@@ -66,6 +73,27 @@ pub struct GroupMenuPopup;
 /// An item of a group's menu that brings one of the group's tabs to the front.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct GroupTabMenuItem(pub PanelTab);
+
+/// The button at the top left of a group of the editor dock that opens the
+/// pane menu for the group's front tab.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct PaneMenuButton {
+    /// The group entity Bevy's dock built.
+    pub group: Entity,
+}
+
+/// An item of a pane menu.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneMenuItem {
+    /// Closes the tab.
+    CloseTab(PanelTab),
+    /// Closes every tab of the tab's group but this one.
+    CloseOtherTabs(PanelTab),
+    /// Moves the tab into a new group at this edge of its group.
+    MoveToNewGroup(PanelTab, DockEdge),
+    /// Puts the default layout back.
+    ResetLayout,
+}
 
 /// Keeps every pane of the editor dock at least as large as the groups it
 /// holds need along its split.
@@ -117,14 +145,14 @@ pub(crate) fn release_tab_focus(
     mut focus: ResMut<InputFocus>,
     visible: Res<InputFocusVisible>,
     tabs: Query<&DockTabBinding>,
-    add_buttons: Query<(), With<AddWindowButton>>,
+    header_buttons: Query<(), Or<(With<AddWindowButton>, With<PaneMenuButton>)>>,
     docks: Query<(), With<EditorDock>>,
 ) {
     let Some(focused) = focus.get() else {
         return;
     };
     let on_tab = (tabs.get(focused)).is_ok_and(|binding| docks.contains(binding.dock));
-    if (on_tab || add_buttons.contains(focused)) && !visible.0 {
+    if (on_tab || header_buttons.contains(focused)) && !visible.0 {
         focus.clear();
     }
 }
@@ -263,10 +291,10 @@ pub(crate) fn add_group_add_buttons(
             .insert((
                 Node {
                     position_type: PositionType::Absolute,
-                    top: px(ADD_BUTTON_TOP),
-                    right: px(ADD_BUTTON_INSET),
-                    width: px(ADD_BUTTON_SIZE),
-                    height: px(ADD_BUTTON_SIZE),
+                    top: px(HEADER_BUTTON_TOP),
+                    right: px(HEADER_BUTTON_INSET),
+                    width: px(HEADER_BUTTON_SIZE),
+                    height: px(HEADER_BUTTON_SIZE),
                     ..default()
                 },
                 ChildOf(group),
@@ -288,8 +316,8 @@ pub(crate) fn add_group_add_buttons(
             .insert((
                 AddWindowButton { group },
                 Node {
-                    width: px(ADD_BUTTON_SIZE),
-                    height: px(ADD_BUTTON_SIZE),
+                    width: px(HEADER_BUTTON_SIZE),
+                    height: px(HEADER_BUTTON_SIZE),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     border_radius: BorderRadius::all(px(3)),
@@ -300,16 +328,89 @@ pub(crate) fn add_group_add_buttons(
             .observe(fill_group_menu);
         commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
             GroupMenuPopup,
-            group_menu_placement(),
+            group_menu_placement(PopoverAlign::End, PopoverAlign::Start),
             GlobalZIndex(MENU_Z_INDEX),
             ChildOf(menu),
         ));
     }
 }
 
-/// Where a group's menu opens: under or over its button, right edges aligned
-/// first, since the button sits at the right of its group.
-fn group_menu_placement() -> Popover {
+/// Puts a pane menu button at the top left of each new group of the editor
+/// dock, opening a menu for the group's front tab that is filled each time it
+/// opens.
+pub(crate) fn add_pane_menu_buttons(
+    groups: Query<(Entity, &DockNodeBinding), (Added<DockNodeBinding>, Without<SplitPane>)>,
+    docks: Query<(), With<EditorDock>>,
+    mut commands: Commands,
+) {
+    for (group, binding) in &groups {
+        if !docks.contains(binding.dock) {
+            continue;
+        }
+        let menu = commands
+            .spawn_scene(bsn! { @FeathersMenu })
+            .insert((
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(HEADER_BUTTON_TOP),
+                    left: px(HEADER_BUTTON_INSET),
+                    width: px(PANE_MENU_BUTTON_WIDTH),
+                    height: px(HEADER_BUTTON_SIZE),
+                    ..default()
+                },
+                ChildOf(group),
+            ))
+            .id();
+        let glyph = String::from(Icon::AppWindow.unicode());
+        commands
+            .spawn_scene(bsn! {
+                @FeathersMenuToolButton {
+                    @caption: bsn! { @icon_scene(glyph, tokens::TEXT_SIZE_SM_PX) ThemedText },
+                    @arrow: {true}
+                }
+                FeathersButtonVariant::Plain
+                bevy::feathers::font_styles::InheritableFont {
+                    font: bevy::text::FontSourceTemplate::Handle(jackdaw_feathers::icons::font_paths::LUCIDE),
+                    font_size: bevy::text::FontSize::Px(tokens::TEXT_SIZE_SM_PX),
+                }
+            })
+            .insert((
+                PaneMenuButton { group },
+                Node {
+                    width: px(PANE_MENU_BUTTON_WIDTH),
+                    height: px(HEADER_BUTTON_SIZE),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(px(3)),
+                    ..default()
+                },
+                ChildOf(menu),
+            ))
+            .observe(fill_pane_menu);
+        commands.spawn_scene(bsn! { @FeathersMenuPopup }).insert((
+            GroupMenuPopup,
+            group_menu_placement(PopoverAlign::Start, PopoverAlign::End),
+            GlobalZIndex(MENU_Z_INDEX),
+            ChildOf(menu),
+        ));
+    }
+}
+
+/// Rounds the corners of each new group of the editor dock.
+pub(crate) fn round_groups(
+    mut groups: Query<(&mut Node, &DockNodeBinding), (Added<DockNodeBinding>, Without<SplitPane>)>,
+    docks: Query<(), With<EditorDock>>,
+) {
+    for (mut node, binding) in &mut groups {
+        if docks.contains(binding.dock) {
+            node.border_radius = BorderRadius::all(tokens::CORNER_RADIUS_LG);
+        }
+    }
+}
+
+/// Where a group's menu opens: under or over its button, with the edges
+/// `first` names aligned, then those `then` names.
+fn group_menu_placement(first: PopoverAlign, then: PopoverAlign) -> Popover {
     let placement = |side, align| PopoverPlacement {
         side,
         align,
@@ -317,12 +418,115 @@ fn group_menu_placement() -> Popover {
     };
     Popover {
         positions: vec![
-            placement(PopoverSide::Bottom, PopoverAlign::End),
-            placement(PopoverSide::Top, PopoverAlign::End),
-            placement(PopoverSide::Bottom, PopoverAlign::Start),
-            placement(PopoverSide::Top, PopoverAlign::Start),
+            placement(PopoverSide::Bottom, first),
+            placement(PopoverSide::Top, first),
+            placement(PopoverSide::Bottom, then),
+            placement(PopoverSide::Top, then),
         ],
         window_margin: 10.0,
+    }
+}
+
+/// The popup of the menu holding `button`, while it is closed.
+fn closed_popup(
+    button_menu: &ChildOf,
+    children: &Query<&Children>,
+    popups: &Query<&Visibility, With<FeathersMenuPopup>>,
+) -> Result<Option<Entity>> {
+    let popup = (children.get(button_menu.parent())?.iter()).find(|child| {
+        popups
+            .get(*child)
+            .is_ok_and(|shown| *shown == Visibility::Hidden)
+    });
+    Ok(popup)
+}
+
+/// Fills a pane menu as it opens: closing and moving the group's front tab
+/// when it has one, then resetting the layout. Items that would leave the
+/// group empty beside a new one are disabled.
+fn fill_pane_menu(
+    opened: On<MenuEvent>,
+    buttons: Query<(&PaneMenuButton, &ChildOf)>,
+    children: Query<&Children>,
+    popups: Query<&Visibility, With<FeathersMenuPopup>>,
+    groups: Query<&DockNodeBinding>,
+    live: Res<LiveDock>,
+    mut commands: Commands,
+) -> Result {
+    if !matches!(opened.action, MenuAction::Open(_) | MenuAction::Toggle) {
+        return Ok(());
+    }
+    let (button, menu) = buttons.get(opened.source)?;
+    let Some(popup) = closed_popup(menu, &children, &popups)? else {
+        return Ok(());
+    };
+    let leaf = groups.get(button.group)?.node;
+    let (count, front) = (live.tree.leaf(leaf))
+        .map(|leaf| (leaf.tabs().len(), leaf.active()))
+        .unwrap_or_default();
+    commands.entity(popup).despawn_related::<Children>();
+
+    if let Some(front) = front.map(PanelTab::from) {
+        let alone = count < 2;
+        let close = [
+            ("Close tab", PaneMenuItem::CloseTab(front), false),
+            (
+                "Close other tabs",
+                PaneMenuItem::CloseOtherTabs(front),
+                alone,
+            ),
+        ];
+        let moves = [
+            (
+                "Move to new group right",
+                PaneMenuItem::MoveToNewGroup(front, DockEdge::Right),
+                alone,
+            ),
+            (
+                "Move to new group below",
+                PaneMenuItem::MoveToNewGroup(front, DockEdge::Bottom),
+                alone,
+            ),
+        ];
+        for section in [close, moves] {
+            for (label, item, disabled) in section {
+                spawn_pane_menu_item(&mut commands, popup, label, item, disabled);
+            }
+            spawn_menu_divider(&mut commands, popup);
+        }
+    }
+    spawn_pane_menu_item(
+        &mut commands,
+        popup,
+        "Reset layout",
+        PaneMenuItem::ResetLayout,
+        false,
+    );
+    Ok(())
+}
+
+fn spawn_menu_divider(commands: &mut Commands, popup: Entity) {
+    commands
+        .spawn_scene(bsn! { @FeathersMenuDivider })
+        .insert(ChildOf(popup));
+}
+
+fn spawn_pane_menu_item(
+    commands: &mut Commands,
+    popup: Entity,
+    label: &str,
+    item: PaneMenuItem,
+    disabled: bool,
+) {
+    let label = label.to_string();
+    let mut entity = commands.spawn_scene(bsn! {
+        @FeathersMenuItem {
+            @caption: bsn! { Text({label}) ThemedText },
+        }
+    });
+    entity.insert((item, ChildOf(popup)));
+    if disabled {
+        entity.insert(InteractionDisabled);
     }
 }
 
@@ -364,12 +568,7 @@ fn fill_group_menu(
         return Ok(());
     }
     let (button, menu) = buttons.get(opened.source)?;
-    let popup = (children.get(menu.parent())?.iter()).find(|child| {
-        popups
-            .get(*child)
-            .is_ok_and(|shown| *shown == Visibility::Hidden)
-    });
-    let Some(popup) = popup else {
+    let Some(popup) = closed_popup(menu, &children, &popups)? else {
         return Ok(());
     };
     let leaf = groups.get(button.group)?.node;
@@ -492,18 +691,20 @@ pub(crate) fn front_chosen_tab(
     });
 }
 
-/// Keeps the tabs of each editor dock group clear of its add button.
-pub(crate) fn reserve_add_button_space(
+/// Keeps the tabs of each editor dock group clear of its pane menu and add
+/// buttons, and rounds the strip's top corners with the group's.
+pub(crate) fn fit_tab_strips(
     mut lists: Query<(&mut Node, &ChildOf), Added<FeathersTabList>>,
     groups: Query<&DockNodeBinding>,
     docks: Query<(), With<EditorDock>>,
 ) {
-    let reserved = px(ADD_BUTTON_SIZE + 2.0 * ADD_BUTTON_INSET);
     for (mut node, parent) in &mut lists {
         let in_editor_dock =
             (groups.get(parent.parent())).is_ok_and(|binding| docks.contains(binding.dock));
-        if in_editor_dock && node.padding.right != reserved {
-            node.padding.right = reserved;
+        if in_editor_dock {
+            node.padding.left = px(PANE_MENU_BUTTON_WIDTH + 2.0 * HEADER_BUTTON_INSET);
+            node.padding.right = px(HEADER_BUTTON_SIZE + 2.0 * HEADER_BUTTON_INSET);
+            node.border_radius = BorderRadius::top(tokens::CORNER_RADIUS_LG);
         }
     }
 }

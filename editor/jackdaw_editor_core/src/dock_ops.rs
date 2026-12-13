@@ -6,14 +6,17 @@ use bevy::ui_widgets::{
     Activate, ControlOrientation, DockNode, DockNodeBinding, DockNodeId, DockTabBinding,
 };
 use jackdaw_api::prelude::*;
-use jackdaw_panels::{DockTabClose, DockView, EditorDock, PanelTab, SPLIT_HANDLE_SIZE};
+use jackdaw_panels::{
+    Dock, DockTabClose, DockView, EditorDock, PaneMenuItem, PanelTab, SPLIT_HANDLE_SIZE,
+};
 
 pub struct DockOpsPlugin;
 
 impl Plugin for DockOpsPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_close_button_click)
-            .add_observer(on_tab_middle_click);
+            .add_observer(on_tab_middle_click)
+            .add_observer(on_pane_menu_choice);
     }
 }
 
@@ -182,6 +185,48 @@ fn on_tab_middle_click(
         .filter(|binding| docks.contains(binding.dock))
         .and_then(|binding| PanelTab::from(binding.tab).to_int())
     else {
+        return;
+    };
+    commands
+        .operator(DockCloseTabOp::ID)
+        .param("tab_id", tab_id)
+        .call();
+}
+
+/// Runs the pane menu item that was chosen.
+fn on_pane_menu_choice(
+    chosen: On<Activate>,
+    items: Query<&PaneMenuItem>,
+    dock: Dock,
+    mut commands: Commands,
+) {
+    let Ok(item) = items.get(chosen.entity).copied() else {
+        return;
+    };
+    match item {
+        PaneMenuItem::CloseTab(tab) => close_tab(&mut commands, tab),
+        PaneMenuItem::CloseOtherTabs(kept) => {
+            for tab in dock.view().group_tabs(kept) {
+                if tab != kept {
+                    close_tab(&mut commands, tab);
+                }
+            }
+        }
+        PaneMenuItem::MoveToNewGroup(tab, edge) => {
+            commands.queue(move |world: &mut World| {
+                if !jackdaw_panels::dock::move_to_edge(world, tab, edge) {
+                    warn!("the tab to move is no longer docked");
+                }
+            });
+        }
+        PaneMenuItem::ResetLayout => {
+            commands.operator(crate::WindowResetLayoutOp::ID).call();
+        }
+    }
+}
+
+fn close_tab(commands: &mut Commands, tab: PanelTab) {
+    let Some(tab_id) = tab.to_int() else {
         return;
     };
     commands
