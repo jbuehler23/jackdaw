@@ -338,7 +338,8 @@ fn normalize(layout: &DockLayout, keep_empty: bool) -> Option<DockLayout> {
 }
 
 /// A split of `children`, with each child split of the same orientation
-/// merged into it.
+/// merged into it: each of its children takes the split's size times its own
+/// share of the split, worked out in `f64`.
 fn merged_split(
     orientation: ControlOrientation,
     children: impl IntoIterator<Item = (f32, DockLayout)>,
@@ -347,10 +348,13 @@ fn merged_split(
     for (share, child) in children {
         match child {
             DockLayout::Split(inner) if inner.orientation == orientation => {
-                let total: f32 = inner.children.iter().map(|(size, _)| size).sum();
-                merged.extend(
-                    (inner.children.into_iter()).map(|(size, node)| (share * size / total, node)),
-                );
+                let total: f64 = (inner.children.iter())
+                    .map(|(size, _)| f64::from(*size))
+                    .sum();
+                merged.extend((inner.children.into_iter()).map(|(size, node)| {
+                    let own = f64::from(size) / total;
+                    ((f64::from(share) * own) as f32, node)
+                }));
             }
             other => merged.push((share, other)),
         }
@@ -423,37 +427,36 @@ fn repair_split_sizes(layout: &mut DockLayout, repairs: &mut Vec<LayoutRepair>) 
 }
 
 /// The smallest sum of a split's sizes kept as it is when a saved dock is
-/// read, so a share of it raised to [`MIN_SHARE`] is a normal `f32`.
+/// read, so a share of it at [`MIN_SHARE`] is a normal `f32`.
 const MIN_TOTAL: f32 = f32::MIN_POSITIVE / MIN_SHARE;
 
-/// Sets the sizes of one split's children to their shares of the total when
-/// their sum is not finite or below [`MIN_TOTAL`], then raises a child whose
-/// share is below [`MIN_SHARE`] to twice that share.
+/// When one split's sizes do not have a finite sum of at least [`MIN_TOTAL`],
+/// or a child's share of the sum is below [`MIN_SHARE`], sets every child's
+/// size to its share of the sum, worked out in `f64`, with every share below
+/// twice [`MIN_SHARE`] raised to that. No share can then fall below
+/// [`MIN_SHARE`] for a split of fewer than `1 / (2 * MIN_SHARE)` children.
 fn repair_shares_of(children: &mut [(f32, DockLayout)], repairs: &mut Vec<LayoutRepair>) {
     let total: f32 = children.iter().map(|(size, _)| *size).sum();
-    if !total.is_finite() || total < MIN_TOTAL {
-        let total: f64 = (children.iter())
-            .map(|(size, _)| f64::from(*size))
-            .filter(|size| size.is_finite() && *size > 0.0)
-            .sum();
-        for (size, _) in children.iter_mut() {
-            let share = if total <= 0.0 {
-                1.0
-            } else if size.is_finite() && *size > 0.0 {
-                f64::from(*size) / total
-            } else {
-                0.0
-            };
-            reset_size(size, share as f32, repairs);
-        }
+    let sound = total.is_finite()
+        && total >= MIN_TOTAL
+        && (children.iter()).all(|(size, _)| *size / total >= MIN_SHARE);
+    if sound {
+        return;
     }
-    let total: f32 = children.iter().map(|(size, _)| *size).sum();
-    let raised = 2.0 * MIN_SHARE * total;
+    let total: f64 = (children.iter())
+        .map(|(size, _)| f64::from(*size))
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .sum();
+    let least = f64::from(2.0 * MIN_SHARE);
     for (size, _) in children.iter_mut() {
-        let share = *size / total;
-        if share.is_nan() || share < MIN_SHARE {
-            reset_size(size, raised, repairs);
-        }
+        let share = if total <= 0.0 {
+            1.0
+        } else if size.is_finite() && *size > 0.0 {
+            f64::from(*size) / total
+        } else {
+            0.0
+        };
+        reset_size(size, share.max(least) as f32, repairs);
     }
 }
 
@@ -1097,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn a_share_lost_to_rounding_when_flattening_is_refused() {
+    fn a_vanishing_merged_share_is_refused_and_a_large_one_stays_finite() {
         let tiny = DockLayout::row([
             (
                 1e-30,
@@ -1116,9 +1119,15 @@ mod tests {
             ),
             (1.0, group("c", &["c"])),
         ]);
-        assert_eq!(
-            huge.build_bevy().err(),
-            Some(LayoutError::InvalidShare(f32::INFINITY))
+        let (tree, _) = huge.build_bevy().expect("shares merged in f64 stay finite");
+        let root = tree.node(tree.root()).and_then(BevyDockNode::as_split);
+        let sizes: Vec<f32> = (root.expect("a split").children().iter())
+            .map(|child| child.size)
+            .collect();
+        assert_eq!(sizes.len(), 3);
+        assert!(
+            sizes.iter().all(|size| size.is_finite() && *size > 0.0),
+            "{sizes:?}"
         );
     }
 

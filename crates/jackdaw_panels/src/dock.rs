@@ -443,35 +443,6 @@ pub fn show_saved_dock(world: &mut World, dock: &SavedDock) -> Result<(), Layout
     set_layout(world, &dock.layout()?).map(|_| ())
 }
 
-/// A workspace whose saved layout could not be read or shown, kept in the
-/// project until the user changes the layout.
-#[derive(Resource)]
-pub(crate) struct UnreadLayout {
-    workspace: String,
-}
-
-/// Keep the saved layout of `workspace`, which could not be read or shown,
-/// until the user changes the layout.
-pub fn keep_unread_layout(world: &mut World, workspace: &str) {
-    world.insert_resource(UnreadLayout {
-        workspace: workspace.to_string(),
-    });
-}
-
-/// Let the layout on screen be saved over one that could not be read. Called
-/// when the user changes the layout.
-pub fn forget_unread_layout(world: &mut World) {
-    world.remove_resource::<UnreadLayout>();
-}
-
-/// Whether the saved layout of `workspace` could not be read or shown and
-/// the user has not changed the layout since, so the saved one is kept.
-pub fn keeps_unread_layout(world: &World, workspace: &str) -> bool {
-    world
-        .get_resource::<UnreadLayout>()
-        .is_some_and(|unread| unread.workspace == workspace)
-}
-
 /// The dock of `world` as a workspace keeps it.
 pub fn saved_dock(world: &World) -> SavedDock {
     DockView::of(world)

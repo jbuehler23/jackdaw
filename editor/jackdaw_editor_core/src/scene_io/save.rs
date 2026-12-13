@@ -607,16 +607,14 @@ pub fn save_layout_to_project(world: &mut World) {
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
         .clone();
-    if let Some(id) = active_id
-        && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
-    {
+    if let Some(id) = active_id {
         (world.resource_mut::<jackdaw_panels::WorkspaceRegistry>()).save_dock(&id, live);
     }
 
-    let layout_json = match world
-        .resource::<jackdaw_panels::WorkspaceRegistry>()
-        .saved_layout()
-    {
+    let persist = jackdaw_panels::WorkspacesPersist::from_registry(
+        world.resource::<jackdaw_panels::WorkspaceRegistry>(),
+    );
+    let layout_json = match persist.and_then(|persist| serde_json::to_value(&persist)) {
         Ok(layout) => layout,
         Err(e) => {
             warn!("Failed to serialize workspaces: {e}");

@@ -37,9 +37,7 @@ pub(crate) fn dock_close_tab(
         warn!("dock.close_tab: missing or invalid 'tab_id' parameter");
         return OperatorResult::Cancelled;
     };
-    if jackdaw_panels::dock::close(world, tab) {
-        jackdaw_panels::dock::forget_unread_layout(world);
-    }
+    jackdaw_panels::dock::close(world, tab);
     OperatorResult::Finished
 }
 
@@ -121,7 +119,6 @@ pub(crate) fn window_resize_panel(
         );
         return OperatorResult::Cancelled;
     }
-    jackdaw_panels::dock::forget_unread_layout(world);
     OperatorResult::Finished
 }
 

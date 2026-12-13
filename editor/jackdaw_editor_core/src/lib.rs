@@ -1179,7 +1179,6 @@ pub(crate) fn window_open(
     // second tab for it.
     commands.queue(move |world: &mut World| {
         open_window_in_default_area_if_absent(world, &window_id);
-        jackdaw_panels::dock::forget_unread_layout(world);
     });
     Some(OperatorResult::Finished)
 }
@@ -2168,9 +2167,10 @@ fn auto_save_layout_on_change(
 /// The project's `layout` field holds every workspace, each dock a
 /// [`SavedDock`] record, or a dock saved without a version, which is
 /// converted. A bare dock saved without a version is shown in the active
-/// workspace. A workspace that cannot be read, or a field that is neither, is
-/// kept in the project until the user changes the layout, and the default
-/// layout is shown in its place.
+/// workspace. When any part of the field cannot be read, the whole field is
+/// copied to a layout backup in the project settings, and the editor carries
+/// on with what it could read: a registered workspace keeps its built-in
+/// layout, and any other unreadable workspace is left out.
 ///
 /// Public so a test can load a layout without driving the whole
 /// `OnEnter(AppState::Editor)` transition.
@@ -2180,13 +2180,13 @@ pub fn init_layout(world: &mut World) {
         .and_then(|p| p.config.layout.clone());
 
     let mut shown = None;
-    let mut unread_workspace = None;
     if let Some(json) = layout_json {
-        match jackdaw_panels::WorkspacesPersist::read_entries(&json) {
+        let mut skipped = Vec::new();
+        match jackdaw_panels::WorkspacesPersist::read(&json) {
             Some((persist, unread)) => {
+                skipped.extend(unread);
                 let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
-                persist.apply_to_registry(&mut registry);
-                registry.keep_unread_workspaces(unread);
+                skipped.extend(persist.apply_to_registry(&mut registry));
                 for workspace in &mut registry.workspaces {
                     if let Some(dock) = &mut workspace.dock
                         && let Err(error) = canonicalize_persisted_windows(dock)
@@ -2197,14 +2197,7 @@ pub fn init_layout(world: &mut World) {
                         );
                     }
                 }
-                if let Some(active) = registry.active_workspace() {
-                    shown = active.dock.clone();
-                    if shown.is_none() && registry.keeps_unread(&active.id) {
-                        let id = active.id.clone();
-                        shown = registry.built_in_dock(&id).cloned();
-                        unread_workspace = Some(id);
-                    }
-                }
+                shown = registry.active_workspace().and_then(|ws| ws.dock.clone());
             }
             None => match jackdaw_panels::SavedDock::read_without_version(&json) {
                 Ok(Some((mut dock, repairs))) => {
@@ -2217,15 +2210,11 @@ pub fn init_layout(world: &mut World) {
                     shown = Some(dock);
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    warn!(
-                        "the saved dock layout cannot be read ({error}); it is kept in the project until the layout is changed"
-                    );
-                    let mut registry = world.resource_mut::<jackdaw_panels::WorkspaceRegistry>();
-                    registry.keep_unread_field(json);
-                    unread_workspace = registry.active.clone();
-                }
+                Err(error) => skipped.push(format!("the whole layout ({error})")),
             },
+        }
+        if !skipped.is_empty() {
+            back_up_layout(world, json, &skipped);
         }
     }
 
@@ -2238,15 +2227,22 @@ pub fn init_layout(world: &mut World) {
         apply_default_layout(world);
     }
 
-    // A saved layout that cannot be read stays in the project until the
-    // user changes the layout shown in its place.
-    if let Some(id) = unread_workspace {
-        jackdaw_panels::dock::keep_unread_layout(world, &id);
-    }
-
     // Make sure the active workspace's dock matches the one on screen, so
     // subsequent workspace switches save/restore correctly.
     sync_active_workspace_from_live_tree(world);
+}
+
+/// Keep `layout`, a saved layout that could not be read in full, in the
+/// project settings, to be written with them on the next save.
+fn back_up_layout(world: &mut World, layout: serde_json::Value, skipped: &[String]) {
+    let Some(mut project) = world.get_resource_mut::<crate::project::ProjectRoot>() else {
+        return;
+    };
+    let field = project.config.back_up_layout(layout);
+    warn!(
+        "the saved layout could not be read in full and these parts were skipped: {}. The original is kept under `{field}` in .jackdaw/project.json",
+        skipped.join("; ")
+    );
 }
 
 /// Point a saved layout's tabs at the windows that answer for them today:
@@ -2303,7 +2299,6 @@ pub fn open_window_in_default_area_if_absent(world: &mut World, window_id: &str)
 /// registered windows. Same path `init_layout` takes for a fresh editor
 /// launch.
 fn reset_layout(world: &mut World) {
-    jackdaw_panels::dock::forget_unread_layout(world);
     apply_default_layout(world);
     sync_active_workspace_from_live_tree(world);
     game_panel::forget_tab_behind_game(world);
@@ -2315,9 +2310,7 @@ fn sync_active_workspace_from_live_tree(world: &mut World) {
         .resource::<jackdaw_panels::WorkspaceRegistry>()
         .active
         .clone();
-    if let Some(id) = active_id
-        && !jackdaw_panels::dock::keeps_unread_layout(world, &id)
-    {
+    if let Some(id) = active_id {
         (world.resource_mut::<jackdaw_panels::WorkspaceRegistry>()).save_dock(&id, live);
     }
 }

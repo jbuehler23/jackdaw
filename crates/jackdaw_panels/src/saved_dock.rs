@@ -122,8 +122,9 @@ impl SavedDock {
     /// sum past `f32` or leave a child a vanishing share, also once nested
     /// splits merge, front tabs missing from their group, tabs whose window
     /// id is not valid, repeated or past ids, id counters past `u32::MAX`,
-    /// unreachable nodes and area names that name no group are repaired, and
-    /// a repaired dock is built again from its layout with new ids.
+    /// unreachable nodes and area names that name no group are repaired. A
+    /// repaired dock, or one with a split inside a split of the same
+    /// orientation, is built again from its merged layout with new ids.
     pub fn validated(self) -> Result<(Self, Vec<LayoutRepair>), LayoutError> {
         let tree = serde_json::to_value(&self.tree).map_err(unreadable)?;
         self.checked(&tree)
@@ -143,6 +144,7 @@ impl SavedDock {
             next_node: counter("next_node"),
             next_tab: counter("next_tab"),
             renumbered: false,
+            nested: false,
             repairs: Vec::new(),
         };
         let counters = [reader.next_node, reader.next_tab];
@@ -168,7 +170,7 @@ impl SavedDock {
             }
         }
         let layout = repaired_shares(layout, &mut reader.repairs);
-        if reader.repairs.is_empty() {
+        if reader.repairs.is_empty() && !reader.nested {
             return Ok((self, Vec::new()));
         }
         Ok((Self::from_layout(&layout)?, reader.repairs))
@@ -196,6 +198,9 @@ struct Reader<'a> {
     next_node: Option<u64>,
     next_tab: Option<u64>,
     renumbered: bool,
+    /// A split holds a split of its own orientation, which Bevy's dock
+    /// merges in `f32`, so the dock is built again from its merged layout.
+    nested: bool,
     repairs: Vec<LayoutRepair>,
 }
 
@@ -240,6 +245,10 @@ impl<'a> Reader<'a> {
                             to: fallback,
                         });
                         size = fallback;
+                    }
+                    let inner = self.tree.node(child.node).and_then(DockNode::as_split);
+                    if inner.is_some_and(|inner| inner.orientation() == split.orientation()) {
+                        self.nested = true;
                     }
                     children.push((size, self.read(child.node, depth + 1)?));
                 }
@@ -671,11 +680,11 @@ mod tests {
         let mut tiny = record();
         root_split(&mut tiny)[0]["size"] = json!(1e-30);
         let (dock, repairs) = read(&tiny).expect("a repairable record");
-        let [LayoutRepair::ResetSize { from, to }] = repairs.as_slice() else {
-            panic!("one size is reset, got {repairs:?}");
+        let raised = LayoutRepair::ResetSize {
+            from: 1e-30_f64 as f32,
+            to: 2.0 * crate::dock_convert::MIN_SHARE,
         };
-        assert_eq!(*from, 1e-30_f64 as f32);
-        assert!(*to > *from, "{to}");
+        assert!(repairs.contains(&raised), "{repairs:?}");
         assert!(shares_are_sound(&dock));
         assert!(dock.validated().expect("sound").1.is_empty());
 
@@ -684,6 +693,94 @@ mod tests {
         root_split(&mut all_tiny)[1]["size"] = json!(1e-40);
         let (dock, _) = read(&all_tiny).expect("a repairable record");
         assert!(shares_are_sound(&dock));
+    }
+
+    /// A dock of one row of groups sized `sizes`.
+    fn row_of(sizes: &[f32]) -> SavedDock {
+        let groups = (sizes.iter().enumerate()).map(|(index, size)| {
+            let group = LayoutGroup::new(format!("g{index}"), [format!("w{index}")]);
+            (*size, group.into())
+        });
+        SavedDock::from_layout(&DockLayout::row(groups)).expect("a valid layout")
+    }
+
+    /// Raising one share leaves no sibling just above the smallest share to
+    /// fall under it, so a repaired dock needs no repair when read again.
+    #[test]
+    fn a_repaired_split_reads_again_with_no_repairs() {
+        let (dock, repairs) = row_of(&[1.0, 1.0002e-4, 1e-6])
+            .validated()
+            .expect("a repairable dock");
+        assert!(!repairs.is_empty());
+        assert!(shares_are_sound(&dock));
+        assert!(dock.validated().expect("sound").1.is_empty());
+    }
+
+    #[test]
+    fn generated_sizes_repair_to_a_dock_that_reads_again_with_no_repairs() {
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..400 {
+            let count = if case % 50 == 0 {
+                400
+            } else {
+                2 + (next() % 11) as usize
+            };
+            let sizes: Vec<f32> = (0..count)
+                .map(|_| {
+                    let exponent = (next() % 77) as i32 - 38;
+                    let mantissa = 1.0 + (next() % 1000) as f32 / 1000.0;
+                    mantissa * 10f32.powi(exponent)
+                })
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .collect();
+            if sizes.len() < 2 {
+                continue;
+            }
+            let (dock, _) = row_of(&sizes).validated().expect("a repairable dock");
+            assert!(shares_are_sound(&dock), "{sizes:?}");
+            let again = dock.validated().expect("sound").1;
+            assert!(again.is_empty(), "{sizes:?} gave {again:?}");
+        }
+    }
+
+    /// The shares of the children of the dock's root split.
+    fn root_shares(dock: &SavedDock) -> Vec<f64> {
+        let sizes = root_sizes(dock);
+        let total: f64 = sizes.iter().map(|size| f64::from(*size)).sum();
+        sizes.iter().map(|size| f64::from(*size) / total).collect()
+    }
+
+    /// Nested splits of one orientation with sizes whose products leave the
+    /// `f32` range merge to the shares they describe.
+    #[test]
+    fn nested_splits_with_extreme_sizes_merge_to_their_shares() {
+        for size in [1e30, 1e-25] {
+            let mut nested = record();
+            let root = nested["tree"]["root"].to_string();
+            let inner = root_split(&mut nested)[1]["node"].to_string();
+            let orientation = nested["tree"]["nodes"][&root]["Split"]["orientation"].clone();
+            nested["tree"]["nodes"][&inner]["Split"]["orientation"] = orientation;
+            root_split(&mut nested)[0]["size"] = json!(size);
+            root_split(&mut nested)[1]["size"] = json!(size);
+            let children = &mut nested["tree"]["nodes"][&inner]["Split"]["children"];
+            children[0]["size"] = json!(size);
+            children[1]["size"] = json!(size);
+
+            let (dock, repairs) = read(&nested).expect("a readable record");
+            assert!(repairs.is_empty(), "{size}: {repairs:?}");
+            let shares = root_shares(&dock);
+            assert_eq!(shares.len(), 3, "{size}: {shares:?}");
+            for (share, expected) in shares.iter().zip([0.5, 0.25, 0.25]) {
+                assert!((share - expected).abs() < 1e-4, "{size}: {shares:?}");
+            }
+            assert!(dock.validated().expect("sound").1.is_empty());
+        }
     }
 
     /// Shares that are each sound within their own split, but vanish once a

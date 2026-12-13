@@ -6,7 +6,6 @@ use super::editor_dock::{DOCUMENT, FIRST, SECOND, app_with_dock};
 use crate::util;
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
-use bevy::ecs::system::RunSystemOnce;
 use bevy::picking::{
     backend::HitData,
     events::{Pointer, PointerClick, PointerPress},
@@ -452,83 +451,34 @@ fn a_workspace_whose_saved_layout_cannot_be_read_opens_with_its_built_in_one() {
         new: "layout".to_string(),
     });
     app.update();
-    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
+    let saved = saved_record(&app, "level_design").expect("a saved dock");
+    assert_ne!(saved, unreadable_dock());
+    SavedDock::read(&saved).expect("the layout shown is saved");
 }
 
-#[test]
-fn a_saved_layout_that_cannot_be_read_is_kept_until_the_layout_changes() {
-    let mut app = app_with_dock();
-    let _project = project_with_level_design(&mut app, unreadable_dock());
-    jackdaw::init_layout(app.world_mut());
-    app.update();
-
-    assert!(
-        view(&app)
-            .find_group("split.jackdaw.viewport.qv_top")
-            .is_some()
-    );
-    jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
-
-    jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
-    jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_eq!(
-        saved_record(&app, "level_design"),
-        Some(unreadable_dock()),
-        "a window the editor docks is not a change the user made"
-    );
-
-    let result = app
-        .world_mut()
-        .operator("window.open")
-        .param("window_id", SECOND.to_string())
-        .call()
-        .expect("window.open dispatches");
-    assert_eq!(result, OperatorResult::Finished);
-    app.update();
-    jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_ne!(saved_record(&app, "level_design"), Some(unreadable_dock()));
+/// The project settings `app` wrote to disk.
+fn written_settings(app: &App) -> serde_json::Value {
+    let root = &app.world().resource::<jackdaw::project::ProjectRoot>().root;
+    let text = std::fs::read_to_string(root.join(".jackdaw").join("project.json"))
+        .expect("the project settings");
+    serde_json::from_str(&text).expect("readable settings")
 }
 
+/// A dock written by a later editor is copied with the whole layout to
+/// `layout_backup`, the workspace shows its built-in layout, and saves
+/// write the layout on screen.
 #[test]
-fn a_new_workspace_keeps_a_saved_layout_that_cannot_be_read() {
-    let mut app = app_with_dock();
-    let _project = project_with_level_design(&mut app, unreadable_dock());
-    jackdaw::init_layout(app.world_mut());
-    app.update();
-
-    app.world_mut()
-        .run_system_once(
-            |mut registry: ResMut<WorkspaceRegistry>,
-             dock: jackdaw_panels::Dock,
-             mut commands: Commands| {
-                jackdaw_panels::workspace_tabs::add_workspace(
-                    &mut registry,
-                    dock.view(),
-                    &mut commands,
-                );
-            },
-        )
-        .expect("the system runs");
-    app.update();
-    jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    assert_ne!(
-        app.world()
-            .resource::<WorkspaceRegistry>()
-            .active
-            .as_deref(),
-        Some("level_design")
-    );
-    assert_eq!(saved_record(&app, "level_design"), Some(unreadable_dock()));
-}
-
-#[test]
-fn a_layout_saved_by_a_later_editor_is_never_written_over() {
+fn a_layout_saved_by_a_later_editor_is_backed_up() {
     let mut app = app_with_dock();
     let mut newer = unreadable_dock();
     newer["version"] = serde_json::json!(SavedDock::VERSION + 1);
     newer["shape"] = serde_json::json!("unknown to this editor");
     let _project = project_with_level_design(&mut app, newer.clone());
+    let original = (app.world().resource::<jackdaw::project::ProjectRoot>())
+        .config
+        .layout
+        .clone()
+        .expect("a saved layout");
     jackdaw::init_layout(app.world_mut());
     app.update();
 
@@ -538,15 +488,17 @@ fn a_layout_saved_by_a_later_editor_is_never_written_over() {
             .is_some(),
         "the built-in layout is shown"
     );
+    jackdaw::scene_io::save_layout_to_project(app.world_mut());
+    let settings = written_settings(&app);
+    assert_eq!(
+        serde_json::to_string(&settings["layout_backup"]).expect("serializes"),
+        serde_json::to_string(&original).expect("serializes")
+    );
+    let saved = saved_record(&app, "level_design").expect("a saved dock");
+    assert_ne!(saved, newer);
+    SavedDock::read(&saved).expect("the layout shown is saved");
+
     jackdaw_panels::dock::open_window(app.world_mut(), FIRST).expect("a tab");
     jackdaw::scene_io::save_layout_to_project(app.world_mut());
-    let saved = (app.world().resource::<jackdaw::project::ProjectRoot>())
-        .config
-        .layout
-        .clone()
-        .expect("a saved layout");
-    let level_design = (saved["workspaces"].as_array().into_iter().flatten())
-        .find(|workspace| workspace["id"] == "level_design")
-        .expect("the level design workspace");
-    assert_eq!(level_design["dock"], newer);
+    assert_eq!(written_settings(&app)["layout_backup"], original);
 }

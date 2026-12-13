@@ -574,42 +574,21 @@ pub fn on_workspace_changed_swap_tree(trigger: On<WorkspaceChanged>, mut command
 
 /// Moves the dock's tabs into `new`'s layout, so a tab both workspaces
 /// show keeps its content. A workspace with no layout of its own takes
-/// the one on screen. A workspace whose saved layout cannot be read or
-/// shown shows its built-in layout, else the one on screen, and keeps the
-/// saved one until the user changes the layout.
+/// the one on screen. A workspace whose layout cannot be shown shows its
+/// built-in layout, else keeps the one on screen.
 fn switch_workspace(world: &mut World, old: Option<&str>, new: &str) -> Result {
     let live = crate::dock::saved_dock(world);
-    let keep_old = old.is_some_and(|old| crate::dock::keeps_unread_layout(world, old));
     let mut registry = world.resource_mut::<WorkspaceRegistry>();
-    if let Some(old) = old
-        && !keep_old
-    {
+    if let Some(old) = old {
         registry.save_dock(old, live.clone());
     }
-    let unread = registry.keeps_unread(new);
     let Some(ws) = registry.get_mut(new) else {
         return Ok(());
     };
-    let target = match &ws.dock {
-        Some(dock) => Some(dock.clone()),
-        None if unread => None,
-        None => {
-            ws.dock = Some(live.clone());
-            Some(live)
-        }
-    };
-    let shown = target.is_some_and(|dock| {
-        crate::dock::show_saved_dock(world, &dock)
-            .inspect_err(|error| {
-                warn!(
-                    "the saved layout of workspace {new} cannot be shown ({error}); it is kept in the project"
-                );
-            })
-            .is_ok()
-    });
-    if !shown {
+    let dock = ws.dock.get_or_insert(live).clone();
+    if let Err(error) = crate::dock::show_saved_dock(world, &dock) {
+        warn!("the layout of workspace {new} cannot be shown ({error})");
         show_built_in_dock(world, new);
-        crate::dock::keep_unread_layout(world, new);
     }
     world.resource_mut::<WorkspaceRegistry>().active = Some(new.to_string());
     Ok(())

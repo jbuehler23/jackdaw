@@ -251,6 +251,10 @@ fn a_layout_saved_without_a_version_is_saved_with_one_and_reads_back_the_same() 
         }
     }
     assert!(docks > 0, "no workspace was written with a dock: {written}");
+    assert!(
+        !project_file(&first).contains("layout_backup"),
+        "a layout read with repairs is not backed up"
+    );
 
     let (second, _second_dir) = open(written.clone());
     assert_eq!(
@@ -287,71 +291,110 @@ fn saved_layout(app: &mut App) -> serde_json::Value {
         .expect("a saved layout")
 }
 
-/// A saved workspace with a field missing or of the wrong type is written
-/// back as it was, and the workspaces beside it open and save as usual.
+/// The project settings `app` wrote to disk.
+fn written_settings(app: &App) -> serde_json::Value {
+    serde_json::from_str(&project_file(app)).expect("readable settings")
+}
+
+/// Whether `backup` is `original` as JSON text.
+fn same_json(backup: &serde_json::Value, original: &serde_json::Value) -> bool {
+    serde_json::to_string(backup).ok() == serde_json::to_string(original).ok()
+}
+
+/// A saved workspace with a field missing or of the wrong type sends the
+/// whole layout to `layout_backup`, and the workspaces beside it open and
+/// save as usual.
 #[test]
-fn a_saved_workspace_that_cannot_be_read_is_written_back_as_it_was() {
+fn a_saved_workspace_that_cannot_be_read_is_backed_up_with_the_layout() {
     let dock = SavedDock::from_layout(&LayoutGroup::new("center", [FIRST, SECOND]).into())
         .expect("a valid layout");
-    let missing_name = serde_json::json!({ "id": "sketch", "accent_color": [1.0, 1.0, 1.0, 1.0] });
-    let mistyped = serde_json::json!({ "name": "Unnamed", "accent_color": "red" });
     let layout = serde_json::json!({
         "active": "custom",
         "workspaces": [
-            missing_name,
+            { "id": "sketch", "accent_color": [1.0, 1.0, 1.0, 1.0] },
             {
                 "id": "custom",
                 "name": "Custom",
                 "accent_color": [0.5, 0.5, 0.5, 1.0],
                 "dock": serde_json::to_value(&dock).expect("the dock serializes"),
             },
-            mistyped,
+            { "name": "Unnamed", "accent_color": "red" },
         ],
     });
 
-    let (mut app, _project) = open_project(layout);
+    let (mut app, _project) = open_project(layout.clone());
     let view = DockView::of(app.world()).expect("a dock");
     assert!(view.window_tab(FIRST).is_some() && view.window_tab(SECOND).is_some());
 
     let written = saved_layout(&mut app);
+    let settings = written_settings(&app);
+    assert!(same_json(&settings["layout_backup"], &layout), "{settings}");
     let workspaces = written["workspaces"].as_array().expect("a workspace list");
-    assert!(workspaces.contains(&missing_name), "{written}");
-    assert!(workspaces.contains(&mistyped), "{written}");
+    assert!(
+        !workspaces
+            .iter()
+            .any(|workspace| workspace["id"] == "sketch")
+    );
     let custom = (workspaces.iter())
         .find(|workspace| workspace["id"] == "custom")
         .expect("the custom workspace");
-    let (read, _) = SavedDock::read(&custom["dock"]).expect("a readable record");
+    let (read, repairs) = SavedDock::read(&custom["dock"]).expect("a readable record");
+    assert!(repairs.is_empty(), "{repairs:?}");
     assert_eq!(
         read.layout().expect("a layout").groups(),
         dock.layout().expect("a layout").groups()
     );
 
-    let (mut again, _again_project) = open_project(written.clone());
-    assert_eq!(saved_layout(&mut again), written);
+    saved_layout(&mut app);
+    assert!(same_json(&written_settings(&app)["layout_backup"], &layout));
 }
 
-/// A `layout` field that is not a workspace list or a dock is kept in the
-/// project as it was until the user changes the layout, then replaced.
+/// A `layout` field that is not a workspace list or a dock goes to
+/// `layout_backup`, the default layout shows, and saves write it.
 #[test]
-fn a_saved_layout_field_that_cannot_be_read_is_kept_until_the_layout_changes() {
-    use jackdaw_api::prelude::*;
-
+fn a_saved_layout_field_that_cannot_be_read_is_backed_up() {
     let unreadable = serde_json::json!({ "workspaces": "every one", "active": 3 });
     let (mut app, _project) = open_project(unreadable.clone());
     assert!(
-        DockView::of(app.world()).is_some(),
+        DockView::of(app.world()).is_some_and(|view| !view.groups().is_empty()),
         "the default layout shows"
     );
-    assert_eq!(saved_layout(&mut app), unreadable);
-
-    let result = app
-        .world_mut()
-        .operator("window.reset_layout")
-        .call()
-        .expect("window.reset_layout dispatches");
-    assert_eq!(result, OperatorResult::Finished);
-    app.update();
     let written = saved_layout(&mut app);
-    assert_ne!(written, unreadable);
     assert!(written["workspaces"].is_array(), "{written}");
+    assert!(same_json(
+        &written_settings(&app)["layout_backup"],
+        &unreadable
+    ));
+}
+
+/// A second layout that cannot be read, different from the one already
+/// backed up, goes to `layout_backup_2` and leaves the first as it was.
+#[test]
+fn a_second_unreadable_layout_is_backed_up_beside_the_first() {
+    let first = serde_json::json!({ "workspaces": "first" });
+    let second = serde_json::json!({ "workspaces": "second" });
+    let mut app = app_with_dock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = jackdaw::project::ProjectConfig {
+        layout: Some(second.clone()),
+        ..default()
+    };
+    config
+        .other
+        .insert("layout_backup".to_string(), first.clone());
+    app.world_mut()
+        .insert_resource(jackdaw::project::ProjectRoot {
+            root: tmp.path().to_path_buf(),
+            config,
+        });
+    jackdaw::init_layout(app.world_mut());
+    app.update();
+
+    saved_layout(&mut app);
+    let settings = written_settings(&app);
+    assert!(same_json(&settings["layout_backup"], &first), "{settings}");
+    assert!(
+        same_json(&settings["layout_backup_2"], &second),
+        "{settings}"
+    );
 }
