@@ -141,6 +141,18 @@ fn build_build_panel(world: &mut World, parent: Entity, font: Handle<Font>) {
     }
 }
 
+/// The header of a running build: the crate cargo is compiling, or that cargo
+/// is waiting for another build of the project.
+pub(crate) fn building_label(current: Option<String>, done: u32, waiting: bool) -> String {
+    if waiting {
+        return "Waiting for another cargo build of this project".to_string();
+    }
+    match current {
+        Some(name) => format!("Compiling {name} ({done})"),
+        None => "Building project...".to_string(),
+    }
+}
+
 /// Mirror the build state into the panel: header text/color, progress-bar
 /// visibility, and the scrolling log. The build log lives in the
 /// `BuildProgress` sink only while a build runs; once it finishes the last
@@ -153,20 +165,18 @@ fn sync_build_panel(
 ) {
     let (label, color, log_content, building) = match &build_status.state {
         BuildState::Building { progress, .. } => {
-            let (current, done, log) = progress
+            let (current, done, log, waiting) = progress
                 .lock()
                 .map(|g| {
                     (
                         g.current_crate.clone(),
                         g.artifacts_done,
                         g.full_log.clone(),
+                        g.waiting_for_build_lock,
                     )
                 })
-                .unwrap_or((None, 0, String::new()));
-            let label = match current {
-                Some(name) => format!("Compiling {name} ({done})"),
-                None => "Building project...".to_string(),
-            };
+                .unwrap_or((None, 0, String::new(), false));
+            let label = building_label(current, done, waiting);
             (label, tokens::TEXT_SECONDARY, Some(log), true)
         }
         BuildState::Ready { components, .. } => (
@@ -413,5 +423,18 @@ mod tests {
             components: 0,
         });
         assert!(!build_in_front(&app));
+    }
+
+    #[test]
+    fn a_build_waiting_on_another_cargo_build_says_so() {
+        assert_eq!(
+            building_label(Some("bevy_pbr".to_string()), 12, true),
+            "Waiting for another cargo build of this project"
+        );
+        assert_eq!(
+            building_label(Some("bevy_pbr".to_string()), 12, false),
+            "Compiling bevy_pbr (12)"
+        );
+        assert_eq!(building_label(None, 0, false), "Building project...");
     }
 }

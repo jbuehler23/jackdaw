@@ -307,7 +307,7 @@ fn spawn_build(job: Job, progress: Arc<Mutex<BuildProgress>>) -> Stage {
                         p.push_log(format!("Compiling {crate_name}"));
                     }
                 }
-                BuildEvent::Log(line) => p.push_log(line),
+                BuildEvent::Log(line) | BuildEvent::WaitingForBuildLock(line) => p.push_log(line),
             }
         };
         let sdk = SdkPaths::compute();

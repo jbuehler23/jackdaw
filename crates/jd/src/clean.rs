@@ -31,6 +31,15 @@ fn clean_inner(cargo: bool) -> Result<(), String> {
         Some(freed) => println!("removed .jackdaw/target, freed {}", human_size(freed)),
         None => println!("no .jackdaw/target to remove"),
     }
+    if let Some(freed) = remove_run_copies(&root)? {
+        println!("removed .jackdaw/run, freed {}", human_size(freed));
+    }
+    if !cargo {
+        println!(
+            "the game's compiled dependencies are in the project's own build directory; \
+             `cargo clean` there, or `jd clean --cargo`, removes them"
+        );
+    }
     if cargo {
         let status = jackdaw_env::user_toolchain_command("cargo")
             .arg("clean")
@@ -63,6 +72,18 @@ fn remove_project_target(root: &Path) -> Result<Option<u64>, String> {
     }
     let size = dir_size(&target);
     std::fs::remove_dir_all(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+    Ok(Some(size))
+}
+
+/// Delete `<root>/.jackdaw/run`, where Play runs copies of the game from.
+/// Returns the bytes freed, or `None` when there was nothing to remove.
+fn remove_run_copies(root: &Path) -> Result<Option<u64>, String> {
+    let run = jackdaw_project_build::game_run_dir(&root.join(".jackdaw"));
+    if !run.is_dir() {
+        return Ok(None);
+    }
+    let size = dir_size(&run);
+    std::fs::remove_dir_all(&run).map_err(|error| format!("{}: {error}", run.display()))?;
     Ok(Some(size))
 }
 
@@ -152,6 +173,20 @@ mod tests {
 
         drop(lock);
         assert!(remove_project_target(dir.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn project_clean_removes_the_copies_play_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let jackdaw = dir.path().join(".jackdaw");
+        std::fs::create_dir_all(jackdaw.join("run")).unwrap();
+        std::fs::write(jackdaw.join("run/game"), vec![0u8; 700]).unwrap();
+        std::fs::write(jackdaw.join("settings.json"), "{}").unwrap();
+
+        assert_eq!(remove_run_copies(dir.path()).unwrap(), Some(700));
+        assert!(!jackdaw.join("run").exists());
+        assert!(jackdaw.join("settings.json").is_file());
+        assert_eq!(remove_run_copies(dir.path()).unwrap(), None);
     }
 
     #[test]
