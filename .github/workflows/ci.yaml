@@ -474,9 +474,16 @@ jobs:
           if [ "$template" = "extension" ]; then extra="--extension"; fi
           "$RUNNER_TEMP/bin/jd" new "test-$template" --path "$projects" --no-git $extra
           if [ "$BEVY_MAIN" = true ]; then
-            # The commit this checkout builds against, as the editor pins it.
-            rev=$(grep -A2 '^name = "bevy"$' Cargo.lock | sed -n 's/^source = "git+.*#\(.*\)"$/\1/p')
-            (cd "$projects/test-$template" && cargo update --package bevy --precise "$rev")
+            # `jd new` holds the project's lockfile at the commit this checkout builds against.
+            locked_bevy() {
+              grep -A2 '^name = "bevy"$' "$1" | sed -n 's/^source = "git+.*#\(.*\)"$/\1/p' || true
+            }
+            rev=$(locked_bevy Cargo.lock)
+            locked=$(locked_bevy "$projects/test-$template/Cargo.lock")
+            if [ -z "$rev" ] || [ "$locked" != "$rev" ]; then
+              echo "the scaffolded Cargo.lock holds bevy at '$locked', not '$rev'"
+              exit 1
+            fi
           fi
           echo "PROJECT=$projects/test-$template" >> "$GITHUB_ENV"
 
