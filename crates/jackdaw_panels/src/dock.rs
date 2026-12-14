@@ -365,15 +365,15 @@ pub fn move_to_edge(world: &mut World, tab: PanelTab, edge: DockEdge) -> bool {
     dock.tree.move_tab_to_edge(tab.0, leaf, edge).is_ok()
 }
 
-/// Give the group `leaf` `share` of its split, taking the space from or giving
-/// it to the next child, or the previous one for the last child. The other
-/// children keep their sizes, and the neighbor keeps at least `min_share`.
-/// False when the group fills the dock or has no neighbor.
-pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32, min_share: f32) -> bool {
+/// Give `node`, a group or a split, `share` of its split, taking the space
+/// from or giving it to the next child, or the previous one for the last
+/// child. The other children keep their sizes, and the neighbor keeps at
+/// least `min_share`. False when the node fills the dock or has no neighbor.
+pub fn set_group_share(world: &mut World, node: DockNodeId, share: f32, min_share: f32) -> bool {
     let Some(mut dock) = world.get_resource_mut::<LiveDock>() else {
         return false;
     };
-    let Some(split) = dock.tree.parent_of(leaf) else {
+    let Some(split) = dock.tree.parent_of(node) else {
         return false;
     };
     let Some(children) = (dock.tree.node(split))
@@ -382,7 +382,7 @@ pub fn set_group_share(world: &mut World, leaf: DockNodeId, share: f32, min_shar
     else {
         return false;
     };
-    let Some(index) = children.iter().position(|child| child.node == leaf) else {
+    let Some(index) = children.iter().position(|child| child.node == node) else {
         return false;
     };
     let mut sizes: Vec<f32> = children.iter().map(|child| child.size).collect();

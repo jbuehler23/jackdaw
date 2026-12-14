@@ -128,10 +128,15 @@ const MIN_SHARE: f32 = 0.05;
             doc = "Window the panel holds, such as \"jackdaw.inspector.components\", \
                    or the dock area it sits in, such as \"right_sidebar\"."
         ),
-        width(f64, doc = "Width in logical pixels, for a panel beside its neighbor."),
+        width(
+            f64,
+            doc = "Width in logical pixels, for a panel beside its neighbor. A panel \
+                   in a column sizes the column."
+        ),
         height(
             f64,
-            doc = "Height in logical pixels, for a panel above or below its neighbor."
+            doc = "Height in logical pixels, for a panel above or below its neighbor. \
+                   A panel in a row sizes the row."
         ),
     )
 )]
@@ -154,22 +159,30 @@ pub(crate) fn window_resize_panel(
         );
         return OperatorResult::Cancelled;
     };
-    let Some((split, orientation)) = view.split_of(group) else {
+    let Some((_, first_orientation)) = view.split_of(group) else {
         refuse(
             world,
             format!("'{window_id}' fills the layout and has nothing to share with"),
         );
         return OperatorResult::Cancelled;
     };
-
-    let asked = match orientation {
+    let dimension = |orientation| match orientation {
         ControlOrientation::Horizontal => "width",
         ControlOrientation::Vertical => "height",
     };
-    let Some(wanted) = params.as_float(asked) else {
-        refuse(world, format!("'{window_id}' is sized by its {asked}"));
-        return OperatorResult::Cancelled;
+    let mut node = group;
+    let (split, orientation, wanted) = loop {
+        let Some((split, orientation)) = view.split_of(node) else {
+            let asked = dimension(first_orientation);
+            refuse(world, format!("'{window_id}' is sized by its {asked}"));
+            return OperatorResult::Cancelled;
+        };
+        if let Some(wanted) = params.as_float(dimension(orientation)) {
+            break (split, orientation, wanted);
+        }
+        node = split;
     };
+    let asked = dimension(orientation);
     if !wanted.is_finite() || wanted <= 0.0 {
         refuse(world, format!("{asked} {wanted} is not a valid size"));
         return OperatorResult::Cancelled;
@@ -185,7 +198,7 @@ pub(crate) fn window_resize_panel(
         return OperatorResult::Cancelled;
     }
     let share = (wanted as f32 / total).clamp(MIN_SHARE, 1.0 - MIN_SHARE);
-    if !jackdaw_panels::dock::set_group_share(world, group, share, MIN_SHARE) {
+    if !jackdaw_panels::dock::set_group_share(world, node, share, MIN_SHARE) {
         refuse(
             world,
             format!("'{window_id}' and its neighbor have no room to give"),

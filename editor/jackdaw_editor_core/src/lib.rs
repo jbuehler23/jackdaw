@@ -2320,9 +2320,13 @@ fn is_remote_window(id: &str) -> bool {
     id.starts_with("jackdaw.remote.") || id.starts_with("jackdaw.debug.")
 }
 
-/// First-run and reset layout: the left sidebar, the viewport over the bottom
-/// dock, and the right sidebar, each group holding the registered windows
-/// whose default area it is.
+/// The share of the window the outliner and inspector column takes in the
+/// default layout.
+const SIDEBAR_SHARE: f32 = 0.24;
+
+/// First-run and reset layout: the viewport over the bottom dock on the left,
+/// and the outliner over the inspector in a column on the right, each group
+/// holding the registered windows whose default area it is.
 fn default_layout(world: &World) -> DockLayout {
     // Remote/debug windows live in the Remote Debug workspace, and unlisted
     // windows open per document, so keep them out of the default scene layout.
@@ -2342,16 +2346,13 @@ fn default_layout(world: &World) -> DockLayout {
     };
 
     DockLayout::row([
-        (0.15, group("left")),
         (
-            0.85,
-            DockLayout::row([
-                (
-                    0.71,
-                    DockLayout::column([(0.8, group("center")), (0.2, group("bottom_dock"))]),
-                ),
-                (0.29, group("right_sidebar")),
-            ]),
+            1.0 - SIDEBAR_SHARE,
+            DockLayout::column([(0.68, group("center")), (0.32, group("bottom_dock"))]),
+        ),
+        (
+            SIDEBAR_SHARE,
+            DockLayout::column([(0.32, group("left")), (0.68, group("right_sidebar"))]),
         ),
     ])
 }
@@ -2842,21 +2843,45 @@ mod preset_tree_tests {
         }
     }
 
-    /// A row nested in a row merges into it, so the default layout's sidebars
-    /// and middle column share one row.
+    /// The default layout is a row of two columns: the viewport over the
+    /// bottom dock, and the outliner over the inspector.
     #[test]
-    fn the_default_layout_builds_a_bevy_dock_with_one_row_of_three() {
+    fn the_default_layout_builds_a_bevy_dock_with_a_row_of_two_columns() {
         let (_, layout) = &built_in_layouts()[0];
-        let (tree, _) = layout.build_bevy().expect("a valid layout");
-        let root = tree.node(tree.root()).and_then(|node| node.as_split());
-        let root = root.expect("a split at the root");
-        assert_eq!(root.orientation(), ControlOrientation::Horizontal);
-        let sizes: Vec<f32> = root.children().iter().map(|child| child.size).collect();
-        let expected = [0.15, 0.85 * 0.71, 0.85 * 0.29];
-        for (size, expected) in sizes.iter().zip(expected) {
-            assert!((size - expected).abs() < 1e-5, "{sizes:?}");
+        let (tree, areas) = layout.build_bevy().expect("a valid layout");
+        let split = |node: DockNodeId| {
+            let split = tree.node(node).and_then(|node| node.as_split());
+            let split = split.expect("a split");
+            let sizes: Vec<f32> = split.children().iter().map(|child| child.size).collect();
+            let total: f32 = sizes.iter().sum();
+            let shares: Vec<f32> = sizes.iter().map(|size| size / total).collect();
+            (split.orientation(), shares)
+        };
+        let close = |shares: &[f32], expected: &[f32]| {
+            shares.len() == expected.len()
+                && (shares.iter().zip(expected)).all(|(share, want)| (share - want).abs() < 1e-5)
+        };
+        let column_of = |area: &str| {
+            areas
+                .get(area)
+                .and_then(|leaf| tree.parent_of(leaf))
+                .expect("a column")
+        };
+
+        let (orientation, shares) = split(tree.root());
+        assert_eq!(orientation, ControlOrientation::Horizontal);
+        assert!(close(&shares, &[0.76, 0.24]), "{shares:?}");
+        for (above, below, expected) in [
+            ("center", "bottom_dock", [0.68, 0.32]),
+            ("left", "right_sidebar", [0.32, 0.68]),
+        ] {
+            let column = column_of(above);
+            assert_eq!(column, column_of(below));
+            assert_eq!(tree.parent_of(column), Some(tree.root()));
+            let (orientation, shares) = split(column);
+            assert_eq!(orientation, ControlOrientation::Vertical);
+            assert!(close(&shares, &expected), "{above}: {shares:?}");
         }
-        assert_eq!(sizes.len(), 3);
     }
 }
 
