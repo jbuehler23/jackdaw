@@ -2324,21 +2324,6 @@ fn is_remote_window(id: &str) -> bool {
 /// default layout.
 const SIDEBAR_SHARE: f32 = 0.24;
 
-/// The narrowest the outliner and inspector column opens, in logical pixels.
-const SIDEBAR_MIN_WIDTH: f32 = 300.0;
-
-/// The share of the primary window the outliner and inspector column takes:
-/// [`SIDEBAR_SHARE`], widened to [`SIDEBAR_MIN_WIDTH`] in a narrow window.
-fn sidebar_share(world: &World) -> f32 {
-    let width = world
-        .try_query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
-        .and_then(|mut windows| windows.single(world).ok().map(Window::width))
-        .filter(|width| *width > 0.0);
-    width.map_or(SIDEBAR_SHARE, |width| {
-        (SIDEBAR_MIN_WIDTH / width).clamp(SIDEBAR_SHARE, 0.5)
-    })
-}
-
 /// First-run and reset layout: the viewport over the bottom dock on the left,
 /// and the outliner over the inspector in a column on the right, each group
 /// holding the registered windows whose default area it is.
@@ -2360,14 +2345,13 @@ fn default_layout(world: &World) -> DockLayout {
             .into()
     };
 
-    let sidebar = sidebar_share(world);
     DockLayout::row([
         (
-            1.0 - sidebar,
+            1.0 - SIDEBAR_SHARE,
             DockLayout::column([(0.68, group("center")), (0.32, group("bottom_dock"))]),
         ),
         (
-            sidebar,
+            SIDEBAR_SHARE,
             DockLayout::column([(0.32, group("left")), (0.68, group("right_sidebar"))]),
         ),
     ])
@@ -2646,14 +2630,7 @@ mod preset_tree_tests {
 
     #[test]
     fn the_default_layouts_give_the_inspector_room_at_1280_wide() {
-        let mut world = world_with_windows(&[]);
-        world.spawn((
-            Window {
-                resolution: bevy::window::WindowResolution::new(1280, 720),
-                ..default()
-            },
-            bevy::window::PrimaryWindow,
-        ));
+        let world = world_with_windows(&[]);
         for (name, layout) in [("default", default_layout(&world)), ("2d", two_d_layout())] {
             let inspector = area_width(&layout, 1280.0, "right_sidebar").expect("an inspector");
             assert!(

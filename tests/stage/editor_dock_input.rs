@@ -1425,3 +1425,30 @@ fn moving_a_tab_to_a_new_group_is_refused_for_an_unknown_edge_or_a_lone_tab() {
     app.update();
     assert_eq!(*app.world().resource::<LiveDock>(), before);
 }
+
+#[test]
+fn a_panel_with_no_split_along_the_asked_dimension_is_not_resized() {
+    let mut app = util::editor_test_app();
+    jackdaw::init_layout(app.world_mut());
+    let switched = app
+        .world_mut()
+        .operator("workspace.switch")
+        .param("name", "2D".to_string())
+        .call()
+        .expect("workspace.switch dispatches");
+    assert_eq!(switched, OperatorResult::Finished);
+    app.update();
+    let (before, _) = share_of(&app, "left");
+
+    let result = app
+        .world_mut()
+        .operator("window.resize_panel")
+        .param("window_id", "left".to_string())
+        .param("height", 300.0)
+        .call()
+        .expect("window.resize_panel dispatches");
+
+    assert_eq!(result, OperatorResult::Cancelled);
+    let (after, _) = share_of(&app, "left");
+    assert!((before - after).abs() < 1e-6, "{before} -> {after}");
+}
