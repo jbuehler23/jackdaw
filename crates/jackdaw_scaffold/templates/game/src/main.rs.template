@@ -16,8 +16,8 @@ fn main() -> AppExit {
 
     // When the editor plays the game inside its viewport it asks for a
     // windowless launch, and this swaps winit for a schedule runner that
-    // renders into the streamed image. Outside the editor it returns the
-    // plugin group untouched.
+    // renders into the streamed image. Outside the editor, and in a build
+    // without the `pie` feature, it returns the plugin group untouched.
     let default_plugins = jackdaw_runtime::maybe_windowless(default_plugins);
 
     App::new()

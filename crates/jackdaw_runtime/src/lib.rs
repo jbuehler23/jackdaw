@@ -100,6 +100,19 @@ mod served_scene;
 #[cfg(feature = "pie")]
 pub use pie_windowless::{maybe_windowless, windowless_requested};
 
+/// Returns the plugin group unchanged. A build without the `pie` feature
+/// never runs inside the editor's viewport, so it always opens its window.
+#[cfg(not(feature = "pie"))]
+pub fn maybe_windowless(plugins: impl bevy::app::PluginGroup) -> bevy::app::PluginGroupBuilder {
+    plugins.build()
+}
+
+/// False in a build without the `pie` feature.
+#[cfg(not(feature = "pie"))]
+pub fn windowless_requested() -> bool {
+    false
+}
+
 pub mod frame_work;
 #[cfg(feature = "render")]
 mod live_levels;
