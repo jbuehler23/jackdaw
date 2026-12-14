@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2024"
 authors = ["{{authors}}"]
 
-# jackdaw builds its editor artifacts in .jackdaw/ and edits this manifest
-# only when you change the project's modules; `cargo run` works with or
-# without the editor installed.
+# jackdaw puts the game it builds in .jackdaw/ and shares compiled
+# dependencies with your own builds in target/. It edits this manifest only
+# when you change the project's modules; `cargo run` works with or without
+# the editor installed.
 
 # Keeps this project out of any cargo workspace it was created inside.
 # Delete to join the surrounding workspace instead; its profiles must then move
@@ -15,7 +16,8 @@ authors = ["{{authors}}"]
 
 # Bevy and the runtime compile optimised so scenes load and run at a usable
 # speed; your own crate stays unoptimised so it rebuilds quickly. This costs a
-# few extra minutes on the very first build.
+# few extra minutes on the very first build. The editor builds with the same
+# settings, so its builds and yours reuse each other's dependencies.
 [profile.dev.package."*"]
 opt-level = 2
 debug = "line-tables-only"

@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1600,6 +1600,7 @@ pub(crate) fn spawn_game_build(
                         fresh,
                     } => {
                         p.artifacts_done = done;
+                        p.waiting_for_build_lock = false;
                         // Cached units still count toward progress but should
                         // not read as compiling in the header or the log.
                         if !fresh {
@@ -1608,6 +1609,7 @@ pub(crate) fn spawn_game_build(
                         }
                     }
                     crate::project_build::BuildEvent::Log(line) => {
+                        p.waiting_for_build_lock = false;
                         // Warnings about the SDK explain the compiler
                         // errors that follow, and a user watching the
                         // terminal rather than the build panel would
@@ -1615,6 +1617,11 @@ pub(crate) fn spawn_game_build(
                         if line.starts_with("warning:") || line.contains("is not usable") {
                             warn!("{line}");
                         }
+                        p.push_log(line);
+                    }
+                    crate::project_build::BuildEvent::WaitingForBuildLock(line) => {
+                        info!("{line}");
+                        p.waiting_for_build_lock = true;
                         p.push_log(line);
                     }
                 }
@@ -1627,6 +1634,9 @@ pub(crate) fn spawn_game_build(
             &cancelled,
             &mut report,
         );
+        if let Ok(mut p) = sink.lock() {
+            p.waiting_for_build_lock = false;
+        }
         match result {
             Ok(build) => {
                 if let Ok(mut p) = sink.lock() {
@@ -2441,8 +2451,7 @@ fn spawn_instance(
         None => root.clone(),
     };
 
-    let mut command = Command::new(binary);
-    crate::project_build::prepare_game_command(&mut command, binary);
+    let mut command = crate::project_build::game_command(binary, &root.join(".jackdaw"));
     command
         .current_dir(&cwd)
         .env_remove(EDITOR_REMOTE_PORT_ENV)
@@ -2668,6 +2677,7 @@ mod play_status_tests {
 #[cfg(test)]
 mod focus_tests {
     use super::*;
+    use std::process::Command;
 
     fn key(instance: u32) -> InstanceKey {
         InstanceKey {
@@ -2902,6 +2912,7 @@ mod control_outbox_tests {
     use jackdaw_pie_protocol::{connect, event::from_bytes};
 
     use super::*;
+    use std::process::Command;
 
     const LARGE: usize = 8 * 1024 * 1024;
     const GUARD: Duration = Duration::from_secs(30);
@@ -3497,6 +3508,7 @@ mod transport_tests {
     use jackdaw_pie_protocol::{connect, event::from_bytes};
 
     use super::*;
+    use std::process::Command;
 
     const GUARD: Duration = Duration::from_secs(30);
 
@@ -3729,6 +3741,7 @@ mod transport_tests {
 #[cfg(all(test, unix))]
 mod game_exit_tests {
     use super::*;
+    use std::process::Command;
 
     fn key() -> InstanceKey {
         InstanceKey {
