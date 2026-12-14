@@ -258,6 +258,11 @@ fn pin_project_at(
 
 /// The lockfile of the workspace `root` belongs to.
 pub(crate) fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
+    Ok(workspace_manifest(root)?.with_file_name("Cargo.lock"))
+}
+
+/// The root manifest of the workspace `root` belongs to.
+pub(crate) fn workspace_manifest(root: &Path) -> Result<PathBuf, String> {
     let output = user_toolchain_command("cargo")
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .current_dir(root)
@@ -266,8 +271,9 @@ pub(crate) fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    let manifest = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    Ok(manifest.with_file_name("Cargo.lock"))
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim(),
+    ))
 }
 
 #[cfg(test)]

@@ -1616,6 +1616,8 @@ pub fn plan_import_with_modules(
         ));
     }
 
+    notes.extend(plan_dependency_profile(&mut changes, &package_dir));
+
     // Lib target: an explicit [lib] or the conventional src/lib.rs.
     let has_lib = doc.get("lib").is_some() || package_dir.join("src/lib.rs").is_file();
     // The plugin the migration will declare. Not always `GamePlugin`: a
@@ -1840,6 +1842,93 @@ pub fn plan_import_with_modules(
         detected_modules,
         modules: selected_modules,
     })
+}
+
+/// Add the dependency profile settings a game build of `package_dir` would
+/// otherwise pass on cargo's command line to the manifest cargo reads
+/// profiles from, when `changes` already rewrites that manifest, so the
+/// editor's builds and the developer's share compiled dependencies. Returns
+/// the note to show, which names the settings to add by hand when the plan
+/// leaves that manifest alone.
+fn plan_dependency_profile(changes: &mut [ImportChange], package_dir: &Path) -> Option<String> {
+    let settings = jackdaw_project_build::missing_dependency_profile(package_dir);
+    if settings.is_empty() {
+        return None;
+    }
+    let manifest = jackdaw_project_build::profile_manifest(package_dir);
+    let added = planned_contents_mut(changes, &manifest).is_some_and(|contents| {
+        with_dependency_profile(contents, &settings)
+            .map(|updated| *contents = updated)
+            .is_some()
+    });
+    let lines: Vec<String> = settings
+        .iter()
+        .map(|setting| format!("{} = {}", setting.key(), setting.value().to_string().trim()))
+        .collect();
+    Some(if added {
+        format!(
+            "{} gets [profile.dev.package.\"*\"] {}, so the editor's builds and `cargo build` \
+             share compiled dependencies",
+            manifest.display(),
+            lines.join(", ")
+        )
+    } else {
+        format!(
+            "add {} under [profile.dev.package.\"*\"] in {} so the editor's builds and \
+             `cargo build` share compiled dependencies",
+            lines.join(" and "),
+            manifest.display()
+        )
+    })
+}
+
+/// The contents `changes` writes to `path`, if it writes it.
+fn planned_contents_mut<'a>(
+    changes: &'a mut [ImportChange],
+    path: &Path,
+) -> Option<&'a mut String> {
+    changes.iter_mut().find_map(|change| match change {
+        ImportChange::WriteFile {
+            path: written,
+            contents,
+            ..
+        } if written == path => Some(contents),
+        _ => None,
+    })
+}
+
+/// `manifest` with `settings` under `[profile.dev.package."*"]`, keeping any
+/// value already there. `None` when the manifest does not parse or holds
+/// the profile in a form that cannot take a table.
+fn with_dependency_profile(
+    manifest: &str,
+    settings: &[jackdaw_project_build::DependencyProfileSetting],
+) -> Option<String> {
+    let mut doc: DocumentMut = manifest.parse().ok()?;
+    let implicit = || {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        toml_edit::Item::Table(table)
+    };
+    let dependencies = doc
+        .entry("profile")
+        .or_insert_with(implicit)
+        .as_table_mut()?
+        .entry("dev")
+        .or_insert_with(implicit)
+        .as_table_mut()?
+        .entry("package")
+        .or_insert_with(implicit)
+        .as_table_mut()?
+        .entry("*")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()?;
+    for setting in settings {
+        if !dependencies.contains_key(setting.key()) {
+            dependencies.insert(setting.key(), toml_edit::Item::Value(setting.value()));
+        }
+    }
+    Some(doc.to_string())
 }
 
 /// Apply a previously reviewed import plan.
@@ -4263,6 +4352,105 @@ mod tests {
                 plan.notes
             );
         }
+    }
+
+    #[test]
+    fn a_new_game_carries_the_dependency_profile_the_editor_builds_with() {
+        let game = temp_dir("profile_new").join("my-game");
+        scaffold_new_project(&game, "my-game", TemplateKind::Game).unwrap();
+        assert!(jackdaw_project_build::missing_dependency_profile(&game).is_empty());
+        let _ = std::fs::remove_dir_all(game.parent().unwrap_or(&game));
+    }
+
+    #[test]
+    fn an_import_adds_the_dependency_profile_the_editor_builds_with() {
+        let root = bevy_game("import-profile", &with_bevy("bevy = \"0.20\"\n"));
+        assert!(!jackdaw_project_build::missing_dependency_profile(&root).is_empty());
+
+        let plan = plan_import_project(&root, None).unwrap();
+        let cargo = planned_contents(&plan, &root.join("Cargo.toml")).expect("Cargo.toml edit");
+        assert!(
+            cargo.contains("[profile.dev.package.\"*\"]\nopt-level = 2\n"),
+            "got:\n{cargo}"
+        );
+        assert!(
+            cargo.contains("jackdaw_runtime"),
+            "the runtime edit is kept"
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("share compiled dependencies")),
+            "{:?}",
+            plan.notes
+        );
+
+        apply_import_plan(&plan).unwrap();
+        assert!(jackdaw_project_build::missing_dependency_profile(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_import_leaves_a_dependency_profile_the_project_chose() {
+        let root = bevy_game(
+            "import-own-profile",
+            &with_bevy("bevy = \"0.20\"\n\n[profile.dev]\nopt-level = 1\n"),
+        );
+        let plan = plan_import_project(&root, None).unwrap();
+        let cargo = planned_contents(&plan, &root.join("Cargo.toml")).expect("Cargo.toml edit");
+        assert!(!cargo.contains("profile.dev.package"), "got:\n{cargo}");
+        assert!(
+            !plan
+                .notes
+                .iter()
+                .any(|note| note.contains("share compiled dependencies"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_import_that_leaves_the_manifest_alone_names_the_profile_to_add() {
+        let root = bevy_game(
+            "profile-note",
+            &with_bevy("bevy = \"0.20\"\njackdaw_runtime = \"0.19\"\n"),
+        );
+        let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            format!("{cargo}\n[features]\neditor = [\"jackdaw_runtime/pie\"]\n"),
+        )
+        .unwrap();
+        let plan = plan_import_project(&root, None).unwrap();
+        assert!(planned_contents(&plan, &root.join("Cargo.toml")).is_none());
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.starts_with("add opt-level = 2")),
+            "{:?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dependency_profile_is_added_beside_the_values_already_there() {
+        use jackdaw_project_build::DependencyProfileSetting::{LineTablesOnly, OptLevel};
+        let manifest = "[package]\nname = \"g\"\n\n[profile.dev.package.\"*\"]\ndebug = true\n";
+        let updated = with_dependency_profile(manifest, &[OptLevel, LineTablesOnly]).unwrap();
+        let doc: DocumentMut = updated.parse().unwrap();
+        let dependencies = &doc["profile"]["dev"]["package"]["*"];
+        assert_eq!(dependencies["opt-level"].as_integer(), Some(2));
+        assert_eq!(dependencies["debug"].as_bool(), Some(true));
+
+        let fresh = with_dependency_profile("[package]\nname = \"g\"\n", &[OptLevel]).unwrap();
+        assert!(
+            fresh.ends_with("[profile.dev.package.\"*\"]\nopt-level = 2\n"),
+            "got:\n{fresh}"
+        );
+        assert_eq!(
+            with_dependency_profile("profile = { dev = 1 }\n", &[OptLevel]),
+            None
+        );
     }
 
     #[test]

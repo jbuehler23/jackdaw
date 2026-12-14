@@ -560,8 +560,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         Err(code) => return code,
     };
     println!("jackdaw run: launching {}", root.display());
-    let mut command = std::process::Command::new(&binary);
-    jackdaw_project_build::prepare_game_command(&mut command, &binary);
+    let mut command = jackdaw_project_build::game_command(&binary, &root.join(".jackdaw"));
     match command
         .current_dir(&root)
         .env("BEVY_ASSET_ROOT", &root)
@@ -618,7 +617,7 @@ fn build_project(root: &Path, schema: SchemaNeed) -> Result<Option<PathBuf>, Exi
     // Both accounts of the build reach the reporter: rustc's diagnostics
     // parsed out of the JSON stream, and cargo's own stderr on a failure.
     let mut report = |event: BuildEvent| {
-        if let BuildEvent::Log(line) = event {
+        if let BuildEvent::Log(line) | BuildEvent::WaitingForBuildLock(line) = event {
             eprintln!("{line}");
         }
     };

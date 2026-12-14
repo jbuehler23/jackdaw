@@ -496,14 +496,17 @@ fn update_status_right(
 
     match &build_status.state {
         BuildState::Building { progress, .. } => {
-            let (current, done) = progress
+            let (current, done, waiting) = progress
                 .lock()
-                .map(|g| (g.current_crate.clone(), g.artifacts_done))
-                .unwrap_or((None, 0));
-            text.0 = match current {
-                Some(name) => format!("Compiling {name} ({done})"),
-                None => "Building project...".to_string(),
-            };
+                .map(|g| {
+                    (
+                        g.current_crate.clone(),
+                        g.artifacts_done,
+                        g.waiting_for_build_lock,
+                    )
+                })
+                .unwrap_or((None, 0, false));
+            text.0 = crate::build_panel::building_label(current, done, waiting);
             color.0 = jackdaw_feathers::tokens::TEXT_SECONDARY;
             return;
         }

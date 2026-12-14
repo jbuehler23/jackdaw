@@ -33,6 +33,9 @@ pub struct BuildProgress {
     /// Set to `true` once cargo exits (success or failure). The UI uses
     /// this to flip the bar to 100%.
     pub finished: bool,
+    /// Set while cargo waits for another cargo build of the project to
+    /// release the build directory.
+    pub waiting_for_build_lock: bool,
 }
 
 impl BuildProgress {

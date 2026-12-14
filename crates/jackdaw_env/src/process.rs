@@ -38,31 +38,47 @@ pub struct StderrCapture(Option<JoinHandle<Vec<u8>>>);
 impl StderrCapture {
     /// Start collecting `child`'s stderr, which must have been piped.
     pub fn take(child: &mut Child) -> Self {
-        Self::collect(child, false)
+        Self::collect(child, None)
     }
 
     /// As [`StderrCapture::take`], also passing each line on to this
     /// process's stderr as it arrives, so a terminal still shows the child's
     /// progress.
     pub fn echoed(child: &mut Child) -> Self {
-        Self::collect(child, true)
+        Self::collect(
+            child,
+            Some(Box::new(|line: &[u8]| {
+                let _ = std::io::stderr().write_all(line);
+            })),
+        )
     }
 
-    fn collect(child: &mut Child, echo: bool) -> Self {
+    /// As [`StderrCapture::take`], also handing each line to `on_line` as it
+    /// arrives, without its line ending.
+    pub fn watched(child: &mut Child, mut on_line: impl FnMut(&str) + Send + 'static) -> Self {
+        Self::collect(
+            child,
+            Some(Box::new(move |line: &[u8]| {
+                on_line(String::from_utf8_lossy(line).trim_end_matches(['\n', '\r']));
+            })),
+        )
+    }
+
+    fn collect(child: &mut Child, on_line: Option<Box<dyn FnMut(&[u8]) + Send>>) -> Self {
         Self(child.stderr.take().map(|pipe| {
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(pipe);
                 let mut buffer = Vec::new();
-                if !echo {
+                let Some(mut on_line) = on_line else {
                     let _ = reader.read_to_end(&mut buffer);
                     return buffer;
-                }
+                };
                 let mut line = Vec::new();
                 while reader
                     .read_until(b'\n', &mut line)
                     .is_ok_and(|read| read > 0)
                 {
-                    let _ = std::io::stderr().write_all(&line);
+                    on_line(&line);
                     buffer.append(&mut line);
                 }
                 buffer
@@ -116,6 +132,23 @@ mod tests {
             without_progress(stderr),
             "error: could not compile `my-game` (lib) due to 1 previous error"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watched_stderr_hands_over_each_line_and_keeps_them_all() {
+        let mut child = Command::new("sh")
+            .args(["-c", "echo one >&2; echo two >&2"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (send, seen) = std::sync::mpsc::channel();
+        let stderr = StderrCapture::watched(&mut child, move |line| {
+            let _ = send.send(line.to_string());
+        });
+        child.wait().unwrap();
+        assert_eq!(stderr.finish(), "one\ntwo");
+        assert_eq!(seen.iter().collect::<Vec<_>>(), ["one", "two"]);
     }
 
     #[test]
