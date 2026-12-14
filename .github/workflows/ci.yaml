@@ -497,6 +497,17 @@ jobs:
             echo "no tests/ directory in scaffolded ${{ matrix.template }}; skipping"
           fi
 
+      - name: Check the game without the play feature
+        if: matrix.template == 'game'
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          sed -i 's/, "pie"\]/]/' Cargo.toml
+          if grep -q '"pie"' Cargo.toml; then
+            echo "the pie feature is still in Cargo.toml"
+            exit 1
+          fi
+          cargo check --workspace --target-dir "$GITHUB_WORKSPACE/target" --features bevy/dynamic_linking
+
   # Run clippy lints.
   clippy:
     name: Clippy
