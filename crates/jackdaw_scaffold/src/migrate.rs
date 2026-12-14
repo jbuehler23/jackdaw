@@ -97,7 +97,7 @@ pub fn windowless_note() -> String {
 fn runtime_dependency_note() -> String {
     format!(
         "add the runtime: cargo add {} --features physics,pie",
-        jackdaw_project_build::build_source::build_source().cargo_add("jackdaw_runtime")
+        crate::project_jackdaw_source().cargo_add("jackdaw_runtime")
     )
 }
 
