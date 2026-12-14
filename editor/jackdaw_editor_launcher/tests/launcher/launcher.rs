@@ -660,6 +660,48 @@ fn a_bevy_feature_turned_off_on_the_new_project_page_is_left_out_of_the_manifest
 }
 
 #[test]
+fn a_module_whose_crates_turn_on_a_bevy_feature_locks_its_row() {
+    let mut app = launcher_app();
+    run(
+        &mut app,
+        "launcher.new_project",
+        &[("template", "3d".to_string().into())],
+    );
+    let set_file_watcher = |app: &mut App| {
+        app.world_mut()
+            .operator("launcher.new_project_bevy_feature")
+            .param("feature", "file_watcher")
+            .param("enabled", true)
+            .call()
+            .expect("the operator runs")
+    };
+    assert!(matches!(
+        set_file_watcher(&mut app),
+        OperatorResult::Finished
+    ));
+    run(
+        &mut app,
+        "launcher.new_project_bevy_feature",
+        &[
+            ("feature", "file_watcher".to_string().into()),
+            ("enabled", false.into()),
+        ],
+    );
+    run(
+        &mut app,
+        "launcher.new_project_module",
+        &[
+            ("id", "multiplayer".to_string().into()),
+            ("enabled", true.into()),
+        ],
+    );
+    assert!(
+        matches!(set_file_watcher(&mut app), OperatorResult::Cancelled),
+        "the multiplayer crate turns file_watcher on, so its row is locked"
+    );
+}
+
+#[test]
 fn bevy_features_are_left_to_another_editor_chosen_for_the_project() {
     use jackdaw_project_build::bevy_features::BevyFeatures;
 

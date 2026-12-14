@@ -163,7 +163,7 @@ pub fn answer_dialog(commands: &mut Commands, dialog: Entity, choice: DialogChoi
 
 /// A footer button, and the answer pressing it gives.
 #[derive(Component, Clone)]
-struct DialogButton(DialogChoice);
+pub struct DialogButton(pub DialogChoice);
 
 #[derive(Component, Default, Clone)]
 struct DialogCloseButton;

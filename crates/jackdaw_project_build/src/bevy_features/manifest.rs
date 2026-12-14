@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -184,16 +183,6 @@ impl BevyManifest {
         }
     }
 
-    /// When the lockfile beside the manifest or its workspace last changed.
-    pub fn lockfile_modified(&self) -> Option<SystemTime> {
-        self.path
-            .ancestors()
-            .skip(1)
-            .map(|dir| dir.join("Cargo.lock"))
-            .find(|lock| lock.is_file())
-            .and_then(|lock| std::fs::metadata(lock).ok()?.modified().ok())
-    }
-
     /// The Bevy features the manifest asks for.
     pub fn features(&self) -> Result<BevyFeatures, BevyFeaturesError> {
         let doc = parse(&self.text)?;
@@ -223,17 +212,31 @@ impl BevyManifest {
         {
             return Err(BevyFeaturesError::Changed(path.clone()));
         }
+        refuse_link(&self.path)?;
+        if let Some(Inherited::At { path, .. }) = &self.inherited {
+            refuse_link(path)?;
+        }
         let mut doc = parse(&self.text)?;
         let key = self.key.as_str();
         let Some(inherited) = &self.inherited else {
             set_entry(&mut doc["dependencies"][key], wanted)?;
-            return replace_if_changed(&self.path, &self.text, &doc.to_string());
+            return replace(&self.path, &self.text, &doc.to_string());
         };
         let member = member_features(&doc["dependencies"][key])?;
+        let mut workspace = match inherited {
+            Inherited::Here => doc.clone(),
+            Inherited::At { text, .. } => parse(text)?,
+        };
+        let shared_now = entry_features(workspace_entry(&workspace, key)?)?.features;
         let kept: BTreeSet<String> = member.intersection(&wanted.features).cloned().collect();
         let shared = BevyFeatures {
             default_features: wanted.default_features,
-            features: wanted.features.difference(&kept).cloned().collect(),
+            features: wanted
+                .features
+                .iter()
+                .filter(|name| shared_now.contains(*name) || !member.contains(*name))
+                .cloned()
+                .collect(),
         };
         if let Some(entry) = doc["dependencies"][key].as_table_like_mut() {
             set_features(entry, &kept);
@@ -241,15 +244,32 @@ impl BevyManifest {
         match inherited {
             Inherited::Here => {
                 set_entry(workspace_entry_mut(&mut doc, key)?, &shared)?;
-                replace_if_changed(&self.path, &self.text, &doc.to_string())
+                replace(&self.path, &self.text, &doc.to_string())
             }
             Inherited::At { path, text } => {
-                let mut workspace = parse(text)?;
                 set_entry(workspace_entry_mut(&mut workspace, key)?, &shared)?;
-                let workspace_text = workspace.to_string();
-                let member_text = doc.to_string();
-                replace_if_changed(path, text, &workspace_text)?;
-                replace_if_changed(&self.path, &self.text, &member_text)
+                let workspace_change = stage(path, text, &workspace.to_string())?;
+                let member_change = match stage(&self.path, &self.text, &doc.to_string()) {
+                    Ok(change) => change,
+                    Err(error) => {
+                        discard(workspace_change);
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = commit(workspace_change) {
+                    discard(member_change);
+                    return Err(error);
+                }
+                if let Err(error) = commit(member_change) {
+                    let restored = replace(path, "", text).is_ok();
+                    let detail = if restored {
+                        format!("{error}; {} was put back as it was", path.display())
+                    } else {
+                        format!("{error}; {} could not be put back", path.display())
+                    };
+                    return Err(BevyFeaturesError::Io(detail));
+                }
+                Ok(())
             }
         }
     }
@@ -298,11 +318,28 @@ fn parse(text: &str) -> Result<DocumentMut, BevyFeaturesError> {
         .map_err(|error| BevyFeaturesError::Parse(error.to_string()))
 }
 
-/// Replace the file at `path` with `after` through a file beside it, so a
-/// reader never sees half of it.
-fn replace_if_changed(path: &Path, before: &str, after: &str) -> Result<(), BevyFeaturesError> {
+fn refuse_link(path: &Path) -> Result<(), BevyFeaturesError> {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    if is_link {
+        return Err(BevyFeaturesError::Unsupported(format!(
+            "{} is a symbolic link",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// A file written beside `path`, waiting to replace it.
+struct Staged {
+    path: PathBuf,
+    temporary: PathBuf,
+}
+
+/// Write `after` beside `path` with `path`'s permissions, unless it is
+/// `before` already.
+fn stage(path: &Path, before: &str, after: &str) -> Result<Option<Staged>, BevyFeaturesError> {
     if after == before {
-        return Ok(());
+        return Ok(None);
     }
     let io = |error: std::io::Error| BevyFeaturesError::Io(format!("{}: {error}", path.display()));
     let name = path
@@ -310,12 +347,44 @@ fn replace_if_changed(path: &Path, before: &str, after: &str) -> Result<(), Bevy
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temporary = path.with_file_name(format!(".{name}.jackdaw-write"));
-    std::fs::write(&temporary, after).map_err(io)?;
-    if let Err(error) = std::fs::rename(&temporary, path) {
+    let written = std::fs::write(&temporary, after).and_then(|()| {
+        let permissions = std::fs::metadata(path)?.permissions();
+        std::fs::set_permissions(&temporary, permissions)
+    });
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
         return Err(io(error));
     }
+    Ok(Some(Staged {
+        path: path.to_path_buf(),
+        temporary,
+    }))
+}
+
+fn commit(staged: Option<Staged>) -> Result<(), BevyFeaturesError> {
+    let Some(staged) = staged else {
+        return Ok(());
+    };
+    if let Err(error) = std::fs::rename(&staged.temporary, &staged.path) {
+        let _ = std::fs::remove_file(&staged.temporary);
+        return Err(BevyFeaturesError::Io(format!(
+            "{}: {error}",
+            staged.path.display()
+        )));
+    }
     Ok(())
+}
+
+fn discard(staged: Option<Staged>) {
+    if let Some(staged) = staged {
+        let _ = std::fs::remove_file(&staged.temporary);
+    }
+}
+
+/// Replace the file at `path` with `after` through a file beside it, so a
+/// reader never sees half of it.
+fn replace(path: &Path, before: &str, after: &str) -> Result<(), BevyFeaturesError> {
+    commit(stage(path, before, after)?)
 }
 
 /// Whether the dependency `key` with entry `item` is Bevy itself.
@@ -503,6 +572,7 @@ fn set_entry(entry: &mut Item, wanted: &BevyFeatures) -> Result<(), BevyFeatures
         BevyFeaturesError::Unsupported("bevy's entry is neither a version nor a table".to_string())
     })?;
     match (wanted.default_features, default_key(table)) {
+        (true, Some(key)) if table.get(key).and_then(Item::as_bool) == Some(true) => {}
         (true, Some(key)) => {
             table.remove(key);
         }
@@ -829,5 +899,74 @@ mod tests {
             changed.contains("branch = \"main\", default-features = false, features = [\"3d\"] }"),
             "{changed}"
         );
+    }
+
+    #[test]
+    fn saving_unchanged_features_keeps_an_explicit_default_features_true() {
+        let text = format!(
+            "{PACKAGE}[dependencies]\nbevy = {{ version = \"0.20\", default-features = true, features = [\"file_watcher\"] }}\n"
+        );
+        let dir = project(&text);
+        let read = BevyManifest::load(&manifest(&dir)).unwrap();
+        read.write(&read.features().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(manifest(&dir)).unwrap(), text);
+    }
+
+    #[test]
+    fn saving_unchanged_features_keeps_one_listed_by_both_member_and_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = "[workspace]\nmembers = [\"game\"]\n\n[workspace.dependencies]\nbevy = { version = \"0.20\", features = [\"2d\", \"dynamic_linking\"] }\n";
+        std::fs::write(dir.path().join("Cargo.toml"), workspace).unwrap();
+        std::fs::create_dir_all(dir.path().join("game")).unwrap();
+        let member_path = dir.path().join("game/Cargo.toml");
+        let member = format!(
+            "{PACKAGE}[dependencies]\nbevy = {{ workspace = true, features = [\"dynamic_linking\"] }}\n"
+        );
+        std::fs::write(&member_path, &member).unwrap();
+
+        let read = BevyManifest::load(&member_path).unwrap();
+        read.write(&read.features().unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap(),
+            workspace
+        );
+        assert_eq!(std::fs::read_to_string(&member_path).unwrap(), member);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_is_a_symbolic_link_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.toml");
+        let text = format!("{PACKAGE}[dependencies]\nbevy = \"0.20\"\n");
+        std::fs::write(&target, &text).unwrap();
+        std::os::unix::fs::symlink(&target, manifest_in(dir.path())).unwrap();
+        let error = write_manifest(&manifest_in(dir.path()), &only(&["2d"])).unwrap_err();
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+        assert!(
+            std::fs::symlink_metadata(manifest_in(dir.path()))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_written_manifest_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = project(&format!("{PACKAGE}[dependencies]\nbevy = \"0.20\"\n"));
+        std::fs::set_permissions(manifest(&dir), std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_manifest(&manifest(&dir), &only(&["2d"])).unwrap();
+        let mode = std::fs::metadata(manifest(&dir))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+
+    fn manifest_in(dir: &Path) -> PathBuf {
+        dir.join("Cargo.toml")
     }
 }

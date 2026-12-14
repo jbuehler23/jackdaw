@@ -50,6 +50,7 @@ impl NewProjectRegion {
             Self::BevyFeatures => {
                 before.template != now.template
                     || before.editor != now.editor
+                    || before.modules != now.modules
                     || before.bevy_features != now.bevy_features
                     || before.bevy_features_open != now.bevy_features_open
             }
@@ -407,7 +408,7 @@ fn bevy_features(form: &NewProjectForm) -> impl Scene {
                 tokens::TEXT_SECONDARY,
             )));
         } else {
-            let catalog = BevyCatalog::new_game();
+            let catalog = BevyCatalog::new_game(&form.modules);
             for group in bevy_features::groups(&catalog) {
                 body.push(ui::boxed(bevy_feature_row(form, group, &catalog)));
             }
@@ -420,7 +421,8 @@ fn bevy_features(form: &NewProjectForm) -> impl Scene {
     let summary = if form.editor.is_some() {
         String::new()
     } else {
-        form.bevy_features.describe(&BevyCatalog::new_game())
+        form.bevy_features
+            .describe(&BevyCatalog::new_game(&form.modules))
     };
     bsn! {
         BevyFeaturesSection
@@ -602,7 +604,8 @@ pub fn will_write(launcher: &Launcher, form: &NewProjectForm) -> Vec<String> {
     } else {
         format!(
             "bevy {bevy} ({})",
-            form.bevy_features.describe(&BevyCatalog::new_game())
+            form.bevy_features
+                .describe(&BevyCatalog::new_game(&form.modules))
         )
     };
     let mut crates = vec![bevy, format!("jackdaw_runtime {}", version_label(&version))];

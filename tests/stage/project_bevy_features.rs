@@ -10,12 +10,14 @@ use bevy::prelude::*;
 use bevy::ui::{Checked, InteractionDisabled};
 use jackdaw::project::{ProjectConfig, ProjectRoot};
 use jackdaw::project_bevy_features::{
-    BevyCatalogCache, BevyFeatureToggle, BevyFeaturesDialog, CatalogState,
+    BevyFeatureToggle, BevyFeaturesDialog, BevyFeaturesReader, CatalogState,
 };
 use jackdaw_api::prelude::*;
-use jackdaw_feathers::dialog::{DialogChoice, EditorDialog, OpenDialogEvent, answer_dialog};
+use jackdaw_feathers::dialog::{
+    DialogButton, DialogChoice, EditorDialog, OpenDialogEvent, answer_dialog,
+};
 use jackdaw_project_build::bevy_features::{
-    BevyCatalog, BevyFeatures, BevyManifest, CachedCatalog, read_manifest,
+    BevyCatalog, BevyFeatures, BevyFeaturesError, BevyManifest, ProjectBevy, read_manifest,
 };
 
 use crate::util::{self, OperatorResultExt as _};
@@ -70,14 +72,54 @@ fn catalog(forced: &[&str]) -> BevyCatalog {
         )
     })
     .collect();
-    BevyCatalog::new(table, forced.iter().map(ToString::to_string))
+    BevyCatalog::new(
+        table,
+        BTreeMap::new(),
+        forced.iter().map(ToString::to_string),
+    )
 }
 
-/// Make `catalog` the one the editor already read for the project at `root`.
-fn known(app: &mut App, root: &Path, catalog: BevyCatalog) {
-    let manifest = BevyManifest::load(&root.join("Cargo.toml")).expect("the manifest reads");
-    let cached = CachedCatalog::new(root, &manifest, catalog).expect("the catalog caches");
-    app.world_mut().resource_mut::<BevyCatalogCache>().0 = Some(cached);
+fn read_with(root: &Path, catalog: Result<BevyCatalog, BevyFeaturesError>) -> ProjectBevy {
+    ProjectBevy {
+        manifest: BevyManifest::for_project(root),
+        catalog,
+    }
+}
+
+/// A Bevy whose other crates turn on glTF loading and audio.
+fn read_locking_gltf(root: &Path) -> ProjectBevy {
+    read_with(root, Ok(catalog(&["bevy_gltf", "bevy_audio"])))
+}
+
+/// A Bevy nothing else in the graph turns anything on in.
+fn read_free(root: &Path) -> ProjectBevy {
+    read_with(root, Ok(catalog(&[])))
+}
+
+fn read_failing(root: &Path) -> ProjectBevy {
+    read_with(
+        root,
+        Err(BevyFeaturesError::Metadata(
+            "the project has no Cargo.lock yet".to_string(),
+        )),
+    )
+}
+
+/// Make the dialog read projects with `read`.
+fn reading(app: &mut App, read: fn(&Path) -> ProjectBevy) {
+    app.world_mut().insert_resource(BevyFeaturesReader(read));
+}
+
+fn save_disabled(app: &mut App) -> bool {
+    let saves: Vec<bool> = app
+        .world_mut()
+        .query::<(&DialogButton, Has<InteractionDisabled>)>()
+        .iter(app.world())
+        .filter(|(button, _)| button.0 == DialogChoice::Action)
+        .map(|(_, disabled)| disabled)
+        .collect();
+    assert!(!saves.is_empty(), "the dialog has a Save button");
+    saves.into_iter().all(|disabled| disabled)
 }
 
 /// Each listed feature's checkbox: whether it is ticked and whether it is
@@ -98,6 +140,12 @@ fn texts(app: &mut App) -> Vec<String> {
         .collect()
 }
 
+fn dialog_read(app: &mut App) -> bool {
+    app.world()
+        .get_resource::<BevyFeaturesDialog>()
+        .is_some_and(|dialog| dialog.dialog.is_some() && dialog.catalog != CatalogState::Reading)
+}
+
 fn show_dialog(app: &mut App) {
     app.world_mut()
         .operator("project.bevy_features")
@@ -108,13 +156,10 @@ fn show_dialog(app: &mut App) {
         app,
         "the Bevy features dialog to read the project",
         Duration::from_secs(60),
-        |app| {
-            app.world()
-                .get_resource::<BevyFeaturesDialog>()
-                .is_some_and(|dialog| dialog.catalog != CatalogState::Reading)
-                && !toggles(app).is_empty()
-        },
+        dialog_read,
     );
+    app.update();
+    app.update();
 }
 
 fn dialog_entity(app: &mut App) -> Entity {
@@ -144,7 +189,7 @@ fn the_dialog_ticks_what_the_manifest_asks_for_and_locks_what_the_graph_turns_on
     let dir = project();
     let mut app = util::editor_test_app();
     open(&mut app, dir.path());
-    known(&mut app, dir.path(), catalog(&["bevy_gltf", "bevy_audio"]));
+    reading(&mut app, read_locking_gltf);
     show_dialog(&mut app);
 
     let dialog = app.world().resource::<BevyFeaturesDialog>();
@@ -170,7 +215,7 @@ fn a_feature_nothing_else_turns_on_can_be_ticked() {
     let dir = project();
     let mut app = util::editor_test_app();
     open(&mut app, dir.path());
-    known(&mut app, dir.path(), catalog(&[]));
+    reading(&mut app, read_free);
     show_dialog(&mut app);
 
     let shown = toggles(&mut app);
@@ -223,7 +268,8 @@ fn a_feature_the_projects_bevy_lacks_is_refused() {
     let manifest = dir.path().join("Cargo.toml");
     let mut app = util::editor_test_app();
     open(&mut app, dir.path());
-    known(&mut app, dir.path(), catalog(&[]));
+    reading(&mut app, read_free);
+    show_dialog(&mut app);
 
     app.world_mut()
         .operator("project.set_bevy_features")
@@ -258,12 +304,12 @@ fn a_manifest_shape_it_cannot_edit_is_left_alone() {
 }
 
 #[test]
-fn a_save_refused_because_the_file_changed_keeps_the_dialog_and_the_choice() {
+fn a_save_refused_because_the_file_changed_reads_it_again_and_keeps_the_choice() {
     let dir = project();
     let manifest = dir.path().join("Cargo.toml");
     let mut app = util::editor_test_app();
     open(&mut app, dir.path());
-    known(&mut app, dir.path(), catalog(&[]));
+    reading(&mut app, read_free);
     show_dialog(&mut app);
 
     app.world_mut().resource_mut::<BevyFeaturesDialog>().chosen = Some(only(&["3d"]));
@@ -274,14 +320,9 @@ fn a_save_refused_because_the_file_changed_keeps_the_dialog_and_the_choice() {
 
     util::update_until(
         &mut app,
-        "the dialog to come back with the error",
+        "the dialog to come back with the file read again",
         Duration::from_secs(30),
-        |app| {
-            app.world()
-                .get_resource::<BevyFeaturesDialog>()
-                .is_some_and(|dialog| dialog.dialog.is_some())
-                && !toggles(app).is_empty()
-        },
+        |app| dialog_read(app) && !toggles(app).is_empty(),
     );
     assert_ne!(dialog_entity(&mut app), first);
     let dialog = app.world().resource::<BevyFeaturesDialog>();
@@ -293,6 +334,101 @@ fn a_save_refused_because_the_file_changed_keeps_the_dialog_and_the_choice() {
         std::fs::read_to_string(&manifest).expect("manifest"),
         edited
     );
+
+    app.update();
+    answer(&mut app, DialogChoice::Action);
+    assert!(app.world().get_resource::<BevyFeaturesDialog>().is_none());
+    assert_eq!(
+        read_manifest(&manifest).expect("the manifest reads"),
+        only(&["3d"])
+    );
+    let text = std::fs::read_to_string(&manifest).expect("manifest");
+    assert!(text.contains("rand = \"0.9\""), "{text}");
+}
+
+#[test]
+fn a_failed_save_for_a_project_no_longer_open_does_not_reopen() {
+    let dir = project();
+    let other = project();
+    let manifest = dir.path().join("Cargo.toml");
+    let mut app = util::editor_test_app();
+    open(&mut app, dir.path());
+    reading(&mut app, read_free);
+    show_dialog(&mut app);
+
+    std::fs::write(&manifest, format!("{MANIFEST}rand = \"0.9\"\n")).expect("manifest");
+    let dialog = dialog_entity(&mut app);
+    let mut commands = app.world_mut().commands();
+    answer_dialog(&mut commands, dialog, DialogChoice::Action);
+    app.world_mut().flush();
+    open(&mut app, other.path());
+    for _ in 0..10 {
+        app.update();
+    }
+    assert!(app.world().get_resource::<BevyFeaturesDialog>().is_none());
+    let dialogs = app
+        .world_mut()
+        .query_filtered::<(), With<EditorDialog>>()
+        .iter(app.world())
+        .count();
+    assert_eq!(dialogs, 0, "no dialog came back");
+    assert_eq!(
+        read_manifest(&other.path().join("Cargo.toml")).expect("the manifest reads"),
+        only(&["2d", "ui"]),
+        "the other project is left alone"
+    );
+}
+
+#[test]
+fn a_bevy_that_cannot_be_read_shows_why_and_saves_nothing() {
+    let dir = project();
+    let manifest = dir.path().join("Cargo.toml");
+    let mut app = util::editor_test_app();
+    open(&mut app, dir.path());
+    reading(&mut app, read_failing);
+    app.world_mut()
+        .operator("project.bevy_features")
+        .call()
+        .expect("project.bevy_features dispatches")
+        .assert_finished();
+    util::update_until(
+        &mut app,
+        "the Bevy features dialog to read the project",
+        Duration::from_secs(30),
+        dialog_read,
+    );
+    app.update();
+    app.update();
+
+    assert!(toggles(&mut app).is_empty(), "no feature can be changed");
+    assert!(
+        texts(&mut app)
+            .iter()
+            .any(|text| text.contains("the project has no Cargo.lock yet")),
+        "the reason is shown"
+    );
+    assert!(save_disabled(&mut app), "Save is disabled");
+    app.world_mut()
+        .operator("project.set_bevy_features")
+        .param("features", "3d".to_string())
+        .param("default_features", false)
+        .call()
+        .expect("project.set_bevy_features dispatches")
+        .assert_cancelled();
+    let error = app
+        .world()
+        .resource::<BevyFeaturesDialog>()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        error.contains("the project has no Cargo.lock yet"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&manifest).expect("manifest"),
+        MANIFEST
+    );
 }
 
 #[test]
@@ -300,7 +436,7 @@ fn another_open_dialog_is_left_alone_and_bevy_features_opens_after_it() {
     let dir = project();
     let mut app = util::editor_test_app();
     open(&mut app, dir.path());
-    known(&mut app, dir.path(), catalog(&[]));
+    reading(&mut app, read_free);
     app.world_mut()
         .trigger(OpenDialogEvent::new("Something else", "OK"));
     for _ in 0..3 {

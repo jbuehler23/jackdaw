@@ -5035,24 +5035,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dest);
     }
 
-    /// The New Project page's picture of a new game's Bevy, checked against
-    /// the declarations of the crates a scaffolded game depends on.
-    #[test]
-    fn the_new_game_bevy_snapshot_matches_the_workspace() {
-        use jackdaw_project_build::bevy_features::{BevyCatalog, DependencyRequest};
+    /// The crates a game scaffolded with `modules` and `starter` depends on,
+    /// with the features it asks of each.
+    fn scaffolded_requests(
+        modules: &ModuleSet,
+        starter: StarterScene,
+    ) -> Vec<jackdaw_project_build::bevy_features::DependencyRequest> {
         let dest = temp_dir("bevy_snapshot");
-        scaffold_new_project(&dest, "snapshot-game", TemplateKind::Game).unwrap();
+        let _ = std::fs::remove_dir_all(&dest);
+        scaffold_new_project_with(&dest, "snapshot-game", TemplateKind::Game, modules).unwrap();
+        write_starter_scene(&dest, starter).unwrap();
         let manifest = std::fs::read_to_string(dest.join("Cargo.toml")).unwrap();
         let _ = std::fs::remove_dir_all(&dest);
         let doc = manifest.parse::<toml_edit::DocumentMut>().unwrap();
         let deps = doc["dependencies"].as_table_like().unwrap();
-        let requests: Vec<DependencyRequest> = deps
-            .iter()
+        deps.iter()
             .filter(|(key, _)| *key != "bevy")
             .map(|(key, item)| {
                 let table = item.as_table_like();
                 let get = |field: &str| table.and_then(|table| table.get(field));
-                DependencyRequest {
+                jackdaw_project_build::bevy_features::DependencyRequest {
                     name: get("package")
                         .and_then(toml_edit::Item::as_str)
                         .unwrap_or(key)
@@ -5070,8 +5072,15 @@ mod tests {
                         .unwrap_or(true),
                 }
             })
-            .collect();
+            .collect()
+    }
 
+    /// The New Project page's picture of a new game's Bevy, checked against
+    /// the declarations of the crates a game scaffolded from each template
+    /// and with each module depends on, and against Bevy's feature tables.
+    #[test]
+    fn the_new_game_bevy_snapshot_matches_the_workspace() {
+        use jackdaw_project_build::bevy_features::BevyCatalog;
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let output = std::process::Command::new(
             std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()),
@@ -5086,20 +5095,56 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let json = String::from_utf8_lossy(&output.stdout);
-        let actual = BevyCatalog::for_dependencies(&json, &requests).unwrap();
-        let snapshot = BevyCatalog::new_game();
+        let catalog = ModuleCatalog::builtin();
+        let defaults = catalog.defaults();
 
-        assert_eq!(
-            snapshot.forced(),
-            actual.forced(),
-            "the crates a new game depends on turn on other Bevy features than the snapshot lists"
-        );
-        for name in snapshot.names().chain(["default"]) {
+        let mut cases: Vec<(ModuleSet, StarterScene)> = [
+            StarterScene::ThreeD,
+            StarterScene::TwoD,
+            StarterScene::Empty,
+        ]
+        .into_iter()
+        .map(|starter| (defaults.clone(), starter))
+        .collect();
+        for module in catalog.modules() {
+            if catalog.unavailable(&module.id).is_none() {
+                let mut modules = defaults.clone();
+                modules.insert(module.id.clone());
+                cases.push((catalog.complete(modules), StarterScene::ThreeD));
+            }
+        }
+        for (modules, starter) in cases {
+            let requests = scaffolded_requests(&modules, starter);
+            let actual = BevyCatalog::for_dependencies(&json, &requests).unwrap();
+            let snapshot = BevyCatalog::new_game(&modules);
             assert_eq!(
-                snapshot.includes(name),
-                actual.includes(name),
-                "Bevy's `{name}` differs from the snapshot"
+                snapshot.forced(),
+                actual.forced(),
+                "a new game with {modules:?} and {starter:?} turns on other Bevy features than the snapshot lists"
             );
+            let (facade, internal) = snapshot.tables();
+            let (actual_facade, actual_internal) = actual.tables();
+            for (name, entries) in facade {
+                assert_eq!(
+                    Some(entries),
+                    actual_facade.get(name),
+                    "bevy's `{name}` differs from the snapshot"
+                );
+            }
+            for (name, entries) in internal {
+                assert_eq!(
+                    Some(entries),
+                    actual_internal.get(name),
+                    "bevy_internal's `{name}` differs from the snapshot"
+                );
+            }
+            for name in snapshot.names().chain(["default"]) {
+                assert_eq!(
+                    snapshot.includes(name),
+                    actual.includes(name),
+                    "what `{name}` turns on differs from the snapshot"
+                );
+            }
         }
     }
 }

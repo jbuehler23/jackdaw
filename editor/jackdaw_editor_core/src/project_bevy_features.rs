@@ -17,29 +17,31 @@ use bevy::{
 };
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::dialog::{
-    DialogActionEvent, DialogChildrenSlot, DialogChoices, DialogDismissEvent,
-    DialogSecondaryActionEvent, EditorDialog, OpenDialogEvent,
+    DialogActionEvent, DialogButton, DialogChildrenSlot, DialogChoice, DialogChoices,
+    DialogDismissEvent, DialogSecondaryActionEvent, EditorDialog, OpenDialogEvent,
 };
 use jackdaw_feathers::tokens;
 use jackdaw_feathers::utils::set_marker_if_alive;
 use jackdaw_project_build::bevy_features::{
-    self, BevyCatalog, BevyFeatures, BevyFeaturesError, BevyManifest, CachedCatalog, FeatureGroup,
-    ProjectBevy,
+    self, BevyCatalog, BevyFeatures, BevyFeaturesError, BevyManifest, FeatureGroup, ProjectBevy,
 };
 
 const DIALOG_TITLE: &str = "Bevy Features";
+
+const REREAD_NOTE: &str = "Cargo.toml changed on disk, so it was read again with your choice kept. Save again to write it.";
 
 pub struct ProjectBevyFeaturesPlugin;
 
 impl Plugin for ProjectBevyFeaturesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BevyCatalogCache>()
+        app.init_resource::<BevyFeaturesReader>()
             .add_systems(
                 Update,
                 (
                     bind_dialog.run_if(dialog_wanted),
                     finish_reading.run_if(resource_exists::<BevyFeaturesReading>),
                     reopen_after_failed_save.run_if(resource_exists::<BevyFeaturesDialog>),
+                    sync_save_buttons.run_if(resource_exists::<BevyFeaturesDialog>),
                 ),
             )
             .add_observer(open_dialog)
@@ -69,10 +71,16 @@ pub struct OpenBevyFeaturesEvent {
     pub root: PathBuf,
 }
 
-/// The last catalog read, reused while the project's manifests and lockfile
-/// stay as they were.
-#[derive(Resource, Default)]
-pub struct BevyCatalogCache(pub Option<CachedCatalog>);
+/// How the dialog reads a project's manifest and its Bevy's features, off
+/// the main thread. [`ProjectBevy::load`] unless replaced.
+#[derive(Resource, Clone, Copy)]
+pub struct BevyFeaturesReader(pub fn(&Path) -> ProjectBevy);
+
+impl Default for BevyFeaturesReader {
+    fn default() -> Self {
+        Self(ProjectBevy::load)
+    }
+}
 
 /// A Bevy Features dialog asked for and not yet up.
 #[derive(Resource)]
@@ -110,15 +118,26 @@ pub struct BevyFeaturesDialog {
     /// Why the last save did not happen.
     pub error: Option<String>,
     reopen: bool,
-    new_game: BevyCatalog,
+    /// Read the project again on reopening, keeping `chosen`.
+    reread: bool,
+    keep_choice: bool,
 }
 
-/// The catalog rows are drawn from: the project's, or a new game's until the
-/// project's is known.
-fn shown<'a>(catalog: &'a CatalogState, new_game: &'a BevyCatalog) -> &'a BevyCatalog {
-    match catalog {
-        CatalogState::Ready(catalog) => catalog,
-        CatalogState::Reading | CatalogState::Failed(_) => new_game,
+impl BevyFeaturesDialog {
+    /// Why the choice cannot be saved now, if it cannot.
+    fn unsaveable(&self) -> Option<String> {
+        match &self.catalog {
+            CatalogState::Reading => {
+                return Some("the project's Bevy features are still being read".to_string());
+            }
+            CatalogState::Failed(reason) => return Some(reason.clone()),
+            CatalogState::Ready(_) => {}
+        }
+        match &self.manifest {
+            Some(Ok(_)) => None,
+            Some(Err(error)) => Some(error.clone()),
+            None => Some("the project's Cargo.toml is still being read".to_string()),
+        }
     }
 }
 
@@ -167,7 +186,8 @@ pub fn project_bevy_features(
     writes_disk = true,
     label = "Set Bevy Features",
     description = "Set the Bevy features the project's game asks for in its Cargo.toml. The \
-                   game uses them from its next build.",
+                   game uses them from its next build. While the Bevy Features dialog is open, \
+                   names its Bevy lacks are refused.",
     allows_undo = false,
     params(
         features(
@@ -181,7 +201,6 @@ pub fn project_set_bevy_features(
     params: In<OperatorParameters>,
     project: Option<Res<crate::project::ProjectRoot>>,
     dialog: Option<ResMut<BevyFeaturesDialog>>,
-    cache: Res<BevyCatalogCache>,
     mut commands: Commands,
 ) -> OperatorResult {
     let Some(project) = project else {
@@ -202,19 +221,14 @@ pub fn project_set_bevy_features(
     };
     let root = &project.root;
     let mut dialog = dialog.filter(|dialog| dialog.root == *root);
-    let read = dialog
-        .as_ref()
-        .and_then(|dialog| dialog.manifest.as_ref())
-        .and_then(|manifest| manifest.as_ref().ok())
-        .cloned();
-    let catalog = cache
-        .0
-        .as_ref()
-        .filter(|cached| cached.is_for(root))
-        .map(|cached| &cached.catalog);
-    if let Err(error) = write_features(root, &features, catalog, read) {
+    let written = match dialog.as_deref() {
+        Some(dialog) => write_from_dialog(dialog, &features),
+        None => BevyManifest::for_project(root).and_then(|manifest| manifest.write(&features)),
+    };
+    if let Err(error) = written {
         let message = format!("Bevy features not changed: {error}");
         if let Some(dialog) = dialog.as_mut() {
+            dialog.reread = matches!(error, BevyFeaturesError::Changed(_));
             dialog.error = Some(message.clone());
         }
         commands.queue(move |world: &mut World| {
@@ -231,26 +245,28 @@ pub fn project_set_bevy_features(
     OperatorResult::Finished
 }
 
-/// Write `wanted` into the game of the project at `root`: through `read`,
-/// the manifest as the dialog read it, when there is one, so a file changed
-/// since is refused. Names `catalog` lacks are refused.
-fn write_features(
-    root: &Path,
+/// Write `wanted` through the manifest as `dialog` read it, so a file
+/// changed since is refused, with names the project's Bevy lacks refused.
+fn write_from_dialog(
+    dialog: &BevyFeaturesDialog,
     wanted: &BevyFeatures,
-    catalog: Option<&BevyCatalog>,
-    read: Option<BevyManifest>,
 ) -> Result<(), BevyFeaturesError> {
-    if let Some(catalog) = catalog {
+    if let Some(reason) = dialog.unsaveable() {
+        return Err(BevyFeaturesError::Metadata(reason));
+    }
+    if let CatalogState::Ready(catalog) = &dialog.catalog {
         let unknown = catalog.unknown(&wanted.features);
         if !unknown.is_empty() {
             return Err(BevyFeaturesError::Unknown(unknown));
         }
     }
-    let manifest = match read {
-        Some(manifest) => manifest,
-        None => BevyManifest::for_project(root)?,
-    };
-    manifest.write(wanted)
+    match &dialog.manifest {
+        Some(Ok(manifest)) => manifest.write(wanted),
+        Some(Err(error)) => Err(BevyFeaturesError::Metadata(error.clone())),
+        None => Err(BevyFeaturesError::Metadata(
+            "the project's Cargo.toml is still being read".to_string(),
+        )),
+    }
 }
 
 fn dialog_event() -> OpenDialogEvent {
@@ -258,6 +274,12 @@ fn dialog_event() -> OpenDialogEvent {
         .with_secondary_action("Save and Rebuild")
         .with_description(bevy_features::REBUILD_NOTE)
         .with_max_width(px(640))
+}
+
+fn start_reading(commands: &mut Commands, reader: BevyFeaturesReader, root: PathBuf) {
+    let read = reader.0;
+    let task = AsyncComputeTaskPool::get().spawn(async move { read(&root) });
+    commands.insert_resource(BevyFeaturesReading(task));
 }
 
 fn open_dialog(
@@ -293,7 +315,7 @@ fn bind_dialog(
     dialogs: Query<&DialogChoices, With<EditorDialog>>,
     request: Option<Res<BevyFeaturesRequest>>,
     state: Option<ResMut<BevyFeaturesDialog>>,
-    cache: Res<BevyCatalogCache>,
+    reader: Res<BevyFeaturesReader>,
     mut commands: Commands,
 ) {
     let Some((slot, dialog)) = slots.iter().find_map(|slot| {
@@ -321,32 +343,26 @@ fn bind_dialog(
     };
     let root = request.root.clone();
     commands.remove_resource::<BevyFeaturesRequest>();
-    let manifest = BevyManifest::load(&root.join("Cargo.toml")).ok();
     let state = BevyFeaturesDialog {
         root: root.clone(),
         dialog: Some(dialog),
         slot: Some(slot),
-        chosen: manifest
-            .as_ref()
-            .and_then(|manifest| manifest.features().ok()),
-        manifest: manifest.map(Ok),
+        manifest: None,
+        chosen: None,
         catalog: CatalogState::Reading,
         error: None,
         reopen: false,
-        new_game: BevyCatalog::new_game(),
+        reread: false,
+        keep_choice: false,
     };
     draw(&mut commands, slot, &state);
     commands.insert_resource(state);
-    let cached = cache.0.clone();
-    let task =
-        AsyncComputeTaskPool::get().spawn(async move { ProjectBevy::load(&root, cached.as_ref()) });
-    commands.insert_resource(BevyFeaturesReading(task));
+    start_reading(&mut commands, *reader, root);
 }
 
 fn finish_reading(
     mut reading: ResMut<BevyFeaturesReading>,
     state: Option<ResMut<BevyFeaturesDialog>>,
-    mut cache: ResMut<BevyCatalogCache>,
     mut commands: Commands,
 ) {
     let Some(loaded) = future::block_on(future::poll_once(&mut reading.0)) else {
@@ -358,17 +374,17 @@ fn finish_reading(
     };
     let ProjectBevy { manifest, catalog } = loaded;
     state.catalog = match catalog {
-        Ok(cached) => {
-            let catalog = cached.catalog.clone();
-            cache.0 = Some(cached);
-            CatalogState::Ready(catalog)
-        }
+        Ok(catalog) => CatalogState::Ready(catalog),
         Err(error) => CatalogState::Failed(error.to_string()),
     };
-    state.chosen = manifest
+    let read = manifest
         .as_ref()
         .ok()
         .and_then(|manifest| manifest.features().ok());
+    if !(state.keep_choice && state.chosen.is_some()) {
+        state.chosen = read;
+    }
+    state.keep_choice = false;
     state.manifest = Some(manifest.map_err(|error| error.to_string()));
     if let Some(slot) = state.slot
         && state.dialog.is_some()
@@ -378,17 +394,60 @@ fn finish_reading(
 }
 
 /// Put the dialog back up, with its choice and the error, after a save that
-/// did not happen.
+/// did not happen, reading the project again when its manifest changed. A
+/// dialog for a project that is no longer open is dropped.
 fn reopen_after_failed_save(
     mut state: ResMut<BevyFeaturesDialog>,
+    project: Option<Res<crate::project::ProjectRoot>>,
     dialogs: Query<(), With<EditorDialog>>,
+    reader: Res<BevyFeaturesReader>,
     mut commands: Commands,
 ) {
-    if !state.reopen || !dialogs.is_empty() {
+    if !state.reopen {
+        return;
+    }
+    if project.is_none_or(|project| project.root != state.root) {
+        commands.remove_resource::<BevyFeaturesDialog>();
+        commands.remove_resource::<BevyFeaturesReading>();
+        return;
+    }
+    if !dialogs.is_empty() {
         return;
     }
     state.reopen = false;
+    if state.reread {
+        state.reread = false;
+        state.keep_choice = true;
+        state.manifest = None;
+        state.catalog = CatalogState::Reading;
+        state.error = Some(REREAD_NOTE.to_string());
+        start_reading(&mut commands, *reader, state.root.clone());
+    }
     commands.trigger(dialog_event());
+}
+
+/// Save and Save and Rebuild are on only while the choice can be written.
+fn sync_save_buttons(
+    state: Res<BevyFeaturesDialog>,
+    buttons: Query<(Entity, &DialogButton, Has<InteractionDisabled>)>,
+    parents: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    let Some(dialog) = state.dialog else {
+        return;
+    };
+    let disabled = state.unsaveable().is_some();
+    for (entity, button, is_disabled) in &buttons {
+        let saves = matches!(button.0, DialogChoice::Action | DialogChoice::Secondary);
+        if saves
+            && is_disabled != disabled
+            && parents
+                .iter_ancestors(entity)
+                .any(|ancestor| ancestor == dialog)
+        {
+            set_marker_if_alive::<InteractionDisabled>(&mut commands, entity, disabled);
+        }
+    }
 }
 
 /// Fill the dialog's slot from `state`, replacing what it held.
@@ -407,7 +466,7 @@ fn draw(commands: &mut Commands, slot: Entity, state: &BevyFeaturesDialog) {
         ),
         CatalogState::Failed(reason) => say(
             format!(
-                "The project's Bevy features could not be read: {reason}. The list is a new game's."
+                "The project's Bevy features could not be read: {reason}. They cannot be changed here until they can."
             ),
             tokens::TEXT_WARNING,
         ),
@@ -425,11 +484,12 @@ fn draw(commands: &mut Commands, slot: Entity, state: &BevyFeaturesDialog) {
             say(note.clone(), tokens::TEXT_SECONDARY);
         }
     }
+    let CatalogState::Ready(catalog) = &state.catalog else {
+        return;
+    };
     let Some(chosen) = &state.chosen else {
         return;
     };
-    let reading = state.catalog == CatalogState::Reading;
-    let catalog = shown(&state.catalog, &state.new_game);
     let groups = commands
         .spawn((
             Node {
@@ -442,11 +502,9 @@ fn draw(commands: &mut Commands, slot: Entity, state: &BevyFeaturesDialog) {
         ))
         .id();
     for group in bevy_features::groups(catalog) {
-        spawn_group_row(commands, groups, group, chosen, catalog, reading);
+        spawn_group_row(commands, groups, group, chosen, catalog);
     }
-    if let CatalogState::Ready(catalog) = &state.catalog {
-        spawn_all_features(commands, slot, chosen, catalog);
-    }
+    spawn_all_features(commands, slot, chosen, catalog);
 }
 
 fn line(text: impl Into<String>, color: Color) -> impl Bundle {
@@ -475,7 +533,6 @@ fn spawn_toggle(
     feature: &str,
     chosen: &BevyFeatures,
     catalog: &BevyCatalog,
-    reading: bool,
 ) {
     let state = chosen.state(feature, catalog);
     let mut checkbox = commands.spawn_scene(feature_checkbox(label));
@@ -488,7 +545,7 @@ fn spawn_toggle(
     if state.is_on() {
         checkbox.insert(Checked);
     }
-    if reading || state.is_locked() {
+    if state.is_locked() {
         checkbox.insert(InteractionDisabled);
     }
 }
@@ -499,7 +556,6 @@ fn spawn_group_row(
     group: FeatureGroup,
     chosen: &BevyFeatures,
     catalog: &BevyCatalog,
-    reading: bool,
 ) {
     let row = commands
         .spawn((
@@ -518,7 +574,6 @@ fn spawn_group_row(
         group.feature,
         chosen,
         catalog,
-        reading,
     );
     let indent = Node {
         margin: UiRect::left(px(26.0)),
@@ -619,15 +674,7 @@ fn spawn_all_features(
                 ChildOf(grid),
             ))
             .id();
-        spawn_toggle(
-            commands,
-            cell,
-            name.to_string(),
-            name,
-            chosen,
-            catalog,
-            false,
-        );
+        spawn_toggle(commands, cell, name.to_string(), name, chosen, catalog);
     }
 }
 
@@ -652,13 +699,12 @@ fn on_feature_toggled(
         return Ok(());
     };
     let state = &mut *state;
-    if state.catalog == CatalogState::Reading {
+    let CatalogState::Ready(catalog) = &state.catalog else {
         return Ok(());
-    }
+    };
     let Some(chosen) = &state.chosen else {
         return Ok(());
     };
-    let catalog = shown(&state.catalog, &state.new_game);
     if chosen.state(&toggle.feature, catalog).is_locked() {
         return Ok(());
     }
@@ -763,7 +809,16 @@ fn save(
         commands.remove_resource::<BevyFeaturesReading>();
         return;
     };
+    let root = state.root.clone();
     commands.queue(move |world: &mut World| -> Result {
+        let open = world
+            .get_resource::<crate::project::ProjectRoot>()
+            .is_some_and(|project| project.root == root);
+        if !open {
+            world.remove_resource::<BevyFeaturesDialog>();
+            world.remove_resource::<BevyFeaturesReading>();
+            return Ok(());
+        }
         if !save_call(world, &chosen)? {
             if let Some(mut state) = world.get_resource_mut::<BevyFeaturesDialog>() {
                 if state.error.is_none() {
@@ -773,13 +828,11 @@ fn save(
             }
             return Ok(());
         }
-        let root = world
-            .remove_resource::<BevyFeaturesDialog>()
-            .map(|state| state.root);
+        world.remove_resource::<BevyFeaturesDialog>();
         world.remove_resource::<BevyFeaturesReading>();
-        let Some(root) = root.filter(|_| rebuild) else {
+        if !rebuild {
             return Ok(());
-        };
+        }
         if build_running(world, &root) {
             crate::status_bar::notify_info(
                 world,

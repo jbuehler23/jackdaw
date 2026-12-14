@@ -715,7 +715,7 @@ pub fn launcher_new_project_bevy_feature(
         );
         return OperatorResult::Cancelled;
     }
-    let catalog = bevy_features::BevyCatalog::new_game();
+    let catalog = bevy_features::BevyCatalog::new_game(&form.modules);
     let state = form.bevy_features.state(feature, &catalog);
     if state.is_locked() {
         warn!(

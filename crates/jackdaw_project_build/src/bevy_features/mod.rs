@@ -7,7 +7,6 @@ mod new_game;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use jackdaw_env::user_toolchain_command;
 use serde::Deserialize;
@@ -141,6 +140,9 @@ pub enum FeatureState {
     Off,
     /// Every part of it is turned on by the rest of the dependency graph.
     Locked,
+    /// Turned on by the game's own feature of this name, which the dialog
+    /// leaves to the game's Cargo.toml.
+    Project(String),
     /// Off by name, with every part of it turned on by another feature.
     Included,
 }
@@ -152,13 +154,14 @@ impl FeatureState {
 
     /// Whether the user can change it.
     pub fn is_locked(&self) -> bool {
-        matches!(self, Self::Locked | Self::Included)
+        matches!(self, Self::Locked | Self::Project(_) | Self::Included)
     }
 
     /// The line shown under the feature, when it needs one.
     pub fn note(&self) -> Option<String> {
         match self {
             Self::Locked => Some(LOCKED_REASON.to_string()),
+            Self::Project(name) => Some(format!("Turned on by this project's own feature {name}.")),
             Self::Included => Some(INCLUDED_REASON.to_string()),
             Self::Off => None,
             Self::On {
@@ -244,6 +247,9 @@ impl BevyFeatures {
 
     /// How `feature` shows for this choice.
     pub fn state(&self, feature: &str, catalog: &BevyCatalog) -> FeatureState {
+        if let Some(name) = catalog.by_project.get(feature) {
+            return FeatureState::Project(name.clone());
+        }
         let parts = catalog.leaves(feature);
         if parts.is_subset(&catalog.forced) {
             return FeatureState::Locked;
@@ -287,7 +293,9 @@ impl BevyFeatures {
                 next.features.insert(feature.to_string());
             }
         } else {
-            if catalog.leaves(feature).is_subset(&catalog.forced) {
+            if catalog.by_project.contains_key(feature)
+                || catalog.leaves(feature).is_subset(&catalog.forced)
+            {
                 return next;
             }
             next.features.remove(feature);
@@ -378,8 +386,18 @@ impl BevyFeatures {
 /// the rest of the game's dependency graph turns on whatever the game asks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BevyCatalog {
+    facade: BTreeMap<String, Vec<String>>,
+    internal: BTreeMap<String, Vec<String>>,
+    /// Each feature and the features it turns on, through `bevy`'s own table
+    /// and through `bevy_internal`'s.
     table: BTreeMap<String, Vec<String>>,
+    /// Features that build something themselves, rather than only naming
+    /// other features.
+    concrete: BTreeSet<String>,
     forced: BTreeSet<String>,
+    /// Features the game's own enabled features turn on, with the game
+    /// feature that does.
+    by_project: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -461,13 +479,16 @@ impl MetadataPackage {
             .filter(|dependency| dependency.name == "bevy" && dependency.kind.is_none())
     }
 
+    fn bevy_keys(&self) -> BTreeSet<&str> {
+        self.bevy_dependencies()
+            .map(|dependency| dependency.rename.as_deref().unwrap_or("bevy"))
+            .collect()
+    }
+
     /// The Bevy features `enabled`, its own enabled features, ask for
     /// through `bevy/x` and `bevy?/x` entries.
     fn bevy_features_from(&self, enabled: &BTreeSet<String>) -> BTreeSet<String> {
-        let keys: BTreeSet<&str> = self
-            .bevy_dependencies()
-            .map(|dependency| dependency.rename.as_deref().unwrap_or("bevy"))
-            .collect();
+        let keys = self.bevy_keys();
         enabled
             .iter()
             .filter_map(|feature| self.features.get(feature))
@@ -488,34 +509,70 @@ pub struct DependencyRequest {
 }
 
 impl BevyCatalog {
-    /// A catalog from Bevy's feature `table` with `forced` and what it
-    /// includes turned on by the graph.
+    /// A catalog from the feature tables of `bevy` (`facade`) and
+    /// `bevy_internal` (`internal`), with `forced` and what it includes turned
+    /// on by the graph.
     pub fn new(
-        table: BTreeMap<String, Vec<String>>,
+        facade: BTreeMap<String, Vec<String>>,
+        internal: BTreeMap<String, Vec<String>>,
         forced: impl IntoIterator<Item = String>,
     ) -> Self {
-        let table = table
-            .into_iter()
+        let concrete = facade
+            .iter()
+            .filter(|(_, entries)| {
+                entries.is_empty() || entries.iter().any(|entry| !is_feature_name(entry))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        let table = facade
+            .iter()
             .map(|(name, entries)| {
-                let own = entries
-                    .into_iter()
+                let mut includes: Vec<String> = entries
+                    .iter()
                     .filter(|entry| is_feature_name(entry))
+                    .cloned()
                     .collect();
-                (name, own)
+                let reached = own_closure(&internal, internal_entries(entries).collect());
+                for (other, other_entries) in &facade {
+                    let parts: Vec<String> = internal_entries(other_entries).collect();
+                    if other != name
+                        && !parts.is_empty()
+                        && parts.len() == other_entries.len()
+                        && parts.iter().all(|part| reached.contains(part))
+                        && !includes.contains(other)
+                    {
+                        includes.push(other.clone());
+                    }
+                }
+                (name.clone(), includes)
             })
             .collect();
         let mut catalog = Self {
+            facade,
+            internal,
             table,
+            concrete,
             forced: BTreeSet::new(),
+            by_project: BTreeMap::new(),
         };
         catalog.forced = catalog.closure(forced.into_iter().collect());
         catalog
     }
 
-    /// What a new game from the editor's templates gets, as the Bevy the
-    /// editor is built against has it.
-    pub fn new_game() -> Self {
-        new_game::catalog()
+    /// This catalog with `features`, each turned on by the game's own
+    /// feature it maps to, counted as built.
+    pub fn with_project_features(mut self, features: BTreeMap<String, String>) -> Self {
+        let mut start = self.forced.clone();
+        start.extend(features.keys().cloned());
+        self.forced = self.closure(start);
+        self.by_project = features;
+        self
+    }
+
+    /// What a new game from the editor's templates with `modules` gets, as
+    /// the Bevy the editor is built against has it.
+    pub fn new_game(modules: &crate::modules::ModuleSet) -> Self {
+        new_game::catalog(modules)
     }
 
     /// The project's Bevy and what every package the game at
@@ -579,6 +636,24 @@ impl BevyCatalog {
                 .collect(),
         };
 
+        let mut by_project = BTreeMap::new();
+        if let Some(game) = game
+            && let Some(node) = nodes.get(game.id.as_str())
+        {
+            let keys = game.bevy_keys();
+            for feature in &node.features {
+                for entry in game.features.get(feature).into_iter().flatten() {
+                    if let Some((key, wanted)) = entry.split_once('/')
+                        && keys.contains(key.trim_end_matches('?'))
+                    {
+                        by_project
+                            .entry(wanted.to_string())
+                            .or_insert_with(|| feature.clone());
+                    }
+                }
+            }
+        }
+
         let mut forced = BTreeSet::new();
         for id in reachable {
             let (Some(package), Some(node)) = (packages.get(id), nodes.get(id)) else {
@@ -600,7 +675,12 @@ impl BevyCatalog {
             let enabled = node.features.iter().cloned().collect();
             forced.extend(package.bevy_features_from(&enabled));
         }
-        Ok(Self::new(bevy.features.clone(), forced))
+        Ok(Self::new(
+            bevy.features.clone(),
+            internal_table(&metadata, bevy),
+            forced,
+        )
+        .with_project_features(by_project))
     }
 
     /// What a new game that depends on `dependencies`, all packages in the
@@ -636,9 +716,9 @@ impl BevyCatalog {
             .collect();
         let mut forced = BTreeSet::new();
         while let Some((name, asked)) = pending.pop() {
-            let Some(package) = by_name(&name) else {
-                continue;
-            };
+            let package = by_name(&name).ok_or_else(|| {
+                BevyFeaturesError::Metadata(format!("the workspace has no package {name}"))
+            })?;
             if requested
                 .get(&name)
                 .is_some_and(|known| asked.is_subset(known))
@@ -689,7 +769,11 @@ impl BevyCatalog {
                 }
             }
         }
-        Ok(Self::new(bevy.features.clone(), forced))
+        Ok(Self::new(
+            bevy.features.clone(),
+            internal_table(&metadata, bevy),
+            forced,
+        ))
     }
 
     pub fn contains(&self, feature: &str) -> bool {
@@ -707,6 +791,16 @@ impl BevyCatalog {
     /// The features the rest of the graph turns on, with what they include.
     pub fn forced(&self) -> &BTreeSet<String> {
         &self.forced
+    }
+
+    /// The feature tables of `bevy` and `bevy_internal` this was made from.
+    pub fn tables(
+        &self,
+    ) -> (
+        &BTreeMap<String, Vec<String>>,
+        &BTreeMap<String, Vec<String>>,
+    ) {
+        (&self.facade, &self.internal)
     }
 
     /// The features `feature` turns on directly.
@@ -728,10 +822,10 @@ impl BevyCatalog {
     }
 
     fn is_leaf(&self, feature: &str) -> bool {
-        self.includes(feature).is_empty()
+        self.concrete.contains(feature) || !self.facade.contains_key(feature)
     }
 
-    /// The features `feature` turns on that turn on nothing further.
+    /// The features `feature` turns on that build something themselves.
     fn leaves(&self, feature: &str) -> BTreeSet<String> {
         self.closure(BTreeSet::from([feature.to_string()]))
             .into_iter()
@@ -756,6 +850,30 @@ fn own_closure(table: &BTreeMap<String, Vec<String>>, start: BTreeSet<String>) -
         }
     }
     reached
+}
+
+/// The `bevy_internal` features a `bevy` feature table entry list names.
+fn internal_entries(entries: &[String]) -> impl Iterator<Item = String> + '_ {
+    entries.iter().filter_map(|entry| {
+        entry
+            .strip_prefix("bevy_internal/")
+            .or_else(|| entry.strip_prefix("bevy_internal?/"))
+            .map(str::to_string)
+    })
+}
+
+/// `bevy_internal`'s feature table, from the package `bevy` depends on.
+fn internal_table(metadata: &Metadata, bevy: &MetadataPackage) -> BTreeMap<String, Vec<String>> {
+    let depended = bevy
+        .dependencies
+        .iter()
+        .any(|dependency| dependency.name == "bevy_internal");
+    metadata
+        .packages
+        .iter()
+        .find(|package| depended && package.name == "bevy_internal")
+        .map(|package| package.features.clone())
+        .unwrap_or_default()
 }
 
 /// A feature table entry naming one of the package's own features, not a
@@ -783,12 +901,20 @@ pub(crate) fn first_error_line(stderr: &[u8]) -> String {
         .to_string()
 }
 
-/// `cargo metadata` for the project at `root`, offline and leaving the
-/// lockfile alone.
+/// `cargo metadata` for the project at `root` on this machine's platform,
+/// offline and leaving the lockfile alone.
 fn metadata_json(root: &Path) -> Result<String, BevyFeaturesError> {
     let output = user_toolchain_command("cargo")
         .current_dir(root)
-        .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--filter-platform",
+            crate::sdk_paths::host_triple(),
+        ])
         .output()
         .map_err(|error| BevyFeaturesError::Metadata(format!("could not run cargo: {error}")))?;
     if !output.status.success() {
@@ -799,64 +925,16 @@ fn metadata_json(root: &Path) -> Result<String, BevyFeaturesError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// What a catalog was read from, to tell when it must be read again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CatalogKey {
-    root: PathBuf,
-    root_text: String,
-    manifest: PathBuf,
-    contents: String,
-    lockfile: Option<SystemTime>,
-}
-
-/// A catalog with what it was read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CachedCatalog {
-    key: CatalogKey,
-    pub catalog: BevyCatalog,
-}
-
-impl CachedCatalog {
-    /// `catalog`, taken as read for the project at `root` whose game
-    /// manifest is `manifest` as it is now.
-    pub fn new(
-        root: &Path,
-        manifest: &BevyManifest,
-        catalog: BevyCatalog,
-    ) -> Result<Self, BevyFeaturesError> {
-        let root_manifest = root.join("Cargo.toml");
-        let root_text = std::fs::read_to_string(&root_manifest).map_err(|error| {
-            BevyFeaturesError::Io(format!("{}: {error}", root_manifest.display()))
-        })?;
-        Ok(Self {
-            key: CatalogKey {
-                root: root.to_path_buf(),
-                root_text,
-                manifest: manifest.path().to_path_buf(),
-                contents: manifest.contents(),
-                lockfile: manifest.lockfile_modified(),
-            },
-            catalog,
-        })
-    }
-
-    /// Whether this was read for the project at `root`.
-    pub fn is_for(&self, root: &Path) -> bool {
-        self.key.root == root
-    }
-}
-
 /// A project's Bevy entry and what its Bevy offers, read together.
 #[derive(Debug)]
 pub struct ProjectBevy {
     pub manifest: Result<BevyManifest, BevyFeaturesError>,
-    pub catalog: Result<CachedCatalog, BevyFeaturesError>,
+    pub catalog: Result<BevyCatalog, BevyFeaturesError>,
 }
 
 impl ProjectBevy {
-    /// Read the project at `root`, reusing `cached` while the manifests and
-    /// the lockfile are as they were. Runs `cargo metadata` otherwise.
-    pub fn load(root: &Path, cached: Option<&CachedCatalog>) -> Self {
+    /// Read the project at `root`, running `cargo metadata` for it.
+    pub fn load(root: &Path) -> Self {
         let root_manifest = root.join("Cargo.toml");
         let root_text = match std::fs::read_to_string(&root_manifest) {
             Ok(text) => text,
@@ -868,16 +946,13 @@ impl ProjectBevy {
                 };
             }
         };
-        if let Some(cached) = cached
-            && cached.key.root == root
-            && cached.key.root_text == root_text
-            && let Ok(manifest) = BevyManifest::load(&cached.key.manifest)
-            && manifest.contents() == cached.key.contents
-            && manifest.lockfile_modified() == cached.key.lockfile
-        {
+        if !root.ancestors().any(|dir| dir.join("Cargo.lock").is_file()) {
             return Self {
-                manifest: Ok(manifest),
-                catalog: Ok(cached.clone()),
+                manifest: BevyManifest::for_project(root),
+                catalog: Err(BevyFeaturesError::Metadata(
+                    "the project has no Cargo.lock yet; build it once so its Bevy can be read"
+                        .to_string(),
+                )),
             };
         }
         let json = match metadata_json(root) {
@@ -904,33 +979,16 @@ impl ProjectBevy {
                 })
                 .map(|package| package.dir.join("Cargo.toml"))
         };
-        let game = match game {
-            Ok(game) => game,
-            Err(error) => {
-                return Self {
-                    manifest: Err(error.clone()),
-                    catalog: Err(error),
-                };
-            }
-        };
-        let manifest = BevyManifest::load(&game);
-        let catalog = BevyCatalog::from_metadata(&json, &game).map(|catalog| CachedCatalog {
-            key: CatalogKey {
-                root: root.to_path_buf(),
-                root_text,
-                manifest: game.clone(),
-                contents: manifest
-                    .as_ref()
-                    .map(BevyManifest::contents)
-                    .unwrap_or_default(),
-                lockfile: manifest
-                    .as_ref()
-                    .ok()
-                    .and_then(BevyManifest::lockfile_modified),
+        match game {
+            Ok(game) => Self {
+                manifest: BevyManifest::load(&game),
+                catalog: BevyCatalog::from_metadata(&json, &game),
             },
-            catalog,
-        });
-        Self { manifest, catalog }
+            Err(error) => Self {
+                manifest: Err(error.clone()),
+                catalog: Err(error),
+            },
+        }
     }
 }
 
@@ -996,12 +1054,15 @@ mod tests {
             ("multi_threaded", &[]),
             ("bevy_gltf", &[]),
             ("file_watcher", &[]),
+            ("bevy_light", &["bevy_internal/bevy_light"]),
+            ("dynamic_linking", &[]),
         ])
     }
 
     fn jackdaw_like() -> BevyCatalog {
         BevyCatalog::new(
             small_bevy(),
+            BTreeMap::new(),
             [
                 "bevy_pbr",
                 "bevy_audio",
@@ -1050,7 +1111,7 @@ mod tests {
 
     #[test]
     fn a_row_covered_by_another_that_is_on_shows_included() {
-        let catalog = BevyCatalog::new(small_bevy(), Vec::new());
+        let catalog = BevyCatalog::new(small_bevy(), BTreeMap::new(), Vec::new());
         let choice = BevyFeatures::default()
             .with("audio-all-formats", true, &catalog)
             .with("audio", false, &catalog);
@@ -1060,7 +1121,7 @@ mod tests {
 
     #[test]
     fn the_window_and_threading_stay_when_2d_3d_and_ui_are_all_off() {
-        let catalog = BevyCatalog::new(small_bevy(), Vec::new());
+        let catalog = BevyCatalog::new(small_bevy(), BTreeMap::new(), Vec::new());
         let choice = BevyFeatures::default()
             .with("2d", false, &catalog)
             .with("ui", false, &catalog);
@@ -1092,7 +1153,7 @@ mod tests {
         let back = choice.with("3d", true, &catalog);
         assert_eq!(back, BevyFeatures::default());
 
-        let without_pbr = BevyCatalog::new(small_bevy(), Vec::new());
+        let without_pbr = BevyCatalog::new(small_bevy(), BTreeMap::new(), Vec::new());
         assert!(
             !BevyFeatures::default()
                 .with("3d", false, &without_pbr)
@@ -1155,17 +1216,21 @@ mod tests {
         )
     }
 
-    fn fixture(runtime_features: &str) -> String {
+    /// A game on the small Bevy, whose `bevy_internal` turns `bevy_light` on
+    /// with `bevy_pbr`, over a runtime with `runtime_features` on. The game's
+    /// own feature table is `game_features`, with `game_enabled` on.
+    fn fixture_with(runtime_features: &str, game_features: &str, game_enabled: &str) -> String {
         let small = serde_json::to_string(&small_bevy()).unwrap_or_default();
         let bevy = format!(
-            r#"{{"id":"bevy","name":"bevy","manifest_path":"/bevy/Cargo.toml","dependencies":[],"features":{small}}}"#
+            r#"{{"id":"bevy","name":"bevy","manifest_path":"/bevy/Cargo.toml","dependencies":[{{"name":"bevy_internal","features":[],"kind":null}}],"features":{small}}}"#
         );
+        let internal = r#"{"id":"internal","name":"bevy_internal","manifest_path":"/bevy/internal/Cargo.toml","dependencies":[],"features":{"bevy_pbr":["dep:bevy_pbr","bevy_light"],"bevy_light":["dep:bevy_light"]}}"#;
         let game = package(
             "game",
             "game",
             "/game/Cargo.toml",
             &bevy_dep(r#""3d""#, false),
-            "",
+            game_features,
         );
         let runtime = package(
             "runtime",
@@ -1191,7 +1256,7 @@ mod tests {
         let edge = |pkg: &str| format!(r#"{{"pkg":"{pkg}","dep_kinds":[{{"kind":null}}]}}"#);
         let nodes = [
             format!(
-                r#"{{"id":"game","deps":[{},{}],"features":[]}}"#,
+                r#"{{"id":"game","deps":[{},{}],"features":[{game_enabled}]}}"#,
                 edge("bevy"),
                 edge("runtime")
             ),
@@ -1205,9 +1270,13 @@ mod tests {
             r#"{"id":"bevy","deps":[],"features":["3d","default"]}"#.to_string(),
         ];
         format!(
-            r#"{{"packages":[{bevy},{game},{runtime},{bind},{tool}],"resolve":{{"nodes":[{}]}}}}"#,
+            r#"{{"packages":[{bevy},{internal},{game},{runtime},{bind},{tool}],"resolve":{{"nodes":[{}]}}}}"#,
             nodes.join(",")
         )
+    }
+
+    fn fixture(runtime_features: &str) -> String {
+        fixture_with(runtime_features, "", "")
     }
 
     #[test]
@@ -1219,9 +1288,76 @@ mod tests {
         .unwrap();
         assert_eq!(
             catalog.forced(),
-            &set(&["bevy_asset", "bevy_audio", "bevy_pbr", "bevy_ui"])
+            &set(&[
+                "bevy_asset",
+                "bevy_audio",
+                "bevy_light",
+                "bevy_pbr",
+                "bevy_ui"
+            ])
         );
         assert_eq!(catalog.includes("audio"), ["bevy_audio", "vorbis"]);
+    }
+
+    #[test]
+    fn a_feature_bevy_internal_turns_on_with_a_forced_one_is_locked() {
+        let catalog = BevyCatalog::from_metadata(
+            &fixture(r#""pie","render""#),
+            Path::new("/game/Cargo.toml"),
+        )
+        .unwrap();
+        assert_eq!(catalog.includes("bevy_pbr"), ["bevy_light"]);
+        let choice = BevyFeatures::default();
+        assert_eq!(choice.state("bevy_light", &catalog), FeatureState::Locked);
+        let note = choice.state("3d", &catalog).note().unwrap_or_default();
+        assert!(!note.contains("bevy_light"), "{note}");
+
+        let without_pbr =
+            BevyCatalog::from_metadata(&fixture(""), Path::new("/game/Cargo.toml")).unwrap();
+        assert_eq!(
+            choice.state("bevy_light", &without_pbr),
+            FeatureState::Included,
+            "only Bevy's default 3D turns it on now"
+        );
+    }
+
+    #[test]
+    fn a_feature_the_game_turns_on_itself_is_shown_on_with_its_name() {
+        let catalog = BevyCatalog::from_metadata(
+            &fixture_with(
+                "",
+                r#""default":["dev"],"dev":["bevy/dynamic_linking","bevy/file_watcher"]"#,
+                r#""default","dev""#,
+            ),
+            Path::new("/game/Cargo.toml"),
+        )
+        .unwrap();
+        let choice = BevyFeatures::default();
+        let state = choice.state("dynamic_linking", &catalog);
+        assert_eq!(state, FeatureState::Project("dev".to_string()));
+        assert!(state.is_on() && state.is_locked());
+        assert_eq!(
+            state.note().as_deref(),
+            Some("Turned on by this project's own feature dev.")
+        );
+        assert_eq!(choice.with("file_watcher", false, &catalog), choice);
+
+        let without = BevyCatalog::from_metadata(
+            &fixture_with("", r#""dev":["bevy/dynamic_linking"]"#, ""),
+            Path::new("/game/Cargo.toml"),
+        )
+        .unwrap();
+        assert_eq!(choice.state("dynamic_linking", &without), FeatureState::Off);
+    }
+
+    #[test]
+    fn a_dependency_the_workspace_lacks_is_an_error() {
+        let request = DependencyRequest {
+            name: "missing".to_string(),
+            features: BTreeSet::new(),
+            default_features: true,
+        };
+        assert!(BevyCatalog::for_dependencies(&fixture(""), &[request]).is_err());
     }
 
     #[test]
@@ -1237,7 +1373,7 @@ mod tests {
 
     #[test]
     fn the_new_game_snapshot_reaches_only_features_it_lists() {
-        let catalog = BevyCatalog::new_game();
+        let catalog = BevyCatalog::new_game(&crate::modules::ModuleSet::new());
         for group in GROUPS {
             assert!(catalog.contains(group.feature), "{}", group.feature);
         }
