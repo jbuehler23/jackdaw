@@ -512,6 +512,243 @@ fn the_new_project_page_creates_the_chosen_template_pinned_to_this_editor() {
     );
 }
 
+/// The features the New project page's Bevy features list offers, as
+/// checkboxes on the page.
+fn bevy_feature_checkboxes(app: &mut App) -> Vec<String> {
+    for _ in 0..4 {
+        app.update();
+    }
+    app.world_mut()
+        .query::<&jackdaw_editor_launcher::launcher::ui::ToggleOperatorCall>()
+        .iter(app.world())
+        .filter(|call| call.0.id == "launcher.new_project_bevy_feature")
+        .filter_map(|call| {
+            call.0
+                .params
+                .iter()
+                .find(|(key, _)| key == "feature")
+                .map(|(_, value)| value.to_string())
+        })
+        .collect()
+}
+
+fn bevy_features(app: &App) -> jackdaw_project_build::bevy_features::BevyFeatures {
+    app.world()
+        .resource::<jackdaw_editor_launcher::launcher::NewProjectForm>()
+        .bevy_features
+        .clone()
+}
+
+#[test]
+fn a_bevy_feature_turned_off_on_the_new_project_page_is_left_out_of_the_manifest() {
+    use jackdaw_project_build::bevy_features::{self, BevyFeatures};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = launcher_app();
+    run(
+        &mut app,
+        "launcher.new_project",
+        &[("template", "3d".to_string().into())],
+    );
+    assert!(
+        bevy_feature_checkboxes(&mut app).is_empty(),
+        "the list starts closed"
+    );
+    run(
+        &mut app,
+        "launcher.new_project_bevy_features_open",
+        &[("enabled", true.into())],
+    );
+    assert_eq!(
+        bevy_feature_checkboxes(&mut app).len(),
+        bevy_features::GROUPS.len()
+    );
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|text| text.0.clone())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == bevy_features::REBUILD_NOTE),
+        "the build cost is stated beside the list: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text
+                == "Off removes: vorbis. Jackdaw and the other features keep the rest on."),
+        "turning audio off says what it removes: {texts:?}"
+    );
+
+    run(
+        &mut app,
+        "launcher.new_project_bevy_feature",
+        &[
+            ("feature", "audio".to_string().into()),
+            ("enabled", false.into()),
+        ],
+    );
+    let without_audio = BevyFeatures {
+        default_features: false,
+        features: ["2d", "3d", "ui"].map(String::from).into(),
+    };
+    assert_eq!(bevy_features(&app), without_audio);
+    let refused = app
+        .world_mut()
+        .operator("launcher.new_project_bevy_feature")
+        .param("feature", "bevy_gltf")
+        .param("enabled", false)
+        .call()
+        .expect("the operator runs");
+    assert!(
+        matches!(refused, OperatorResult::Cancelled),
+        "a feature Jackdaw needs stays on"
+    );
+
+    run(
+        &mut app,
+        "launcher.new_project_template",
+        &[("template", "2d".to_string().into())],
+    );
+    assert_eq!(
+        bevy_features(&app),
+        BevyFeatures::default(),
+        "a template switch starts from that template's features"
+    );
+    run(
+        &mut app,
+        "launcher.new_project_bevy_feature",
+        &[
+            ("feature", "audio".to_string().into()),
+            ("enabled", false.into()),
+        ],
+    );
+    run(
+        &mut app,
+        "launcher.new_project_git",
+        &[("enabled", false.into())],
+    );
+    run(
+        &mut app,
+        "launcher.new_project_create",
+        &[
+            ("name", "quiet_game".to_string().into()),
+            ("location", path_value(dir.path())),
+        ],
+    );
+    let project = dir.path().join(
+        jackdaw_editor_core::scaffold::validated_project_name("quiet_game").expect("a usable name"),
+    );
+    util::update_until(
+        &mut app,
+        "the new project to open",
+        Duration::from_secs(60),
+        |app| {
+            app.world()
+                .get_resource::<jackdaw_editor_core::project::ProjectRoot>()
+                .is_some_and(|root| root.root == project)
+        },
+    );
+    let cargo = project.join("Cargo.toml");
+    assert_eq!(
+        bevy_features::read_manifest(&cargo).expect("the manifest reads"),
+        without_audio,
+        "{}",
+        std::fs::read_to_string(&cargo).unwrap_or_default()
+    );
+}
+
+#[test]
+fn a_module_whose_crates_turn_on_a_bevy_feature_locks_its_row() {
+    let mut app = launcher_app();
+    run(
+        &mut app,
+        "launcher.new_project",
+        &[("template", "3d".to_string().into())],
+    );
+    let set_file_watcher = |app: &mut App| {
+        app.world_mut()
+            .operator("launcher.new_project_bevy_feature")
+            .param("feature", "file_watcher")
+            .param("enabled", true)
+            .call()
+            .expect("the operator runs")
+    };
+    assert!(matches!(
+        set_file_watcher(&mut app),
+        OperatorResult::Finished
+    ));
+    run(
+        &mut app,
+        "launcher.new_project_bevy_feature",
+        &[
+            ("feature", "file_watcher".to_string().into()),
+            ("enabled", false.into()),
+        ],
+    );
+    run(
+        &mut app,
+        "launcher.new_project_module",
+        &[
+            ("id", "multiplayer".to_string().into()),
+            ("enabled", true.into()),
+        ],
+    );
+    assert!(
+        matches!(set_file_watcher(&mut app), OperatorResult::Cancelled),
+        "the multiplayer crate turns file_watcher on, so its row is locked"
+    );
+}
+
+#[test]
+fn bevy_features_are_left_to_another_editor_chosen_for_the_project() {
+    use jackdaw_project_build::bevy_features::BevyFeatures;
+
+    let mut app = launcher_app();
+    run(
+        &mut app,
+        "launcher.new_project",
+        &[("template", "3d".to_string().into())],
+    );
+    run(
+        &mut app,
+        "launcher.new_project_bevy_features_open",
+        &[("enabled", true.into())],
+    );
+    app.world_mut()
+        .resource_mut::<jackdaw_editor_launcher::launcher::NewProjectForm>()
+        .editor = Some("0.0.1".to_string());
+    assert!(bevy_feature_checkboxes(&mut app).is_empty());
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|text| text.0.clone())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("Choose them in that editor")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("Bevy's default features")),
+        "no summary of a choice that is ignored: {texts:?}"
+    );
+    let refused = app
+        .world_mut()
+        .operator("launcher.new_project_bevy_feature")
+        .param("feature", "audio")
+        .param("enabled", false)
+        .call()
+        .expect("the operator runs");
+    assert!(matches!(refused, OperatorResult::Cancelled));
+    assert_eq!(bevy_features(&app), BevyFeatures::default());
+}
+
 #[test]
 fn the_extensions_page_lists_optional_extensions_and_applies_module_changes() {
     let dir = tempfile::tempdir().unwrap();

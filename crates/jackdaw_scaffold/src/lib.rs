@@ -1346,6 +1346,19 @@ pub fn scaffold_new_project_with(
     kind: TemplateKind,
     modules: &ModuleSet,
 ) -> Result<ScaffoldReport, ScaffoldError> {
+    scaffold_new_project_choosing(dest, project_name, kind, modules, None)
+}
+
+/// As [`scaffold_new_project_with`], with the game's Cargo.toml asking for
+/// `bevy_features` when given. Nothing is written when the choice cannot be
+/// applied.
+pub fn scaffold_new_project_choosing(
+    dest: &Path,
+    project_name: &str,
+    kind: TemplateKind,
+    modules: &ModuleSet,
+    bevy_features: Option<&jackdaw_project_build::bevy_features::BevyFeatures>,
+) -> Result<ScaffoldReport, ScaffoldError> {
     let modules = ModuleCatalog::builtin().complete(modules.clone());
     if dest.exists()
         && dest
@@ -1366,7 +1379,7 @@ pub fn scaffold_new_project_with(
     let mut files = Vec::new();
     collect_template_files(kind.dir(), &mut files);
 
-    let mut written = 0usize;
+    let mut rendered_files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for file in files {
         let rel = file.path().to_slash_lossy().into_owned();
         let (dest_rel, contents): (PathBuf, Vec<u8>) = match rel.strip_suffix(".template") {
@@ -1389,17 +1402,27 @@ pub fn scaffold_new_project_with(
                 } else {
                     stripped
                 };
+                let rendered = match bevy_features {
+                    Some(features) if stripped == "Cargo.toml" => {
+                        jackdaw_project_build::bevy_features::set_in_text(&rendered, features)
+                            .map_err(|error| ScaffoldError::Io(error.to_string()))?
+                    }
+                    _ => rendered,
+                };
                 (PathBuf::from(stripped), rendered.into_bytes())
             }
             None => (PathBuf::from(&rel), file.contents().to_vec()),
         };
+        rendered_files.push((dest_rel, contents));
+    }
 
+    let written = rendered_files.len();
+    for (dest_rel, contents) in rendered_files {
         let out_path = dest.join(&dest_rel);
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ScaffoldError::Io(format!("{e}")))?;
         }
         std::fs::write(&out_path, contents).map_err(|e| ScaffoldError::Io(format!("{e}")))?;
-        written += 1;
     }
 
     Ok(ScaffoldReport {
@@ -4990,5 +5013,138 @@ mod tests {
         assert!(root.join("jackdaw.toml").exists());
         assert!(root.join("src/lib.rs").exists());
         assert!(root.join(".jackdaw").is_dir());
+    }
+
+    #[test]
+    fn a_game_scaffolded_with_bevy_features_asks_for_them() {
+        use jackdaw_project_build::bevy_features::{BevyFeatures, read_manifest};
+        let dest = temp_dir("bevy_features_choice");
+        let wanted = BevyFeatures {
+            default_features: false,
+            features: ["3d".to_string(), "ui".to_string()].into(),
+        };
+        scaffold_new_project_choosing(
+            &dest,
+            "quiet-game",
+            TemplateKind::Game,
+            &ModuleCatalog::builtin().defaults(),
+            Some(&wanted),
+        )
+        .unwrap();
+        assert_eq!(read_manifest(&dest.join("Cargo.toml")).unwrap(), wanted);
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// The crates a game scaffolded with `modules` and `starter` depends on,
+    /// with the features it asks of each.
+    fn scaffolded_requests(
+        modules: &ModuleSet,
+        starter: StarterScene,
+    ) -> Vec<jackdaw_project_build::bevy_features::DependencyRequest> {
+        let dest = temp_dir("bevy_snapshot");
+        let _ = std::fs::remove_dir_all(&dest);
+        scaffold_new_project_with(&dest, "snapshot-game", TemplateKind::Game, modules).unwrap();
+        write_starter_scene(&dest, starter).unwrap();
+        let manifest = std::fs::read_to_string(dest.join("Cargo.toml")).unwrap();
+        let _ = std::fs::remove_dir_all(&dest);
+        let doc = manifest.parse::<toml_edit::DocumentMut>().unwrap();
+        let deps = doc["dependencies"].as_table_like().unwrap();
+        deps.iter()
+            .filter(|(key, _)| *key != "bevy")
+            .map(|(key, item)| {
+                let table = item.as_table_like();
+                let get = |field: &str| table.and_then(|table| table.get(field));
+                jackdaw_project_build::bevy_features::DependencyRequest {
+                    name: get("package")
+                        .and_then(toml_edit::Item::as_str)
+                        .unwrap_or(key)
+                        .to_string(),
+                    features: get("features")
+                        .and_then(toml_edit::Item::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|value| value.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    default_features: get("default-features")
+                        .and_then(toml_edit::Item::as_bool)
+                        .unwrap_or(true),
+                }
+            })
+            .collect()
+    }
+
+    /// The New Project page's picture of a new game's Bevy, checked against
+    /// the declarations of the crates a game scaffolded from each template
+    /// and with each module depends on, and against Bevy's feature tables.
+    #[test]
+    fn the_new_game_bevy_snapshot_matches_the_workspace() {
+        use jackdaw_project_build::bevy_features::BevyCatalog;
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let output = std::process::Command::new(
+            std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()),
+        )
+        .current_dir(&workspace)
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json = String::from_utf8_lossy(&output.stdout);
+        let catalog = ModuleCatalog::builtin();
+        let defaults = catalog.defaults();
+
+        let mut cases: Vec<(ModuleSet, StarterScene)> = [
+            StarterScene::ThreeD,
+            StarterScene::TwoD,
+            StarterScene::Empty,
+        ]
+        .into_iter()
+        .map(|starter| (defaults.clone(), starter))
+        .collect();
+        for module in catalog.modules() {
+            if catalog.unavailable(&module.id).is_none() {
+                let mut modules = defaults.clone();
+                modules.insert(module.id.clone());
+                cases.push((catalog.complete(modules), StarterScene::ThreeD));
+            }
+        }
+        for (modules, starter) in cases {
+            let requests = scaffolded_requests(&modules, starter);
+            let actual = BevyCatalog::for_dependencies(&json, &requests).unwrap();
+            let snapshot = BevyCatalog::new_game(&modules);
+            assert_eq!(
+                snapshot.forced(),
+                actual.forced(),
+                "a new game with {modules:?} and {starter:?} turns on other Bevy features than the snapshot lists"
+            );
+            let (facade, internal) = snapshot.tables();
+            let (actual_facade, actual_internal) = actual.tables();
+            for (name, entries) in facade {
+                assert_eq!(
+                    Some(entries),
+                    actual_facade.get(name),
+                    "bevy's `{name}` differs from the snapshot"
+                );
+            }
+            for (name, entries) in internal {
+                assert_eq!(
+                    Some(entries),
+                    actual_internal.get(name),
+                    "bevy_internal's `{name}` differs from the snapshot"
+                );
+            }
+            for name in snapshot.names().chain(["default"]) {
+                assert_eq!(
+                    snapshot.includes(name),
+                    actual.includes(name),
+                    "what `{name}` turns on differs from the snapshot"
+                );
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
 use bevy::window::{PrimaryWindow, RawHandleWrapper};
 use jackdaw_api::prelude::*;
+use jackdaw_project_build::bevy_features;
 use jackdaw_project_build::modules::ModuleCatalog;
 use jackdaw_releases::Channel;
 
@@ -35,6 +36,8 @@ pub(super) fn add_to_extension(ctx: &mut ExtensionContext) {
         .register_operator::<LauncherNewProjectTemplateOp>()
         .register_operator::<LauncherNewProjectEditorOp>()
         .register_operator::<LauncherNewProjectModuleOp>()
+        .register_operator::<LauncherNewProjectBevyFeaturesOpenOp>()
+        .register_operator::<LauncherNewProjectBevyFeatureOp>()
         .register_operator::<LauncherNewProjectGitOp>()
         .register_operator::<LauncherNewProjectBrowseOp>()
         .register_operator::<LauncherNewProjectCreateOp>()
@@ -540,6 +543,7 @@ pub fn launcher_new_project(
         .unwrap_or(form.template);
     let mut next = NewProjectForm {
         template,
+        bevy_features: template.bevy_features(),
         location: form.location.clone(),
         ..NewProjectForm::default()
     };
@@ -571,6 +575,7 @@ pub fn launcher_new_project_template(
     };
     if form.template != template {
         form.template = template;
+        form.bevy_features = template.bevy_features();
     }
     OperatorResult::Finished
 }
@@ -643,6 +648,85 @@ pub fn launcher_new_project_module(
     }
     if form.modules != modules {
         form.modules = modules;
+    }
+    OperatorResult::Finished
+}
+
+/// Show or hide the new project's Bevy features.
+#[operator(
+    id = "launcher.new_project_bevy_features_open",
+    leaves_history = true,
+    label = "Show Bevy Features",
+    description = "Show or hide the Bevy features the new project asks for.",
+    allows_undo = false,
+    params(enabled(bool, doc = "Shown or hidden."))
+)]
+pub fn launcher_new_project_bevy_features_open(
+    params: In<OperatorParameters>,
+    mut form: ResMut<NewProjectForm>,
+) -> OperatorResult {
+    let Some(enabled) = params.as_bool("enabled") else {
+        return OperatorResult::Cancelled;
+    };
+    if form.bevy_features_open != enabled {
+        form.bevy_features_open = enabled;
+    }
+    OperatorResult::Finished
+}
+
+/// Turn one of the new project's Bevy features on or off.
+#[operator(
+    id = "launcher.new_project_bevy_feature",
+    leaves_history = true,
+    label = "Set New Project Bevy Feature",
+    description = "Turn one of the Bevy features the new project asks for on or off. Features \
+                   Jackdaw turns on stay on.",
+    allows_undo = false,
+    params(
+        feature(
+            String,
+            doc = "A Bevy feature from the New project page's list, such as 3d."
+        ),
+        enabled(bool, doc = "On or off.")
+    )
+)]
+pub fn launcher_new_project_bevy_feature(
+    params: In<OperatorParameters>,
+    mut form: ResMut<NewProjectForm>,
+) -> OperatorResult {
+    let (Some(feature), Some(enabled)) = (params.as_str("feature"), params.as_bool("enabled"))
+    else {
+        warn!("launcher.new_project_bevy_feature: name a feature and whether it is enabled");
+        return OperatorResult::Cancelled;
+    };
+    if !bevy_features::GROUPS
+        .iter()
+        .any(|group| group.feature == feature)
+    {
+        warn!("launcher.new_project_bevy_feature: `{feature}` is not in the list");
+        return OperatorResult::Cancelled;
+    }
+    if form.template == Template::Extension {
+        return OperatorResult::Cancelled;
+    }
+    if form.editor.is_some() {
+        warn!(
+            "launcher.new_project_bevy_feature: another editor makes this project; choose Bevy features in it once the project is open"
+        );
+        return OperatorResult::Cancelled;
+    }
+    let catalog = bevy_features::BevyCatalog::new_game(&form.modules);
+    let state = form.bevy_features.state(feature, &catalog);
+    if state.is_locked() {
+        warn!(
+            "launcher.new_project_bevy_feature: {}",
+            state.note().unwrap_or_default()
+        );
+        return OperatorResult::Cancelled;
+    }
+    let next = form.bevy_features.with(feature, enabled, &catalog);
+    if form.bevy_features != next {
+        form.bevy_features = next;
     }
     OperatorResult::Finished
 }

@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use bevy::ui_widgets::ValueChange;
 use jackdaw_api::prelude::*;
 use jackdaw_feathers::text_edit::TextEditValue;
+use jackdaw_project_build::bevy_features::BevyFeatures;
 use jackdaw_project_build::modules::{ModuleCatalog, ModuleSet};
 use jackdaw_releases::Channel;
 
@@ -266,6 +267,11 @@ impl Template {
         }
     }
 
+    /// The Bevy features the template's game asks for.
+    pub fn bevy_features(self) -> BevyFeatures {
+        BevyFeatures::default()
+    }
+
     pub fn starter(self) -> jackdaw_editor_core::scaffold::StarterScene {
         match self {
             Self::TwoD => jackdaw_editor_core::scaffold::StarterScene::TwoD,
@@ -282,6 +288,9 @@ pub struct NewProjectForm {
     pub editor: Option<String>,
     pub template: Template,
     pub modules: ModuleSet,
+    pub bevy_features: BevyFeatures,
+    /// Whether the Bevy features list is shown.
+    pub bevy_features_open: bool,
     pub name: String,
     pub location: PathBuf,
     pub git: bool,
@@ -296,6 +305,8 @@ impl Default for NewProjectForm {
             editor: None,
             template: Template::default(),
             modules: ModuleCatalog::builtin().defaults(),
+            bevy_features: Template::default().bevy_features(),
+            bevy_features_open: false,
             name: "my_game".into(),
             location: jackdaw_editor_core::project::read_last_new_project_location()
                 .unwrap_or_else(default_projects_dir),
