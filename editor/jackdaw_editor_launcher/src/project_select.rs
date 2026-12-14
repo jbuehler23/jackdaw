@@ -2778,6 +2778,11 @@ fn poll_new_project_tasks(
                 // closed first so the open path spawns its own
                 // progress modal if the project needs a build.
                 commands.queue(move |world: &mut World| {
+                    let (notes, warnings): (Vec<_>, Vec<_>) =
+                        warnings.into_iter().partition(NewProjectWarning::is_note);
+                    for note in &notes {
+                        info!("{note}");
+                    }
                     if warnings.is_empty() {
                         close_new_project_modal(world);
                         enter_project(world, project_path);

@@ -331,6 +331,12 @@ pub enum NewProjectWarning {
 }
 
 impl NewProjectWarning {
+    /// True for a note the user does not have to act on before the project
+    /// opens.
+    pub fn is_note(&self) -> bool {
+        matches!(self, Self::CheckoutPaths { .. })
+    }
+
     /// One line naming the problem.
     pub fn summary(&self) -> String {
         match self {
