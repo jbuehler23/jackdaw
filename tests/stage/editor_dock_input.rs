@@ -688,60 +688,109 @@ fn a_split_of_groups_is_kept_as_large_as_the_groups_it_holds_need() {
     );
 }
 
-/// The share of its split the group `area` has, and the sum of that split's
-/// sizes.
-fn share_of(app: &App, area: &str) -> (f32, f32) {
-    let leaf = group(app, area);
+/// The share of its split `node` has, and the sum of that split's sizes.
+fn node_share(app: &App, node: DockNodeId) -> (f32, f32) {
     let tree = app.world().resource::<LiveDock>().tree();
-    let split = tree.parent_of(leaf).expect("a split");
+    let split = tree.parent_of(node).expect("a split");
     let children = (tree.node(split))
         .and_then(|node| node.as_split())
         .expect("a split")
         .children();
     let total: f32 = children.iter().map(|child| child.size).sum();
     let own = (children.iter())
-        .find(|child| child.node == leaf)
-        .expect("the group")
+        .find(|child| child.node == node)
+        .expect("the node")
         .size;
     (own / total, total)
+}
+
+/// The share of its split the group `area` has, and the sum of that split's
+/// sizes.
+fn share_of(app: &App, area: &str) -> (f32, f32) {
+    node_share(app, group(app, area))
+}
+
+/// The share of its row the column holding the group `area` has.
+fn column_share_of(app: &App, area: &str) -> (f32, f32) {
+    let column = (app.world().resource::<LiveDock>().tree())
+        .parent_of(group(app, area))
+        .expect("a column");
+    node_share(app, column)
+}
+
+/// The primary window's logical size.
+fn window_size(app: &mut App) -> Vec2 {
+    let window = app
+        .world_mut()
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(app.world())
+        .expect("a primary window");
+    Vec2::new(window.width(), window.height())
+}
+
+/// Ask `window.resize_panel` to give the panel of `area` `pixels` along
+/// `dimension`, "width" or "height".
+fn resize_panel(app: &mut App, area: &str, dimension: &'static str, pixels: f64) {
+    let result = app
+        .world_mut()
+        .operator("window.resize_panel")
+        .param("window_id", area.to_string())
+        .param(dimension, pixels)
+        .call()
+        .expect("window.resize_panel dispatches");
+    assert_eq!(result, OperatorResult::Finished);
 }
 
 #[test]
 fn resizing_a_panel_takes_the_space_from_its_neighbor_only() {
     let mut app = util::editor_test_app();
     jackdaw::init_layout(app.world_mut());
-    let width = app
-        .world_mut()
-        .query_filtered::<&Window, With<PrimaryWindow>>()
-        .single(app.world())
-        .expect("a primary window")
-        .width();
-    let resize = |app: &mut App, area: &str, pixels: f64| {
-        let result = app
-            .world_mut()
-            .operator("window.resize_panel")
-            .param("window_id", area.to_string())
-            .param("width", pixels)
-            .call()
-            .expect("window.resize_panel dispatches");
-        assert_eq!(result, OperatorResult::Finished);
-    };
+    let height = window_size(&mut app).y;
+    let (viewport, _) = share_of(&app, "center");
+    let (sidebar, _) = column_share_of(&app, "left");
 
-    resize(&mut app, "left", 300.0);
-    let (left, total) = share_of(&app, "left");
-    assert!((left - 300.0 / width).abs() < 0.01, "{left}");
-
-    resize(&mut app, "right_sidebar", 400.0);
-    let (left_after, total_after) = share_of(&app, "left");
-    let (right, _) = share_of(&app, "right_sidebar");
+    resize_panel(&mut app, "left", "height", 300.0);
+    let (outliner, total) = share_of(&app, "left");
+    assert!((outliner - 300.0 / height).abs() < 0.01, "{outliner}");
+    let (inspector, total_after) = share_of(&app, "right_sidebar");
     assert!(
-        (left_after - left).abs() < 1e-5,
-        "{left} became {left_after}"
+        (outliner + inspector - 1.0).abs() < 1e-5,
+        "the inspector took the rest: {inspector}"
     );
-    assert!((right - 400.0 / width).abs() < 0.01, "{right}");
     assert!(
         (total_after - total).abs() < 1e-4,
         "{total} became {total_after}"
+    );
+    let (viewport_after, _) = share_of(&app, "center");
+    let (sidebar_after, _) = column_share_of(&app, "left");
+    assert!((viewport_after - viewport).abs() < 1e-5, "{viewport_after}");
+    assert!((sidebar_after - sidebar).abs() < 1e-5, "{sidebar_after}");
+}
+
+#[test]
+fn widening_a_panel_in_a_column_widens_its_column() {
+    let mut app = util::editor_test_app();
+    jackdaw::init_layout(app.world_mut());
+    let width = window_size(&mut app).x;
+    let (outliner, _) = share_of(&app, "left");
+    let (_, total) = column_share_of(&app, "right_sidebar");
+
+    resize_panel(&mut app, "right_sidebar", "width", 400.0);
+    let (sidebar, total_after) = column_share_of(&app, "right_sidebar");
+    assert!((sidebar - 400.0 / width).abs() < 0.01, "{sidebar}");
+    assert!(
+        (total_after - total).abs() < 1e-4,
+        "{total} became {total_after}"
+    );
+    let (outliner_after, _) = share_of(&app, "left");
+    assert!(
+        (outliner_after - outliner).abs() < 1e-5,
+        "{outliner} became {outliner_after}"
+    );
+    assert_eq!(
+        column_share_of(&app, "left").0,
+        sidebar,
+        "the outliner shares the column"
     );
 }
 
@@ -884,7 +933,7 @@ fn a_layout_saved_by_a_later_editor_is_backed_up() {
 }
 
 /// Make the dock fill the window, as the editor layout does.
-fn fill_window(app: &mut App) {
+pub(crate) fn fill_window(app: &mut App) {
     let dock = host(app);
     let mut node = app
         .world_mut()
@@ -895,7 +944,7 @@ fn fill_window(app: &mut App) {
 }
 
 /// The group entity Bevy's dock built for `leaf`.
-fn group_entity(app: &mut App, leaf: DockNodeId) -> Entity {
+pub(crate) fn group_entity(app: &mut App, leaf: DockNodeId) -> Entity {
     let dock = host(app);
     let world = app.world_mut();
     world
