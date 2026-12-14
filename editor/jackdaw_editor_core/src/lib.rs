@@ -136,6 +136,7 @@ pub use primitive_ops::{bool_param, float_param, int_param, scene_node, vec3_par
 pub mod probe_bake;
 pub mod progress;
 pub mod project;
+pub mod project_bevy_features;
 pub mod project_build;
 pub mod project_definitions;
 pub mod project_modules;
@@ -491,6 +492,7 @@ impl Plugin for EditorCorePlugin {
         .add_plugins(play_settings::PlaySettingsPlugin)
         .add_plugins(module_picker::ModulePickerPlugin)
         .add_plugins(project_modules::ProjectModulesPlugin)
+        .add_plugins(project_bevy_features::ProjectBevyFeaturesPlugin)
         .add_plugins(panel_focus::PanelFocusPlugin)
         .add_plugins((
             (
@@ -1450,6 +1452,7 @@ fn file_menu_rows(hot_reload_label: &str, recent: Vec<(String, String)>) -> Vec<
             op_entry::<app_ops::AppOpenKeybindsOp>("Keybinds..."),
             op_entry::<app_ops::AppOpenExtensionsOp>("Extensions..."),
             op_entry::<project_modules::ProjectModulesOp>("Modules..."),
+            op_entry::<project_bevy_features::ProjectBevyFeaturesOp>("Bevy Features..."),
             op_entry::<app_ops::AppToggleHotReloadOp>(hot_reload_label),
             op_entry::<app_ops::AppGoHomeOp>("Home"),
         ],

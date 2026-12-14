@@ -37,6 +37,7 @@ mod play_controls;
 mod play_open_scene;
 mod play_revert;
 mod play_saves_nothing;
+mod project_bevy_features;
 mod project_definitions;
 mod project_startup;
 mod project_window;

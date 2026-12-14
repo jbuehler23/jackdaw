@@ -309,6 +309,7 @@ impl JackdawExtension for JackdawCoreExtension {
         crate::pie::add_to_extension(ctx);
         crate::play_settings::add_to_extension(ctx);
         crate::project_modules::add_to_extension(ctx);
+        crate::project_bevy_features::add_to_extension(ctx);
         crate::texture_files::add_to_extension(ctx);
         crate::lod_group::add_to_extension(ctx);
         crate::model_lod::add_to_extension(ctx);

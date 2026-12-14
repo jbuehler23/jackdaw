@@ -18,6 +18,7 @@
 //! share the editor's Bevy types and therefore compile against jackdaw's
 //! prebuilt SDK so the artifact can be dlopened in-process.
 
+pub mod bevy_features;
 pub mod bevy_source;
 pub mod bootstrap;
 pub mod build_source;

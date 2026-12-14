@@ -35,6 +35,20 @@ pub fn scaffold_project_with(
     starter: jackdaw_editor_core::scaffold::StarterScene,
     git: bool,
 ) -> Result<PathBuf, jackdaw_editor_core::scaffold::ScaffoldError> {
+    scaffold_project_choosing(name, location, kind, modules, starter, git, None)
+}
+
+/// As [`scaffold_project_with`], with the game asking for `bevy_features`
+/// when given.
+pub fn scaffold_project_choosing(
+    name: &str,
+    location: &Path,
+    kind: jackdaw_editor_core::scaffold::TemplateKind,
+    modules: &jackdaw_project_build::modules::ModuleSet,
+    starter: jackdaw_editor_core::scaffold::StarterScene,
+    git: bool,
+    bevy_features: Option<&jackdaw_project_build::bevy_features::BevyFeatures>,
+) -> Result<PathBuf, jackdaw_editor_core::scaffold::ScaffoldError> {
     // The default location is a guess (`~/Projects`) that does not
     // exist on a fresh machine, so refusing here failed the very first
     // New Game a downloaded jackdaw ever sees, for a path the user
@@ -48,7 +62,13 @@ pub fn scaffold_project_with(
         })?;
     }
     let dest = location.join(name);
-    jackdaw_editor_core::scaffold::scaffold_new_project_with(&dest, name, kind, modules)?;
+    jackdaw_editor_core::scaffold::scaffold_new_project_choosing(
+        &dest,
+        name,
+        kind,
+        modules,
+        bevy_features,
+    )?;
     if kind == jackdaw_editor_core::scaffold::TemplateKind::Game {
         jackdaw_editor_core::scaffold::write_starter_scene(&dest, starter)?;
     }

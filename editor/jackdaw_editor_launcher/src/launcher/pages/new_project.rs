@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use bevy::feathers::controls::{
-    ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
+    ButtonVariant, FeathersDisclosureToggle, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
+    FeathersMenuPopup,
 };
 use bevy::feathers::theme::ThemedText;
 use bevy::input_focus::tab_navigation::TabGroup;
@@ -15,6 +16,7 @@ use bevy::ui_widgets::Button;
 use jackdaw_feathers::button::ButtonOperatorCall;
 use jackdaw_feathers::icons::Icon;
 use jackdaw_feathers::tokens;
+use jackdaw_project_build::bevy_features::{self, BevyCatalog, FeatureGroup};
 use jackdaw_project_build::modules::ModuleCatalog;
 
 use super::super::model::{editor_chip, version_label};
@@ -29,6 +31,7 @@ pub enum NewProjectRegion {
     Editor,
     Templates,
     Modules,
+    BevyFeatures,
     Extensions,
     Details,
     Git,
@@ -44,12 +47,19 @@ impl NewProjectRegion {
             Self::Editor => before.editor != now.editor,
             Self::Templates | Self::Details | Self::Extensions => before.template != now.template,
             Self::Modules => before.template != now.template || before.modules != now.modules,
+            Self::BevyFeatures => {
+                before.template != now.template
+                    || before.editor != now.editor
+                    || before.bevy_features != now.bevy_features
+                    || before.bevy_features_open != now.bevy_features_open
+            }
             Self::Git => before.git != now.git,
             Self::Preview => {
                 before.name != now.name
                     || before.location != now.location
                     || before.template != now.template
                     || before.modules != now.modules
+                    || before.bevy_features != now.bevy_features
                     || before.editor != now.editor
                     || before.git != now.git
             }
@@ -115,6 +125,8 @@ pub fn page() -> impl Scene {
                     --
                     ~{NewProjectRegion::Modules} Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
                     --
+                    ~{NewProjectRegion::BevyFeatures} Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
+                    --
                     ~{NewProjectRegion::Extensions} Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
                 ]
                 --
@@ -175,6 +187,7 @@ pub fn region(
         NewProjectRegion::Editor => ui::boxed(editor_picker(launcher, form)),
         NewProjectRegion::Templates => ui::boxed(templates(form)),
         NewProjectRegion::Modules => ui::boxed(modules(form, catalog)),
+        NewProjectRegion::BevyFeatures => ui::boxed(bevy_features(form)),
         NewProjectRegion::Extensions => ui::boxed(extensions(form, catalog)),
         NewProjectRegion::Details => ui::boxed(details(form)),
         NewProjectRegion::Git => ui::boxed(ui::checkbox(
@@ -379,6 +392,99 @@ fn modules(
     }
 }
 
+/// The Bevy features the game asks for, under a disclosure that starts closed.
+fn bevy_features(form: &NewProjectForm) -> impl Scene {
+    let open = form.bevy_features_open;
+    let mut body: ui::Scenes = Vec::new();
+    if open {
+        body.push(ui::boxed(ui::note(
+            bevy_features::REBUILD_NOTE,
+            tokens::TEXT_SECONDARY,
+        )));
+        if form.editor.is_some() {
+            body.push(ui::boxed(ui::note(
+                "Choose them in that editor once the project is open: File > Bevy Features.",
+                tokens::TEXT_SECONDARY,
+            )));
+        } else {
+            let catalog = BevyCatalog::new_game();
+            for group in bevy_features::groups(&catalog) {
+                body.push(ui::boxed(bevy_feature_row(form, group, &catalog)));
+            }
+        }
+    }
+    let shown = form.template != Template::Extension;
+    let toggle = ui::ToggleOperatorCall(ButtonOperatorCall::new(
+        "launcher.new_project_bevy_features_open",
+    ));
+    let summary = if form.editor.is_some() {
+        String::new()
+    } else {
+        form.bevy_features.describe(&BevyCatalog::new_game())
+    };
+    bsn! {
+        BevyFeaturesSection
+        Node {
+            display: {if shown { Display::Flex } else { Display::None }},
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+        }
+        Children [
+            Node { flex_direction: FlexDirection::Row, column_gap: px(8), align_items: AlignItems::Center }
+            Children [
+                @FeathersDisclosureToggle
+                ~{toggle}
+                @{ui::toggle_state(open, false)}
+                --
+                @{label("Bevy features")}
+                --
+                @{ui::dim(summary)}
+            ]
+            --
+            Node {
+                display: {if open { Display::Flex } else { Display::None }},
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+                padding: UiRect::axes(px(10), px(6)),
+                border_radius: BorderRadius::all(px(4)),
+            }
+            BackgroundColor(tokens::ELEVATED_BG)
+            Children [ {body} ]
+        ]
+    }
+}
+
+/// Marks the New project page's Bevy features section.
+#[derive(Component, Default, Clone)]
+pub struct BevyFeaturesSection;
+
+fn bevy_feature_row(
+    form: &NewProjectForm,
+    group: FeatureGroup,
+    catalog: &BevyCatalog,
+) -> impl Scene {
+    let state = form.bevy_features.state(group.feature, catalog);
+    let call = ButtonOperatorCall::new("launcher.new_project_bevy_feature")
+        .with_param("feature", group.feature);
+    let mut text: ui::Scenes = vec![ui::boxed(ui::note(group.detail, tokens::TEXT_SECONDARY))];
+    if let Some(note) = state.note() {
+        text.push(ui::boxed(ui::note(note, tokens::TEXT_SUBTLE)));
+    }
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: px(8),
+            min_height: px(30),
+        }
+        Children [
+            Node { min_width: px(180), flex_shrink: 0.0 } Children [ @{ui::checkbox(group.label, state.is_on(), state.is_locked(), call)} ]
+            --
+            @{ui::fill(text)}
+        ]
+    }
+}
+
 /// The editor extensions turned on in the global list, which a new project
 /// starts with. Built-in extensions are left out.
 pub fn global_extensions(
@@ -491,10 +597,15 @@ pub fn will_write(launcher: &Launcher, form: &NewProjectForm) -> Vec<String> {
         ];
     }
     let catalog = ModuleCatalog::builtin();
-    let mut crates = vec![
-        format!("bevy {bevy}"),
-        format!("jackdaw_runtime {}", version_label(&version)),
-    ];
+    let bevy = if form.editor.is_some() || form.bevy_features == form.template.bevy_features() {
+        format!("bevy {bevy}")
+    } else {
+        format!(
+            "bevy {bevy} ({})",
+            form.bevy_features.describe(&BevyCatalog::new_game())
+        )
+    };
+    let mut crates = vec![bevy, format!("jackdaw_runtime {}", version_label(&version))];
     for id in &form.modules {
         if let Some(module) = catalog.get(id) {
             for dependency in &module.crates {
@@ -651,14 +762,18 @@ pub fn create_project(world: &mut World, form: NewProjectForm) {
         }
         None => {
             let location = form.location.clone();
+            let features = (form.template != Template::Extension
+                && form.bevy_features != form.template.bevy_features())
+            .then(|| form.bevy_features.clone());
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                crate::new_project::scaffold_project_with(
+                crate::new_project::scaffold_project_choosing(
                     &name,
                     &location,
                     form.template.kind(),
                     &form.modules,
                     form.template.starter(),
                     form.git,
+                    features.as_ref(),
                 )
                 .map_err(|error| error.to_string())
             });
