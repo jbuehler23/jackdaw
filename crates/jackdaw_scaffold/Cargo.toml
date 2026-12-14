@@ -12,7 +12,6 @@ jackdaw_env.workspace = true
 jackdaw_project_build.workspace = true
 dunce = "1.0.5"
 path-slash.workspace = true
-tracing.workspace = true
 # Format-preserving TOML edits for `jd import` (existing-project integration).
 toml_edit = "0.25"
 # Compare a project's declared bevy requirement against the supported

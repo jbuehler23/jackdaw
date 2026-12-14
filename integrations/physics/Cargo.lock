@@ -4950,7 +4950,6 @@ dependencies = [
  "semver",
  "syn 2.0.119",
  "toml_edit",
- "tracing",
 ]
 
 [[package]]

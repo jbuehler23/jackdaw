@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use include_dir::{Dir, include_dir};
+use jackdaw_project_build::bevy_source::PinError;
+use jackdaw_project_build::build_source::BuildSource;
 use jackdaw_project_build::modules::{GameDependencies, ModuleCatalog, ModuleSet};
 use jackdaw_project_build::runtime_wiring::{
     PIE_FEATURE, RUNTIME_CRATE, RuntimeDependency, RuntimeWiring,
@@ -263,18 +265,6 @@ pub fn run_new_cli(args: &[String]) -> ExitCode {
             // index, which is slow enough to look like a hang.
             println!("  checking dependencies resolve...");
             let warnings = check_new_project(&dest);
-            // The dev-checkout rewrite logs through `warn!`, which the
-            // CLI has no subscriber for, so without this the user ships
-            // a manifest full of absolute local paths and only finds
-            // out from a collaborator's failing build.
-            if let Some(checkout) = crate::dev_checkout::jackdaw_dev_checkout() {
-                println!(
-                    "\nnote: this jackdaw runs from the checkout at {}, so the new project \
-                     depends on its crates by path. That Cargo.toml is local to this machine; \
-                     switch those back to versions before sharing it.",
-                    checkout.display()
-                );
-            }
             for warning in &warnings {
                 eprintln!("\nwarning: {warning}");
             }
@@ -322,9 +312,31 @@ pub enum NewProjectWarning {
         /// Cargo's first error line for the project.
         detail: String,
     },
+    /// The project's lockfile could not be held at the Bevy commit this
+    /// editor is built against.
+    BevyUnpinned {
+        /// The new project's directory.
+        project: PathBuf,
+        /// Why, with the commit.
+        error: PinError,
+    },
+    /// The project depends on the jackdaw crates of the checkout this editor
+    /// runs from, by a path local to this machine.
+    CheckoutPaths {
+        /// The new project's directory.
+        project: PathBuf,
+        /// The checkout the paths point into.
+        checkout: PathBuf,
+    },
 }
 
 impl NewProjectWarning {
+    /// True for a note the user does not have to act on before the project
+    /// opens.
+    pub fn is_note(&self) -> bool {
+        matches!(self, Self::CheckoutPaths { .. })
+    }
+
     /// One line naming the problem.
     pub fn summary(&self) -> String {
         match self {
@@ -335,6 +347,14 @@ impl NewProjectWarning {
             Self::DependenciesUnresolved { source, .. } => {
                 format!("The jackdaw crates could not be resolved from {source}")
             }
+            Self::BevyUnpinned { error, .. } => format!(
+                "Bevy could not be held at {}, the commit this editor is built against",
+                error.rev
+            ),
+            Self::CheckoutPaths { checkout, .. } => format!(
+                "The project depends on the jackdaw crates in the checkout at {} by path",
+                checkout.display()
+            ),
         }
     }
 
@@ -353,26 +373,87 @@ impl NewProjectWarning {
                 "Once that source is reachable, run jd doctor --project {} to check again",
                 project.display()
             ),
+            Self::BevyUnpinned { project, error } => {
+                format!("Run {} in {}", error.command(), project.display())
+            }
+            Self::CheckoutPaths { .. } => "Its Cargo.toml is local to this machine; switch \
+                                           those dependencies back to versions before sharing it"
+                .to_string(),
         }
     }
 
-    /// Cargo's own error line.
+    /// Cargo's own error line, empty when cargo reported nothing.
     pub fn cargo_error(&self) -> &str {
         match self {
             Self::EnclosingWorkspaceBroken { detail, .. }
             | Self::DependenciesUnresolved { detail, .. } => detail,
+            Self::BevyUnpinned { error, .. } => &error.detail,
+            Self::CheckoutPaths { .. } => "",
         }
     }
 }
 
-/// Where a project scaffolded by this editor fetches the jackdaw crates
-/// from: the checkout it runs from when the scaffold was rewritten to path
-/// dependencies on it, otherwise the source this build was made from.
-fn jackdaw_source_description() -> String {
-    match crate::dev_checkout::jackdaw_dev_checkout() {
-        Some(checkout) => format!("the checkout at {}", checkout.display()),
-        None => jackdaw_project_build::build_source::build_source().describe(),
+/// Where a project this editor scaffolds or imports fetches the jackdaw
+/// crates from: the checkout it runs from, otherwise the source this build
+/// was made from.
+pub(crate) fn project_jackdaw_source() -> BuildSource {
+    jackdaw_source_for(
+        crate::dev_checkout::jackdaw_dev_checkout(),
+        jackdaw_project_build::build_source::build_source(),
+    )
+}
+
+/// The checkout an editor runs from, when it runs from one, otherwise
+/// `built`, the source it was made from.
+fn jackdaw_source_for(checkout: Option<PathBuf>, built: BuildSource) -> BuildSource {
+    match checkout {
+        Some(checkout) => BuildSource::Path(checkout),
+        None => built,
     }
+}
+
+/// The note for a project that depends on the jackdaw crates of `checkout`
+/// by path.
+fn checkout_path_note(checkout: &Path) -> String {
+    format!(
+        "this jackdaw runs from the checkout at {}, so the project depends on its crates by \
+         path. That Cargo.toml is local to this machine; switch those back to versions before \
+         sharing it.",
+        checkout.display()
+    )
+}
+
+/// The `[dependencies]` of `manifest` that point into `checkout` by path.
+fn checkout_dependencies(manifest: &str, checkout: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(doc) = manifest.parse::<DocumentMut>() else {
+        return std::collections::BTreeSet::new();
+    };
+    let Some(deps) = doc
+        .get("dependencies")
+        .and_then(toml_edit::Item::as_table_like)
+    else {
+        return std::collections::BTreeSet::new();
+    };
+    deps.iter()
+        .filter(|(_, entry)| {
+            entry
+                .get("path")
+                .and_then(toml_edit::Item::as_str)
+                .is_some_and(|path| Path::new(path).starts_with(checkout))
+        })
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Whether a manifest going from `before` to `after` gains a dependency on
+/// `checkout` by path.
+fn adds_checkout_dependency(before: &str, after: &str, checkout: &Path) -> bool {
+    !checkout_dependencies(after, checkout).is_subset(&checkout_dependencies(before, checkout))
+}
+
+/// [`project_jackdaw_source`] as a phrase.
+fn jackdaw_source_description() -> String {
+    project_jackdaw_source().describe()
 }
 
 /// The project's path relative to the workspace root, as written in that
@@ -419,6 +500,15 @@ impl std::fmt::Display for NewProjectWarning {
                  `jd doctor --project {}` once that source is reachable.",
                 project.display()
             ),
+            Self::BevyUnpinned { project, error } => write!(
+                f,
+                "{} ({}); run `{}` in {}",
+                self.summary(),
+                error.detail,
+                error.command(),
+                project.display()
+            ),
+            Self::CheckoutPaths { checkout, .. } => f.write_str(&checkout_path_note(checkout)),
         }
     }
 }
@@ -430,13 +520,18 @@ pub fn check_new_project(dest: &Path) -> Vec<NewProjectWarning> {
     check_new_project_with(
         dest,
         jackdaw_project_build::cargo_meta::resolve_dependencies,
+        jackdaw_project_build::bevy_source::pin_project,
+        crate::dev_checkout::jackdaw_dev_checkout().as_deref(),
     )
 }
 
-/// [`check_new_project`] with the resolver supplied by the caller.
+/// [`check_new_project`] with the resolver, the Bevy pin and the checkout
+/// this editor runs from supplied by the caller.
 fn check_new_project_with(
     dest: &Path,
     resolves: impl Fn(&Path) -> Result<(), String>,
+    pins: impl Fn(&Path) -> Result<Option<String>, PinError>,
+    checkout: Option<&Path>,
 ) -> Vec<NewProjectWarning> {
     let mut warnings = Vec::new();
     // Creating a project inside an existing repo is normal, and a
@@ -452,6 +547,12 @@ fn check_new_project_with(
             detail,
         });
     }
+    if let Err(error) = pins(dest) {
+        warnings.push(NewProjectWarning::BevyUnpinned {
+            project: dest.to_path_buf(),
+            error,
+        });
+    }
     // A version that is not on the index yet would otherwise surface as
     // a baffling failure at the first build, with nothing connecting it
     // to the tool that wrote the file.
@@ -460,6 +561,15 @@ fn check_new_project_with(
             project: dest.to_path_buf(),
             source: jackdaw_source_description(),
             detail,
+        });
+    }
+    if let Some(checkout) = checkout
+        && let Ok(manifest) = std::fs::read_to_string(dest.join("Cargo.toml"))
+        && !checkout_dependencies(&manifest, checkout).is_empty()
+    {
+        warnings.push(NewProjectWarning::CheckoutPaths {
+            project: dest.to_path_buf(),
+            checkout: checkout.to_path_buf(),
         });
     }
     warnings
@@ -628,9 +738,34 @@ pub fn run_import_cli(args: &[String]) -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
+            let manifest = plan.package_dir.join("Cargo.toml");
+            let before = std::fs::read_to_string(&manifest).unwrap_or_default();
             match apply_import_plan(&plan) {
                 Ok(report) => {
                     println!("\nApplied {} change(s).", report.actions.len());
+                    let pinned = pin_imported_project(
+                        &plan,
+                        jackdaw_project_build::BEVY_REV,
+                        |rev| {
+                            println!(
+                                "  pinning bevy to {rev}, the commit this editor is built \
+                                 against..."
+                            );
+                        },
+                        jackdaw_project_build::bevy_source::pin_project,
+                    );
+                    match pinned {
+                        Some(Ok(pinned)) => println!("  {pinned}"),
+                        Some(Err(warning)) => eprintln!("warning: {warning}"),
+                        None => {}
+                    }
+                    if let Some(note) = import_path_note(
+                        &before,
+                        planned_write(&plan, &manifest),
+                        crate::dev_checkout::jackdaw_dev_checkout().as_deref(),
+                    ) {
+                        println!("\nnote: {note}");
+                    }
                     if report.created_lib_stub {
                         println!(
                             "\nYour project had no library target, so a `GamePlugin` stub was \
@@ -652,6 +787,57 @@ pub fn run_import_cli(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Hold the lockfile of the project `plan` imported at `rev`, the Bevy
+/// commit this editor is built against, when the project takes Bevy from the
+/// main branch of Bevy's own repository. Calls `announce` before `pins`
+/// runs. Returns what was done, or the warning that names the command to
+/// run instead; `None` when there was nothing to do.
+fn pin_imported_project(
+    plan: &ImportPlan,
+    rev: Option<&str>,
+    announce: impl FnOnce(&str),
+    pins: impl Fn(&Path) -> Result<Option<String>, PinError>,
+) -> Option<Result<String, NewProjectWarning>> {
+    let rev = rev?;
+    let member = std::fs::read_to_string(plan.package_dir.join("Cargo.toml")).ok()?;
+    let workspace = if plan.package_dir == plan.root {
+        None
+    } else {
+        Some(std::fs::read_to_string(plan.root.join("Cargo.toml")).ok()?)
+    };
+    if !jackdaw_project_build::bevy_source::tracks_bevy_main(&member, workspace.as_deref()) {
+        return None;
+    }
+    announce(rev);
+    match pins(&plan.root) {
+        Ok(pinned) => pinned.map(Ok),
+        Err(error) => Some(Err(NewProjectWarning::BevyUnpinned {
+            project: plan.root.clone(),
+            error,
+        })),
+    }
+}
+
+/// The contents `plan` writes to `path`, if it writes it.
+fn planned_write<'a>(plan: &'a ImportPlan, path: &Path) -> Option<&'a str> {
+    plan.changes.iter().find_map(|change| match change {
+        ImportChange::WriteFile {
+            path: written,
+            contents,
+            ..
+        } if written == path => Some(contents.as_str()),
+        _ => None,
+    })
+}
+
+/// The note for an import that rewrites the package manifest from `before`
+/// to `after`, when that adds a dependency by path on `checkout`, the
+/// checkout this editor runs from.
+fn import_path_note(before: &str, after: Option<&str>, checkout: Option<&Path>) -> Option<String> {
+    let checkout = checkout?;
+    adds_checkout_dependency(before, after?, checkout).then(|| checkout_path_note(checkout))
 }
 
 /// Plan the edits that bring a project up to this jackdaw: refresh the
@@ -957,8 +1143,7 @@ fn bump_jackdaw_deps(deps: &mut dyn toml_edit::TableLike, requirement: &str) -> 
             // version requirement to bring forward. A git dependency on this
             // build's own repository moves to the revision it was built at.
             if table.get("git").is_some()
-                && let jackdaw_project_build::build_source::BuildSource::Git { repository, rev } =
-                    jackdaw_project_build::build_source::build_source()
+                && let BuildSource::Git { repository, rev } = project_jackdaw_source()
                 && table.get("git").and_then(|git| git.as_str()) == Some(repository.as_str())
                 && table
                     .get("rev")
@@ -1216,11 +1401,6 @@ pub fn scaffold_new_project_with(
         std::fs::write(&out_path, contents).map_err(|e| ScaffoldError::Io(format!("{e}")))?;
         written += 1;
     }
-
-    // In a jackdaw source checkout, repoint the new project's jackdaw
-    // deps at the local workspace so it builds against the code being
-    // worked on rather than the last release.
-    crate::dev_checkout::rewrite_jackdaw_dep_for_dev_checkout(dest);
 
     Ok(ScaffoldReport {
         actions: vec![format!("scaffolded {written} files")],
@@ -1545,7 +1725,7 @@ pub fn plan_import_with_modules(
             notes.push(format!(
                 "add the runtime once the project is on bevy {}: cargo add {} --features {}",
                 jackdaw_project_build::BEVY_VERSION,
-                jackdaw_project_build::build_source::build_source().cargo_add("jackdaw_runtime"),
+                project_jackdaw_source().cargo_add("jackdaw_runtime"),
                 features.join(",")
             ));
         }
@@ -2568,12 +2748,11 @@ fn module_plugin_lines(modules: &ModuleSet) -> String {
         .collect()
 }
 
-/// How a scaffolded project asks for one of the public jackdaw crates: the
-/// registry line for a released editor, the exact revision for one built from
-/// git, the workspace crate for one built from a checkout. A version
-/// requirement alone would not resolve for a git-installed editor.
+/// How a scaffolded or imported project asks for one of the public jackdaw
+/// crates: the registry line for a released editor, the exact revision for
+/// one built from git, the checkout's crate for one running from a checkout.
 fn jackdaw_dep_requirement(crate_name: &str) -> String {
-    jackdaw_project_build::build_source::build_source().dep_requirement(crate_name)
+    project_jackdaw_source().dep_requirement(crate_name)
 }
 
 /// Title-case a kebab/snake name: `my-cool-game` becomes `My Cool Game`.
@@ -2725,13 +2904,18 @@ mod tests {
         let dest = outer.join("games").join("my-game");
         std::fs::create_dir_all(&dest).unwrap();
 
-        let warnings = check_new_project_with(&dest, |root| {
-            if root == outer {
-                Err("error: multiple workspace roots found".to_string())
-            } else {
-                Ok(())
-            }
-        });
+        let warnings = check_new_project_with(
+            &dest,
+            |root| {
+                if root == outer {
+                    Err("error: multiple workspace roots found".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Ok(None),
+            None,
+        );
 
         assert_eq!(
             warnings,
@@ -2754,8 +2938,321 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
 
         assert!(enclosing_workspace(&dest).is_none());
-        assert!(check_new_project_with(&dest, |_| Ok(())).is_empty());
+        assert!(check_new_project_with(&dest, |_| Ok(()), |_| Ok(None), None).is_empty());
         let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_new_project_whose_bevy_could_not_be_pinned_names_the_command_to_run() {
+        let location = temp_dir("unpinned");
+        let dest = location.join("my-game");
+        std::fs::create_dir_all(&dest).unwrap();
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+
+        let warnings = check_new_project_with(
+            &dest,
+            |_| Ok(()),
+            |_| {
+                Err(PinError {
+                    rev: rev.to_string(),
+                    detail: "error: failed to fetch".to_string(),
+                })
+            },
+            None,
+        );
+
+        assert!(
+            matches!(
+                warnings.as_slice(),
+                [NewProjectWarning::BevyUnpinned { project, .. }] if *project == dest
+            ),
+            "got: {warnings:?}"
+        );
+        let line = warnings[0].to_string();
+        assert!(!line.contains('\n'), "one line: {line}");
+        assert!(
+            line.contains(&format!("cargo update --package bevy --precise {rev}")),
+            "got: {line}"
+        );
+        assert!(line.contains(&dest.display().to_string()), "got: {line}");
+        assert!(
+            line.contains("error: failed to fetch"),
+            "the cause is named: {line}"
+        );
+        assert_eq!(warnings[0].cargo_error(), "error: failed to fetch");
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_new_project_is_pinned_before_its_dependencies_resolve() {
+        let location = temp_dir("pinned_first");
+        let dest = location.join("my-game");
+        std::fs::create_dir_all(&dest).unwrap();
+        let order = std::cell::RefCell::new(Vec::new());
+
+        let warnings = check_new_project_with(
+            &dest,
+            |_| {
+                order.borrow_mut().push("resolve");
+                Ok(())
+            },
+            |_| {
+                order.borrow_mut().push("pin");
+                Ok(Some("pinned bevy".to_string()))
+            },
+            None,
+        );
+
+        assert!(warnings.is_empty(), "got: {warnings:?}");
+        assert_eq!(order.into_inner(), ["pin", "resolve"]);
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_new_project_on_the_checkout_says_it_depends_on_it_by_path() {
+        let location = temp_dir("checkout_paths");
+        let dest = location.join("my-game");
+        std::fs::create_dir_all(&dest).unwrap();
+        let checkout = location.join("jackdaw");
+        std::fs::write(
+            dest.join("Cargo.toml"),
+            format!(
+                "[dependencies]\njackdaw_runtime = {{ path = '{}' }}\n",
+                checkout.join("crates/jackdaw_runtime").to_slash_lossy()
+            ),
+        )
+        .unwrap();
+
+        let warnings = check_new_project_with(&dest, |_| Ok(()), |_| Ok(None), Some(&checkout));
+        assert_eq!(
+            warnings,
+            vec![NewProjectWarning::CheckoutPaths {
+                project: dest.clone(),
+                checkout: checkout.clone(),
+            }]
+        );
+        assert!(
+            warnings[0]
+                .to_string()
+                .contains("depends on its crates by path")
+        );
+        assert!(warnings[0].cargo_error().is_empty());
+
+        let elsewhere = location.join("other-checkout");
+        assert!(
+            check_new_project_with(&dest, |_| Ok(()), |_| Ok(None), Some(&elsewhere)).is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn scaffolding_from_a_checkout_depends_on_its_crates_by_path() {
+        let Some(checkout) = crate::dev_checkout::jackdaw_dev_checkout() else {
+            return;
+        };
+        let modules = ModuleCatalog::builtin().complete(
+            ["physics", "multiplayer"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        );
+        let game = temp_dir("checkout_game").join("my-game");
+        scaffold_new_project_with(&game, "my-game", TemplateKind::Game, &modules).unwrap();
+        let manifest = std::fs::read_to_string(game.join("Cargo.toml")).unwrap();
+        let paths = checkout_dependencies(&manifest, &checkout);
+        for krate in [
+            "jackdaw_runtime",
+            "jackdaw_avian_integration",
+            "jackdaw_multiplayer",
+        ] {
+            assert!(paths.contains(krate), "{krate} by path, got:\n{manifest}");
+        }
+        let extension = temp_dir("checkout_ext").join("my-ext");
+        scaffold_new_project(&extension, "my-ext", TemplateKind::Extension).unwrap();
+        let manifest = std::fs::read_to_string(extension.join("Cargo.toml")).unwrap();
+        assert!(
+            checkout_dependencies(&manifest, &checkout).contains("jackdaw_extension"),
+            "got:\n{manifest}"
+        );
+        let _ = std::fs::remove_dir_all(game.parent().unwrap_or(&game));
+        let _ = std::fs::remove_dir_all(extension.parent().unwrap_or(&extension));
+    }
+
+    #[test]
+    fn an_editor_running_from_a_checkout_takes_the_jackdaw_crates_from_it() {
+        let built = BuildSource::Git {
+            repository: "https://example.com/jackdaw".to_string(),
+            rev: "abc".to_string(),
+        };
+        let checkout = PathBuf::from("/work/jackdaw");
+        assert_eq!(
+            jackdaw_source_for(Some(checkout.clone()), built.clone()),
+            BuildSource::Path(checkout)
+        );
+        assert_eq!(jackdaw_source_for(None, built.clone()), built);
+    }
+
+    #[test]
+    fn import_and_new_ask_for_the_runtime_from_the_same_source() {
+        let requirement = jackdaw_dep_requirement("jackdaw_runtime");
+        if let Some(checkout) = crate::dev_checkout::jackdaw_dev_checkout() {
+            assert_eq!(
+                requirement,
+                format!(
+                    "path = '{}'",
+                    checkout
+                        .join("crates")
+                        .join("jackdaw_runtime")
+                        .to_slash_lossy()
+                )
+            );
+        }
+        let root = bevy_game("runtime-source", &with_bevy("bevy = \"0.20\"\n"));
+        let plan = plan_import_project(&root, None).unwrap();
+        let cargo = planned_contents(&plan, &root.join("Cargo.toml")).expect("Cargo.toml edit");
+        assert!(cargo.contains(&requirement), "got:\n{cargo}");
+        let template = jackdaw_dep_requirement("jackdaw_runtime");
+        let game = temp_dir("runtime-source-new").join("my-game");
+        scaffold_new_project(&game, "my-game", TemplateKind::Game).unwrap();
+        let manifest = std::fs::read_to_string(game.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains(&template), "got:\n{manifest}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(game.parent().unwrap_or(&game));
+    }
+
+    fn imported(name: &str, bevy: &str) -> ImportPlan {
+        let root = temp_dir(name);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            format!("[package]\nname = \"game\"\n\n[dependencies]\nbevy = {bevy}\n"),
+        )
+        .unwrap();
+        ImportPlan {
+            root: root.clone(),
+            package_dir: root,
+            package_name: "game".to_string(),
+            changes: Vec::new(),
+            notes: Vec::new(),
+            migrated_bin_target: false,
+            detected_modules: ModuleSet::new(),
+            modules: ModuleSet::new(),
+        }
+    }
+
+    const MAIN: &str = "{ git = \"https://github.com/bevyengine/bevy\", branch = \"main\" }";
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn an_import_on_bevys_main_branch_is_pinned_after_saying_so() {
+        let plan = imported("import_pins", MAIN);
+        let announced = std::cell::Cell::new(false);
+        let pinned = pin_imported_project(
+            &plan,
+            Some(REV),
+            |rev| announced.set(rev == REV),
+            |root| {
+                assert_eq!(root, plan.root);
+                assert!(announced.get(), "announced before cargo runs");
+                Ok(Some(format!("pinned bevy to {REV}")))
+            },
+        );
+        assert_eq!(pinned, Some(Ok(format!("pinned bevy to {REV}"))));
+        let _ = std::fs::remove_dir_all(&plan.root);
+    }
+
+    #[test]
+    fn an_import_off_bevys_main_branch_is_left_alone() {
+        for (name, bevy) in [
+            (
+                "import_fork",
+                "{ git = \"https://github.com/someone/bevy\" }",
+            ),
+            (
+                "import_tag",
+                "{ git = \"https://github.com/bevyengine/bevy\", tag = \"v0.16.0\" }",
+            ),
+            ("import_release", "\"0.16\""),
+        ] {
+            let plan = imported(name, bevy);
+            let pinned = pin_imported_project(
+                &plan,
+                Some(REV),
+                |_| panic!("nothing to announce for {bevy}"),
+                |_| panic!("no pin for {bevy}"),
+            );
+            assert_eq!(pinned, None, "{bevy}");
+            let _ = std::fs::remove_dir_all(&plan.root);
+        }
+        let plan = imported("import_release_editor", MAIN);
+        assert_eq!(
+            pin_imported_project(&plan, None, |_| panic!("no pin"), |_| panic!("no pin")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&plan.root);
+    }
+
+    #[test]
+    fn an_import_whose_pin_fails_names_the_command_and_the_cause() {
+        let plan = imported("import_pin_fails", MAIN);
+        let pinned = pin_imported_project(
+            &plan,
+            Some(REV),
+            |_| {},
+            |_| {
+                Err(PinError {
+                    rev: REV.to_string(),
+                    detail: "unable to update https://github.com/bevyengine/bevy".to_string(),
+                })
+            },
+        );
+        let Some(Err(warning)) = pinned else {
+            panic!("a warning, got {pinned:?}");
+        };
+        let line = warning.to_string();
+        assert!(!line.contains('\n'), "one line: {line}");
+        assert!(line.contains(&format!("cargo update --package bevy --precise {REV}")));
+        assert!(line.contains("unable to update"), "got: {line}");
+        assert!(
+            line.contains(&plan.root.display().to_string()),
+            "got: {line}"
+        );
+        let _ = std::fs::remove_dir_all(&plan.root);
+    }
+
+    #[test]
+    fn an_import_mentions_the_checkout_only_when_it_writes_a_path_to_it() {
+        let checkout = Path::new("/work/jackdaw");
+        let runtime = "jackdaw_runtime = { path = '/work/jackdaw/crates/jackdaw_runtime' }\n";
+        let added = format!("[dependencies]\nbevy = \"0.20\"\n{runtime}");
+        let note = import_path_note(
+            "[dependencies]\nbevy = \"0.20\"\n",
+            Some(&added),
+            Some(checkout),
+        );
+        assert!(note.is_some_and(|note| note.contains("/work/jackdaw")));
+
+        let before = format!("[dependencies]\n{runtime}");
+        let featured = "[dependencies]\njackdaw_runtime = { path = '/work/jackdaw/crates/jackdaw_runtime', \
+                        features = [\"pie\"] }\n";
+        assert_eq!(
+            import_path_note(&before, Some(featured), Some(checkout)),
+            None
+        );
+
+        let inherited =
+            "[dependencies]\njackdaw_runtime = { workspace = true, features = [\"pie\"] }\n";
+        assert_eq!(
+            import_path_note("[dependencies]\n", Some(inherited), Some(checkout)),
+            None
+        );
+        assert_eq!(
+            import_path_note("[dependencies]\n", Some(&added), None),
+            None
+        );
+        assert_eq!(
+            import_path_note("[dependencies]\n", None, Some(checkout)),
+            None
+        );
     }
 
     #[test]
@@ -2764,9 +3261,12 @@ mod tests {
         let dest = location.join("my-game");
         std::fs::create_dir_all(&dest).unwrap();
 
-        let warnings = check_new_project_with(&dest, |_| {
-            Err("error: failed to select a version for `jackdaw_runtime`".to_string())
-        });
+        let warnings = check_new_project_with(
+            &dest,
+            |_| Err("error: failed to select a version for `jackdaw_runtime`".to_string()),
+            |_| Ok(None),
+            None,
+        );
 
         assert!(
             matches!(

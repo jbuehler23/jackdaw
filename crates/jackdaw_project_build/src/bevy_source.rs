@@ -8,7 +8,7 @@
 //! branch the jackdaw crates name; it would be a second copy of Bevy.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use jackdaw_env::user_toolchain_command;
 
@@ -55,26 +55,185 @@ pub fn locked_rev(lockfile: &str) -> Option<String> {
         })
 }
 
+/// Why a project's lockfile could not be held at a Bevy commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinError {
+    /// The commit the lockfile was to be held at.
+    pub rev: String,
+    /// What went wrong on one line: the last line cargo printed, where it
+    /// ran.
+    pub detail: String,
+}
+
+impl PinError {
+    /// The command that holds the lockfile at the commit, run in the project.
+    pub fn command(&self) -> String {
+        format!("cargo update --package bevy --precise {}", self.rev)
+    }
+}
+
+impl std::fmt::Display for PinError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "could not pin bevy to {}: {}", self.rev, self.detail)
+    }
+}
+
+/// The longest cause a [`PinError`] keeps, in characters.
+const CAUSE_LIMIT: usize = 200;
+
+/// The last non-empty line of `output`, trimmed and cut to [`CAUSE_LIMIT`]
+/// characters.
+fn short_cause(output: &str) -> String {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("cargo printed no reason");
+    match line.char_indices().nth(CAUSE_LIMIT) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+/// Whether the package whose manifest is `member` takes Bevy from the main
+/// branch of Bevy's own repository, with nothing patching it. `workspace` is
+/// the manifest of the workspace root when that is another file. Any other
+/// shape, a fork, a `rev` or `tag`, another branch, a registry version or a
+/// manifest that does not parse, reads as `false`.
+pub fn tracks_bevy_main(member: &str, workspace: Option<&str>) -> bool {
+    let Ok(member) = toml::from_str::<toml::Table>(member) else {
+        return false;
+    };
+    let workspace = match workspace.map(toml::from_str::<toml::Table>) {
+        Some(Ok(table)) => Some(table),
+        Some(Err(_)) => return false,
+        None => None,
+    };
+    let root = workspace.as_ref().unwrap_or(&member);
+    if patches_bevy(&member) || patches_bevy(root) {
+        return false;
+    }
+    let Some(bevy) = member.get("dependencies").and_then(|deps| deps.get("bevy")) else {
+        return false;
+    };
+    if bevy.get("workspace").and_then(toml::Value::as_bool) != Some(true) {
+        return is_bevy_main(bevy);
+    }
+    root.get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(|deps| deps.get("bevy"))
+        .is_some_and(is_bevy_main)
+}
+
+/// Whether `manifest` replaces `bevy` through `[patch]` or `[replace]`.
+fn patches_bevy(manifest: &toml::Table) -> bool {
+    let patched = manifest
+        .get("patch")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|sources| sources.values().any(|source| source.get("bevy").is_some()));
+    let replaced = manifest
+        .get("replace")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|specs| {
+            specs.keys().any(|spec| {
+                spec == "bevy" || spec.starts_with("bevy:") || spec.starts_with("bevy@")
+            })
+        });
+    patched || replaced
+}
+
+/// Whether the dependency `entry` names the main branch of Bevy's own
+/// repository and nothing else that picks a commit.
+fn is_bevy_main(entry: &toml::Value) -> bool {
+    const KEYS: [&str; 8] = [
+        "git",
+        "branch",
+        "version",
+        "package",
+        "features",
+        "default-features",
+        "default_features",
+        "optional",
+    ];
+    let Some(table) = entry.as_table() else {
+        return false;
+    };
+    table.keys().all(|key| KEYS.contains(&key.as_str()))
+        && table
+            .get("git")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|url| repository(url) == repository(BEVY_GIT))
+        && table
+            .get("branch")
+            .is_none_or(|branch| branch.as_str() == Some(BEVY_BRANCH))
+        && table
+            .get("package")
+            .is_none_or(|package| package.as_str() == Some("bevy"))
+}
+
+/// The scheme and host of a repository URL in lower case, and its path
+/// without a trailing slash or `.git`.
+fn repository(url: &str) -> Option<(String, String, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some((scheme.to_ascii_lowercase(), host.to_ascii_lowercase(), path))
+}
+
+/// What holding a lockfile at a Bevy commit takes.
+#[derive(Debug, PartialEq, Eq)]
+enum PinStep {
+    /// The lockfile is at the commit already, or takes Bevy from a registry.
+    Keep,
+    /// Write a lockfile, as there is none yet.
+    Create,
+    /// Move the lockfile to the commit, from the one it names, if any.
+    Move { from: Option<String> },
+}
+
+/// What holding `lockfile`, `None` when there is none yet, at `rev` takes.
+fn pin_step(lockfile: Option<&str>, rev: &str) -> PinStep {
+    let Some(text) = lockfile else {
+        return PinStep::Create;
+    };
+    match locked_rev(text) {
+        Some(locked) if locked == rev => PinStep::Keep,
+        Some(locked) => PinStep::Move { from: Some(locked) },
+        None if text.contains("name = \"bevy\"") => PinStep::Keep,
+        None => PinStep::Move { from: None },
+    }
+}
+
 /// Make the project at `root` resolve Bevy at [`BEVY_REV`], moving its
 /// lockfile with `cargo update --precise` when it names another commit or
-/// does not exist yet. Returns what it did, for the build log; `Ok(None)` for
+/// does not exist yet. Returns what it did, for a log; `Ok(None)` for
 /// a build on a Bevy release, a project that takes Bevy from the registry,
 /// and one already at the commit.
-pub fn pin_project(root: &Path) -> Result<Option<String>, String> {
-    let Some(rev) = BEVY_REV else {
+pub fn pin_project(root: &Path) -> Result<Option<String>, PinError> {
+    pin_project_at(root, BEVY_REV, || user_toolchain_command("cargo"))
+}
+
+/// [`pin_project`] to `rev`, running the cargo that `cargo` returns.
+fn pin_project_at(
+    root: &Path,
+    rev: Option<&str>,
+    cargo: impl Fn() -> Command,
+) -> Result<Option<String>, PinError> {
+    let Some(rev) = rev else {
         return Ok(None);
     };
-    let lockfile = workspace_lockfile(root)?;
-    let previous = match std::fs::read_to_string(&lockfile) {
-        Ok(text) => match locked_rev(&text) {
-            Some(locked) if locked == rev => return Ok(None),
-            Some(locked) => Some(locked),
-            None if text.contains("name = \"bevy\"") => return Ok(None),
-            None => None,
-        },
-        Err(_) => None,
+    let failed = |detail: String| PinError {
+        rev: rev.to_string(),
+        detail: short_cause(&detail),
     };
-    let mut command = user_toolchain_command("cargo");
+    let lockfile = workspace_lockfile(root).map_err(failed)?;
+    let text = std::fs::read_to_string(&lockfile).ok();
+    let step = pin_step(text.as_deref(), rev);
+    if step == PinStep::Keep {
+        return Ok(None);
+    }
+    let mut command = cargo();
     command
         .args(["update", "--package", "bevy", "--precise", rev])
         .current_dir(root)
@@ -83,19 +242,18 @@ pub fn pin_project(root: &Path) -> Result<Option<String>, String> {
     crate::detach_from_host_build(&mut command);
     let output = command
         .output()
-        .map_err(|error| format!("could not run cargo: {error}"))?;
+        .map_err(|error| failed(format!("could not run cargo: {error}")))?;
     if !output.status.success() {
-        return Err(format!(
-            "could not pin bevy to {rev}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failed(String::from_utf8_lossy(&output.stderr).to_string()));
     }
-    Ok(Some(match previous {
-        Some(previous) => {
-            format!("moved bevy from {previous} to {rev}, the commit this editor is built against")
-        }
-        None => format!("pinned bevy to {rev}, the commit this editor is built against"),
-    }))
+    let done = match step {
+        PinStep::Move { from: Some(from) } => format!("moved bevy from {from} to {rev}"),
+        PinStep::Create => format!("created Cargo.lock with bevy at {rev}"),
+        PinStep::Keep | PinStep::Move { from: None } => format!("pinned bevy to {rev}"),
+    };
+    Ok(Some(format!(
+        "{done}, the commit this editor is built against"
+    )))
 }
 
 /// The lockfile of the workspace `root` belongs to.
@@ -133,6 +291,205 @@ mod tests {
         let lockfile = "version = 4\n\n[[package]]\nname = \"bevy\"\nversion = \"0.20.0\"\n\
                         source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         assert_eq!(locked_rev(lockfile), None);
+    }
+
+    #[test]
+    fn a_lockfile_at_the_commit_or_on_a_registry_bevy_is_kept() {
+        let at = format!("[[package]]\nname = \"bevy\"\nsource = \"{MAIN}aaaa\"\n");
+        assert_eq!(pin_step(Some(&at), "aaaa"), PinStep::Keep);
+        let registry = "[[package]]\nname = \"bevy\"\nversion = \"0.20.0\"\n\
+                        source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        assert_eq!(pin_step(Some(registry), "aaaa"), PinStep::Keep);
+    }
+
+    #[test]
+    fn a_lockfile_at_another_commit_or_none_at_all_is_moved() {
+        let other = format!("[[package]]\nname = \"bevy\"\nsource = \"{MAIN}bbbb\"\n");
+        assert_eq!(
+            pin_step(Some(&other), "aaaa"),
+            PinStep::Move {
+                from: Some("bbbb".to_string())
+            }
+        );
+        assert_eq!(pin_step(None, "aaaa"), PinStep::Create);
+        assert_eq!(
+            pin_step(Some("version = 4\n"), "aaaa"),
+            PinStep::Move { from: None }
+        );
+    }
+
+    #[test]
+    fn a_build_on_a_bevy_release_leaves_the_project_alone() {
+        let project = tempfile::tempdir().expect("a temporary directory");
+        let pinned = pin_project_at(project.path(), None, || {
+            panic!("a release build runs no cargo")
+        });
+        assert_eq!(pinned, Ok(None));
+        assert!(!project.path().join("Cargo.lock").exists());
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn the_lockfile_ends_at_the_commit_it_is_pinned_to() {
+        let scratch = tempfile::tempdir().expect("a temporary directory");
+        let upstream = scratch.path().join("bevy");
+        std::fs::create_dir_all(upstream.join("src")).expect("upstream sources");
+        std::fs::write(
+            upstream.join("Cargo.toml"),
+            "[package]\nname = \"bevy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("upstream manifest");
+        std::fs::write(upstream.join("src/lib.rs"), "").expect("upstream library");
+        git(&upstream, &["init", "--quiet", "--initial-branch", "main"]);
+        git(&upstream, &["add", "."]);
+        git(&upstream, &["commit", "--quiet", "-m", "first"]);
+        let first = git(&upstream, &["rev-parse", "HEAD"]);
+        std::fs::write(upstream.join("src/lib.rs"), "pub fn second() {}\n")
+            .expect("upstream library");
+        git(&upstream, &["commit", "--quiet", "-am", "second"]);
+        let second = git(&upstream, &["rev-parse", "HEAD"]);
+
+        let project = scratch.path().join("game");
+        std::fs::create_dir_all(project.join("src")).expect("project sources");
+        let url = url_of(&upstream);
+        std::fs::write(
+            project.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"game\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [workspace]\n\n[dependencies]\nbevy = {{ git = \"{url}\", branch = \"main\" }}\n"
+            ),
+        )
+        .expect("project manifest");
+        std::fs::write(project.join("src/lib.rs"), "").expect("project library");
+
+        let home = scratch.path().join("cargo-home");
+        let cargo = || {
+            let mut command = user_toolchain_command("cargo");
+            command.env("CARGO_HOME", &home);
+            command
+        };
+        let lockfile = || std::fs::read_to_string(project.join("Cargo.lock")).unwrap_or_default();
+
+        let pinned = pin_project_at(&project, Some(&first), cargo).expect("pins a new lockfile");
+        assert!(pinned.is_some_and(|line| line.starts_with("created Cargo.lock")));
+        assert_eq!(locked_rev(&lockfile()), Some(first.clone()));
+
+        let moved = pin_project_at(&project, Some(&second), cargo).expect("moves the lockfile");
+        assert!(moved.is_some_and(|line| line.contains(&format!("from {first} to {second}"))));
+        assert_eq!(locked_rev(&lockfile()), Some(second.clone()));
+
+        assert_eq!(pin_project_at(&project, Some(&second), cargo), Ok(None));
+
+        let failed = pin_project_at(
+            &project,
+            Some("0000000000000000000000000000000000000000"),
+            cargo,
+        )
+        .expect_err("a commit the repository lacks");
+        assert!(!failed.detail.is_empty() && !failed.detail.contains('\n'));
+        assert_eq!(locked_rev(&lockfile()), Some(second));
+    }
+
+    #[test]
+    fn a_pin_failure_keeps_the_last_line_of_cargos_output() {
+        let output = "error: failed to load source for dependency `bevy`\n\n\
+                      Caused by:\n  unable to update https://github.com/bevyengine/bevy\n\n";
+        assert_eq!(
+            short_cause(output),
+            "unable to update https://github.com/bevyengine/bevy"
+        );
+        let long = "x".repeat(CAUSE_LIMIT + 50);
+        assert_eq!(short_cause(&long).len(), CAUSE_LIMIT + 3);
+        assert_eq!(short_cause(" \n"), "cargo printed no reason");
+    }
+
+    fn package_with(bevy: &str) -> String {
+        format!("[package]\nname = \"game\"\n\n[dependencies]\nbevy = {bevy}\n")
+    }
+
+    #[test]
+    fn bevys_own_main_branch_is_tracked() {
+        for bevy in [
+            "{ git = \"https://github.com/bevyengine/bevy\" }",
+            "{ git = \"https://github.com/bevyengine/bevy\", branch = \"main\" }",
+            "{ git = \"https://github.com/bevyengine/bevy.git\", branch = \"main\" }",
+            "{ git = \"https://GitHub.com/bevyengine/bevy/\", features = [\"dynamic_linking\"] }",
+        ] {
+            assert!(tracks_bevy_main(&package_with(bevy), None), "{bevy}");
+        }
+    }
+
+    #[test]
+    fn a_fork_a_commit_a_tag_another_branch_or_a_release_is_not_tracked() {
+        for bevy in [
+            "{ git = \"https://github.com/someone/bevy\", branch = \"main\" }",
+            "{ git = \"https://github.com/bevyengine/bevy\", rev = \"abc123\" }",
+            "{ git = \"https://github.com/bevyengine/bevy\", tag = \"v0.16.0\" }",
+            "{ git = \"https://github.com/bevyengine/bevy\", branch = \"release-0.16\" }",
+            "{ git = \"https://github.com/bevyengine/bevy\", package = \"bevy_internal\" }",
+            "{ path = \"../bevy\" }",
+            "\"0.16\"",
+        ] {
+            assert!(!tracks_bevy_main(&package_with(bevy), None), "{bevy}");
+        }
+        assert!(!tracks_bevy_main("[package]\nname = \"game\"\n", None));
+        assert!(!tracks_bevy_main("not toml [", None));
+    }
+
+    #[test]
+    fn a_patched_bevy_is_not_tracked() {
+        let main = package_with("{ git = \"https://github.com/bevyengine/bevy\" }");
+        let patched = format!(
+            "{main}\n[patch.\"https://github.com/bevyengine/bevy\"]\nbevy = {{ path = \"../bevy\" }}\n"
+        );
+        assert!(!tracks_bevy_main(&patched, None));
+        let replaced =
+            format!("{main}\n[replace]\n\"bevy:0.17.0-dev\" = {{ path = \"../bevy\" }}\n");
+        assert!(!tracks_bevy_main(&replaced, None));
+        let workspace = "[workspace]\nmembers = [\"game\"]\n\n\
+                         [patch.crates-io]\nbevy = { path = \"../bevy\" }\n";
+        assert!(!tracks_bevy_main(&main, Some(workspace)));
+    }
+
+    #[test]
+    fn a_member_inherits_bevy_from_its_workspace() {
+        let member = package_with("{ workspace = true, features = [\"wayland\"] }");
+        let on_main =
+            "[workspace.dependencies]\nbevy = { git = \"https://github.com/bevyengine/bevy\" }\n";
+        assert!(tracks_bevy_main(&member, Some(on_main)));
+        let on_release = "[workspace.dependencies]\nbevy = \"0.16\"\n";
+        assert!(!tracks_bevy_main(&member, Some(on_release)));
+        assert!(!tracks_bevy_main(&member, None));
+    }
+
+    fn url_of(path: &Path) -> String {
+        let path = path.to_string_lossy().replace('\\', "/");
+        if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        }
     }
 
     #[test]
