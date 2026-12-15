@@ -59,10 +59,12 @@ pub fn scaffold_project_choosing(
         bevy_features,
         &mut |_| {},
     )
+    .map(|(dest, _)| dest)
 }
 
 /// As [`scaffold_project_choosing`], handing `fill_progress` the progress of
-/// copying the prepared Bevy build into a game.
+/// copying the prepared Bevy build into a game. Returns the project and, for
+/// a game, what the copy did.
 pub fn scaffold_project_reporting(
     name: &str,
     location: &Path,
@@ -72,7 +74,10 @@ pub fn scaffold_project_reporting(
     git: bool,
     bevy_features: Option<&jackdaw_project_build::bevy_features::BevyFeatures>,
     fill_progress: &mut dyn FnMut(jackdaw_project_build::warm::FillProgress),
-) -> Result<PathBuf, jackdaw_editor_core::scaffold::ScaffoldError> {
+) -> Result<
+    (PathBuf, Option<jackdaw_project_build::warm::FillReport>),
+    jackdaw_editor_core::scaffold::ScaffoldError,
+> {
     // The default location is a guess (`~/Projects`) that does not
     // exist on a fresh machine, so refusing here failed the very first
     // New Game a downloaded jackdaw ever sees, for a path the user
@@ -93,6 +98,7 @@ pub fn scaffold_project_reporting(
         modules,
         bevy_features,
     )?;
+    let mut report = None;
     if kind == jackdaw_editor_core::scaffold::TemplateKind::Game {
         jackdaw_editor_core::scaffold::write_starter_scene(&dest, starter)?;
         let filled = jackdaw_project_build::warm::fill(
@@ -104,6 +110,7 @@ pub fn scaffold_project_reporting(
         if let Some(hint) = filled.hint() {
             bevy::log::info!("{hint}");
         }
+        report = Some(filled);
     }
     // Parity with `jd new`, which inits a repository the way `cargo new`
     // does. Two entry points producing differently-set-up projects is a
@@ -111,5 +118,5 @@ pub fn scaffold_project_reporting(
     if git {
         jackdaw_editor_core::scaffold::init_git_repository(&dest);
     }
-    Ok(dest)
+    Ok((dest, report))
 }

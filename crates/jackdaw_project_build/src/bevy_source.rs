@@ -7,8 +7,10 @@
 //! has to resolve exactly that commit. Cargo allows no `rev` beside the
 //! branch the jackdaw crates name; it would be a second copy of Bevy.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use jackdaw_env::user_toolchain_command;
 
@@ -214,11 +216,53 @@ pub fn pin_project(root: &Path) -> Result<Option<String>, PinError> {
     pin_project_at(root, BEVY_REV, || user_toolchain_command("cargo"))
 }
 
+/// [`pin_project`] for a caller that may stop it: runs `cargo`'s update in
+/// a process group of its own and stops that group once `cancel` is set,
+/// which fails the pin.
+pub fn pin_project_cancellable(
+    root: &Path,
+    cargo: &dyn Fn() -> Command,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, PinError> {
+    pin_project_cancellable_at(root, BEVY_REV, cargo, cancel)
+}
+
+fn pin_project_cancellable_at(
+    root: &Path,
+    rev: Option<&str>,
+    cargo: &dyn Fn() -> Command,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, PinError> {
+    pin_project_running(root, rev, cargo, |command| {
+        run_until_cancelled(command, cancel)
+    })
+}
+
 /// [`pin_project`] to `rev`, running the cargo that `cargo` returns.
 fn pin_project_at(
     root: &Path,
     rev: Option<&str>,
     cargo: impl Fn() -> Command,
+) -> Result<Option<String>, PinError> {
+    pin_project_running(root, rev, cargo, |mut command| {
+        let output = command
+            .output()
+            .map_err(|error| format!("could not run cargo: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    })
+}
+
+/// [`pin_project_at`] with `run` running the update and giving cargo's
+/// error output when it fails.
+fn pin_project_running(
+    root: &Path,
+    rev: Option<&str>,
+    cargo: impl Fn() -> Command,
+    run: impl FnOnce(Command) -> Result<(), String>,
 ) -> Result<Option<String>, PinError> {
     let Some(rev) = rev else {
         return Ok(None);
@@ -227,7 +271,9 @@ fn pin_project_at(
         rev: rev.to_string(),
         detail: short_cause(&detail),
     };
-    let lockfile = workspace_lockfile(root).map_err(failed)?;
+    let lockfile = workspace_manifest_with(root, &cargo)
+        .map_err(failed)?
+        .with_file_name("Cargo.lock");
     let text = std::fs::read_to_string(&lockfile).ok();
     let step = pin_step(text.as_deref(), rev);
     if step == PinStep::Keep {
@@ -240,12 +286,7 @@ fn pin_project_at(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     crate::detach_from_host_build(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| failed(format!("could not run cargo: {error}")))?;
-    if !output.status.success() {
-        return Err(failed(String::from_utf8_lossy(&output.stderr).to_string()));
-    }
+    run(command).map_err(failed)?;
     let done = match step {
         PinStep::Move { from: Some(from) } => format!("moved bevy from {from} to {rev}"),
         PinStep::Create => format!("created Cargo.lock with bevy at {rev}"),
@@ -256,6 +297,45 @@ fn pin_project_at(
     )))
 }
 
+/// Run `command` in a process group of its own until it exits, stopping
+/// the group once `cancel` is set. Gives its error output when it fails.
+fn run_until_cancelled(mut command: Command, cancel: &AtomicBool) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not run cargo: {error}"))?;
+    let errors = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = pipe.read_to_string(&mut text);
+            text
+        })
+    });
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            crate::warm::stop(&mut child);
+            return Err("stopped before it finished".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err(errors
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default());
+            }
+            Ok(None) => std::thread::sleep(crate::warm::CANCEL_POLL),
+            Err(error) => {
+                crate::warm::stop(&mut child);
+                return Err(format!("could not wait for cargo: {error}"));
+            }
+        }
+    }
+}
+
 /// The lockfile of the workspace `root` belongs to.
 pub(crate) fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
     Ok(workspace_manifest(root)?.with_file_name("Cargo.lock"))
@@ -263,7 +343,12 @@ pub(crate) fn workspace_lockfile(root: &Path) -> Result<PathBuf, String> {
 
 /// The root manifest of the workspace `root` belongs to.
 pub(crate) fn workspace_manifest(root: &Path) -> Result<PathBuf, String> {
-    let output = user_toolchain_command("cargo")
+    workspace_manifest_with(root, &|| user_toolchain_command("cargo"))
+}
+
+/// [`workspace_manifest`], asking the cargo that `cargo` returns.
+fn workspace_manifest_with(root: &Path, cargo: &dyn Fn() -> Command) -> Result<PathBuf, String> {
+    let output = cargo()
         .args(["locate-project", "--workspace", "--message-format", "plain"])
         .current_dir(root)
         .output()
@@ -271,9 +356,11 @@ pub(crate) fn workspace_manifest(root: &Path) -> Result<PathBuf, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    Ok(PathBuf::from(
-        String::from_utf8_lossy(&output.stdout).trim(),
-    ))
+    let manifest = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if manifest.is_empty() {
+        return Err("cargo did not say which workspace the project is in".to_string());
+    }
+    Ok(PathBuf::from(manifest))
 }
 
 #[cfg(test)]
@@ -415,6 +502,59 @@ mod tests {
         .expect_err("a commit the repository lacks");
         assert!(!failed.detail.is_empty() && !failed.detail.contains('\n'));
         assert_eq!(locked_rev(&lockfile()), Some(second));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_pin_stops_cargo_and_what_it_started() {
+        use std::time::{Duration, Instant};
+
+        let project = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"game\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .expect("project manifest");
+        std::fs::create_dir_all(project.path().join("src")).expect("project sources");
+        std::fs::write(project.path().join("src/lib.rs"), "").expect("project library");
+        let fake = || {
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                "case \"$1\" in \
+                 locate-project) echo \"$PWD/Cargo.toml\" ;; \
+                 update) sleep 30 & echo $! > update.pid.part && mv update.pid.part update.pid; wait ;; \
+                 esac",
+                "sh",
+            ]);
+            command
+        };
+        let pid_file = project.path().join("update.pid");
+        let cancel = AtomicBool::new(false);
+        let pinned = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !pid_file.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                cancel.store(true, Ordering::Relaxed);
+            });
+            pin_project_cancellable_at(project.path(), Some("aaaa"), &fake, &cancel)
+        });
+        assert!(pinned.is_err(), "a stopped pin does not succeed");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the update started")
+            .trim()
+            .parse()
+            .expect("a process id");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while jackdaw_env::process::is_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !jackdaw_env::process::is_alive(pid),
+            "the update's child is gone"
+        );
     }
 
     #[test]

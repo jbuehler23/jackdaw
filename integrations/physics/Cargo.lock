@@ -4547,6 +4547,7 @@ dependencies = [
  "jackdaw_api",
  "jackdaw_api_internal",
  "jackdaw_editor_core",
+ "jackdaw_env",
  "jackdaw_feathers",
  "jackdaw_package",
  "jackdaw_project_build",

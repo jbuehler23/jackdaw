@@ -35,6 +35,10 @@ static CONFIG: LazyLock<PathBuf> = LazyLock::new(|| {
     unsafe {
         std::env::set_var(jackdaw_env::paths::CONFIG_DIR_VAR, &dir);
         std::env::set_var(jackdaw_editor_core::project_build::ENV_PIE_PREBUILD, "0");
+        std::env::set_var(
+            jackdaw_editor_launcher::launcher::prepared_build::ENV_PREPARED_BUILD,
+            "0",
+        );
     }
     dir
 });
@@ -932,6 +936,207 @@ fn a_module_description_is_the_widest_part_of_its_row_in_a_narrow_window() {
             module.id,
             width(column),
             width(row),
+        );
+    }
+}
+
+/// The prepared Bevy build in the setup row, built with a cargo that reports
+/// two of three units and finishes once the test lets it.
+#[cfg(unix)]
+mod prepared_build {
+    use super::*;
+    use jackdaw_editor_launcher::launcher::NewProjectForm;
+    use jackdaw_editor_launcher::launcher::prepared_build::{
+        PreparedBuild, PreparedBuildState, PreparedBuildTools,
+    };
+    use jackdaw_project_build::warm::{WarmKey, WarmSet, warm_root};
+
+    const FAKE_CARGO: &str = r#"
+case "$1" in
+locate-project)
+  echo "$PWD/Cargo.toml" ;;
+build)
+  for n in 1 2; do echo "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"unit$n\"},\"fresh\":false}"; done
+  while [ ! -f ../go ]; do sleep 0.05; done
+  mkdir -p target/debug/build/serde/0f1a/fingerprint ;;
+tree)
+  printf 'prepared-bevy v0.1.0\nbevy v0.19.0\nserde v1.0.0\n' ;;
+esac
+"#;
+
+    fn set_for(editor: &str) -> Result<WarmSet, String> {
+        isolated();
+        let root = warm_root().ok_or("no folder for the prepared Bevy build")?;
+        Ok(WarmSet::new(
+            &root,
+            WarmKey {
+                editor: editor.to_string(),
+                bevy: "fake".to_string(),
+                rustc: "rustc 0.0.0-fake".to_string(),
+                cargo: "cargo 0.0.0-fake".to_string(),
+                target: "fake".to_string(),
+            },
+        ))
+    }
+
+    fn row_set() -> Result<WarmSet, String> {
+        set_for("row")
+    }
+
+    fn create_set() -> Result<WarmSet, String> {
+        set_for("create")
+    }
+
+    fn fake_prepare(dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"prepared-bevy\"\n",
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn fake_cargo() -> std::process::Command {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", FAKE_CARGO, "sh"]);
+        command
+    }
+
+    fn app_building_with(set: fn() -> Result<WarmSet, String>) -> App {
+        let mut app = launcher_app();
+        app.insert_resource(PreparedBuildTools {
+            set,
+            prepare: fake_prepare,
+            cargo: fake_cargo,
+        });
+        app.update();
+        let tools = *app.world().resource::<PreparedBuildTools>();
+        assert!(app.world_mut().resource_mut::<PreparedBuild>().look(tools));
+        util::update_until(
+            &mut app,
+            "the look at the set",
+            Duration::from_secs(30),
+            |app| state(app) == PreparedBuildState::Missing,
+        );
+        run(&mut app, "launcher.prepared_build_resume", &[]);
+        app
+    }
+
+    fn texts(app: &mut App) -> Vec<String> {
+        app.world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect()
+    }
+
+    fn shows(app: &mut App, line: &str) -> bool {
+        texts(app).iter().any(|text| text.contains(line))
+    }
+
+    fn state(app: &App) -> PreparedBuildState {
+        app.world().resource::<PreparedBuild>().state().clone()
+    }
+
+    #[test]
+    fn the_setup_row_shows_the_build_running_then_ready() {
+        let mut app = app_building_with(row_set);
+        util::update_until(
+            &mut app,
+            "two units counted",
+            Duration::from_secs(30),
+            |app| shows(app, "2 of 3"),
+        );
+        assert!(shows(
+            &mut app,
+            "Preparing Bevy for this editor. This happens once and takes ten to twenty minutes."
+        ));
+        assert_eq!(state(&app), PreparedBuildState::Building);
+        assert!(
+            shows(&mut app, "Extension SDK"),
+            "the SDK's line stays in the same row"
+        );
+
+        std::fs::write(row_set().unwrap().dir().join("go"), b"").unwrap();
+        util::update_until(&mut app, "the ready line", Duration::from_secs(30), |app| {
+            shows(app, "Bevy is prepared for new projects (")
+        });
+        assert!(matches!(state(&app), PreparedBuildState::Ready { .. }));
+        assert!(!shows(&mut app, "Preparing Bevy for this editor."));
+    }
+
+    #[test]
+    fn a_game_created_during_the_build_is_told_the_count_and_the_build_pauses() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_building_with(create_set);
+        util::update_until(
+            &mut app,
+            "two units counted",
+            Duration::from_secs(30),
+            |app| shows(app, "2 of 3"),
+        );
+        run(
+            &mut app,
+            "launcher.new_project",
+            &[("template", "3d".to_string().into())],
+        );
+        util::update_until(
+            &mut app,
+            "the page's note",
+            Duration::from_secs(10),
+            |app| {
+                shows(
+                    app,
+                    "The prepared Bevy build is not ready yet (2 of 3). A game created now \
+                     compiles Bevy itself on its first build",
+                )
+            },
+        );
+        run(
+            &mut app,
+            "launcher.new_project_git",
+            &[("enabled", false.into())],
+        );
+        run(
+            &mut app,
+            "launcher.new_project_create",
+            &[
+                ("name", "early_game".to_string().into()),
+                ("location", path_value(dir.path())),
+            ],
+        );
+        let project = dir.path().join(
+            jackdaw_editor_core::scaffold::validated_project_name("early_game")
+                .expect("a usable name"),
+        );
+        util::update_until(
+            &mut app,
+            "the new project to open",
+            Duration::from_secs(60),
+            |app| {
+                app.world()
+                    .get_resource::<jackdaw_editor_core::project::ProjectRoot>()
+                    .is_some_and(|root| root.root == project)
+            },
+        );
+        assert_eq!(
+            app.world().resource::<NewProjectForm>().status,
+            None,
+            "the page keeps no line about a project that already opened"
+        );
+        assert!(
+            !project.join("target").exists(),
+            "nothing was copied into the project"
+        );
+        util::update_until(
+            &mut app,
+            "the build to pause while the project is open",
+            Duration::from_secs(10),
+            |app| state(app) == PreparedBuildState::Paused,
+        );
+        assert!(
+            !app.world().resource::<PreparedBuild>().paused(),
+            "the launcher carries it on, so no pause is remembered"
         );
     }
 }

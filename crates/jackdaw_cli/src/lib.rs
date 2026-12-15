@@ -180,7 +180,10 @@ fn cmd_warm_build(
             eprintln!("jd warm: {}", status.describe());
             return ExitCode::FAILURE;
         }
-        warm::WarmStatus::Missing | warm::WarmStatus::Building | warm::WarmStatus::Stale(_) => {}
+        warm::WarmStatus::Missing
+        | warm::WarmStatus::Building
+        | warm::WarmStatus::Failed(_)
+        | warm::WarmStatus::Stale(_) => {}
     }
     println!(
         "jd warm: preparing Bevy once for this editor and compiler; new projects then compile \
@@ -1031,6 +1034,8 @@ mod tests {
 
         const FAKE_CARGO: &str = r#"
 case "$1" in
+locate-project)
+  echo "$PWD/Cargo.toml" ;;
 build)
   mkdir -p target/debug/build/serde/0f1a/fingerprint
   if [ -f fail ]; then echo "error: boom" >&2; exit 101; fi
@@ -1107,7 +1112,7 @@ esac
             prepare(&set.project_dir()).unwrap();
             std::fs::write(set.project_dir().join("fail"), "").unwrap();
             assert_eq!(run(&[], &set), ExitCode::FAILURE);
-            assert_eq!(set.status(), WarmStatus::Building);
+            assert!(matches!(set.status(), WarmStatus::Failed(_)));
             let _ = std::fs::remove_dir_all(&root);
         }
     }

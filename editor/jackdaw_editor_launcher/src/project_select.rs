@@ -532,6 +532,7 @@ pub(crate) fn transition_to_editor(world: &mut World, root: PathBuf) {
     match plan {
         None | Some(jackdaw_editor_core::restart::OpenPlan::Here) => {}
         Some(jackdaw_editor_core::restart::OpenPlan::Reopen) => {
+            crate::launcher::prepared_build::stop_for_handoff(world);
             reopen_in_new_process(root);
             return;
         }

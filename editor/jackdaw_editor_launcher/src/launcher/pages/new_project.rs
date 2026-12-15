@@ -22,6 +22,7 @@ use jackdaw_project_build::bevy_features::{self, BevyCatalog, FeatureGroup};
 use jackdaw_project_build::modules::ModuleCatalog;
 
 use super::super::model::{editor_chip, version_label};
+use super::super::prepared_build::{PreparedBuildState, PreparedProgress};
 use super::super::ui::{self, Tone};
 use super::super::{Launcher, LauncherField, NewProjectForm, Template, jd};
 use super::TextSlot;
@@ -171,6 +172,9 @@ pub fn page() -> impl Scene {
                     ~{NewProjectRegion::Preview} Node { flex_direction: FlexDirection::Column }
                     --
                     @{ui::spacer()}
+                    --
+                    PreparedBuildNote
+                    Node { flex_direction: FlexDirection::Column }
                     --
                     ~{NewProjectRegion::Footer} Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
                 ]
@@ -668,6 +672,61 @@ fn preview(launcher: &Launcher, form: &NewProjectForm) -> impl Scene {
     }
 }
 
+/// Where the page says that a new game will not be filled from the prepared
+/// Bevy build.
+#[derive(Component, Default, Clone)]
+pub struct PreparedBuildNote;
+
+/// The line the page shows when a game created now compiles Bevy on its
+/// first build, because the prepared Bevy build is not ready. `paused` is
+/// whether the person paused preparing it.
+pub fn prepared_note(
+    state: &PreparedBuildState,
+    progress: &PreparedProgress,
+    paused: bool,
+    form: &NewProjectForm,
+) -> Option<String> {
+    let filled_here = form.template.kind() == jackdaw_editor_core::scaffold::TemplateKind::Game
+        && form.editor.is_none();
+    if !filled_here {
+        return None;
+    }
+    match state {
+        PreparedBuildState::Unknown | PreparedBuildState::Ready { .. } => None,
+        PreparedBuildState::Building | PreparedBuildState::Waiting | PreparedBuildState::Paused => {
+            let count = progress
+                .count()
+                .map(|count| format!(" ({count})"))
+                .unwrap_or_default();
+            let next = if paused {
+                "Preparing Bevy is paused and resumes from the Projects page."
+            } else {
+                "Wait for the prepared build to skip that. Preparing Bevy carries on when you \
+                 come back here."
+            };
+            Some(format!(
+                "The prepared Bevy build is not ready yet{count}. A game created now compiles \
+                 Bevy itself on its first build. {next}"
+            ))
+        }
+        PreparedBuildState::Missing
+        | PreparedBuildState::Failed { .. }
+        | PreparedBuildState::Stale { .. }
+        | PreparedBuildState::Unusable
+        | PreparedBuildState::NotApplicable { .. } => Some(
+            "There is no prepared Bevy build, so this game compiles Bevy itself on its first \
+             build."
+                .to_string(),
+        ),
+    }
+}
+
+/// The log line after a game was created without the prepared Bevy build,
+/// naming why.
+pub fn unfilled_status(reason: &str) -> String {
+    format!("Created without the prepared Bevy build ({reason}), so its first build compiles Bevy.")
+}
+
 /// The New project page's Create button.
 #[derive(Component, Default, Clone)]
 pub struct CreateProjectButton;
@@ -699,7 +758,9 @@ fn footer(form: &NewProjectForm) -> impl Scene {
 /// A project being scaffolded by this editor.
 #[derive(Resource)]
 pub struct NewProjectTask {
-    task: Task<Result<PathBuf, String>>,
+    /// The project, and the log line when the prepared Bevy build was not
+    /// copied into it.
+    task: Task<Result<(PathBuf, Option<String>), String>>,
     /// How much of the prepared Bevy build has been copied into it, or
     /// [`NOT_COPYING`].
     fill_percent: Arc<AtomicU8>,
@@ -796,6 +857,12 @@ pub fn create_project(world: &mut World, form: NewProjectForm) {
                     features.as_ref(),
                     &mut |progress| copied.store(progress.percent(), Ordering::Relaxed),
                 )
+                .map(|(dest, report)| {
+                    let unfilled = report
+                        .and_then(|report| report.copy.err())
+                        .map(|reason| unfilled_status(&reason));
+                    (dest, unfilled)
+                })
                 .map_err(|error| error.to_string())
             });
             world.insert_resource(NewProjectTask {
@@ -831,7 +898,10 @@ pub fn poll_new_project(world: &mut World) {
     };
     world.remove_resource::<NewProjectTask>();
     match result {
-        Ok(dest) => {
+        Ok((dest, unfilled)) => {
+            if let Some(line) = unfilled {
+                info!("{}: {line}", dest.display());
+            }
             set_status(world, None, false);
             let name = dest
                 .file_name()
@@ -846,6 +916,79 @@ pub fn poll_new_project(world: &mut World) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_made_while_bevy_is_prepared_is_told_the_count_and_the_choice() {
+        let form = NewProjectForm::default();
+        let progress = PreparedProgress {
+            done: 212,
+            total: Some(523),
+            phase: None,
+            minutes: 3,
+        };
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Building, &progress, false, &form).as_deref(),
+            Some(
+                "The prepared Bevy build is not ready yet (212 of 523). A game created now \
+                 compiles Bevy itself on its first build. Wait for the prepared build to skip \
+                 that. Preparing Bevy carries on when you come back here."
+            )
+        );
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Paused, &progress, true, &form).as_deref(),
+            Some(
+                "The prepared Bevy build is not ready yet (212 of 523). A game created now \
+                 compiles Bevy itself on its first build. Preparing Bevy is paused and resumes \
+                 from the Projects page."
+            )
+        );
+        assert_eq!(
+            prepared_note(
+                &PreparedBuildState::Ready { size: 1 },
+                &progress,
+                false,
+                &form
+            ),
+            None
+        );
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Unknown, &progress, false, &form),
+            None
+        );
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Missing, &progress, false, &form).as_deref(),
+            Some(
+                "There is no prepared Bevy build, so this game compiles Bevy itself on its first build."
+            )
+        );
+        let extension = NewProjectForm {
+            template: Template::Extension,
+            ..NewProjectForm::default()
+        };
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Building, &progress, false, &extension),
+            None
+        );
+        let elsewhere = NewProjectForm {
+            editor: Some("0.20.0".into()),
+            ..NewProjectForm::default()
+        };
+        assert_eq!(
+            prepared_note(&PreparedBuildState::Building, &progress, false, &elsewhere),
+            None
+        );
+    }
+
+    #[test]
+    fn a_game_made_without_the_prepared_build_names_why() {
+        assert_eq!(
+            unfilled_status("there is no prepared Bevy build yet"),
+            "Created without the prepared Bevy build (there is no prepared Bevy build yet), so \
+             its first build compiles Bevy."
+        );
+    }
+
     #[test]
     fn the_status_line_names_the_share_of_the_prepared_build_copied() {
         assert_eq!(

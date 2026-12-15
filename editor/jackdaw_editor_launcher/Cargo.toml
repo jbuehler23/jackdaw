@@ -19,6 +19,7 @@ dirs.workspace = true
 dunce = "1.0.5"
 jackdaw_api.workspace = true
 jackdaw_api_internal.workspace = true
+jackdaw_env.workspace = true
 jackdaw_feathers.workspace = true
 jackdaw_package.workspace = true
 jackdaw_project_build.workspace = true
@@ -39,7 +40,6 @@ jackdaw_editor_core = { package = "jackdaw_editor_core", version = "0.21.0-dev",
     "camera_rig",
     "embed-recipe",
 ] }
-jackdaw_env.workspace = true
 tempfile = "3"
 
 [lints]

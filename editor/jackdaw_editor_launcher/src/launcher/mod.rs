@@ -11,6 +11,7 @@ pub mod jd;
 pub mod model;
 mod ops;
 mod pages;
+pub mod prepared_build;
 mod project_actions;
 pub mod ui;
 
@@ -50,6 +51,8 @@ impl Plugin for LauncherPlugin {
             .init_resource::<IndexStatus>()
             .init_resource::<EditorHandoff>()
             .init_resource::<LauncherNotice>()
+            .init_resource::<prepared_build::PreparedBuild>()
+            .init_resource::<prepared_build::PreparedBuildTools>()
             .insert_resource(Launcher(LauncherData::read()))
             .add_observer(dispatch_toggle_operator)
             .add_systems(
@@ -57,7 +60,20 @@ impl Plugin for LauncherPlugin {
                 (
                     refresh_launcher_data,
                     start_index_refresh.run_if(move || windowed),
+                    prepared_build::look_at_prepared_build.run_if(move || windowed),
                 ),
+            )
+            .add_systems(
+                OnExit(AppState::ProjectSelect),
+                prepared_build::hold_prepared_build,
+            )
+            .add_systems(
+                Update,
+                (
+                    prepared_build::poll_prepared_build,
+                    prepared_build::drive_prepared_build.run_if(in_state(AppState::ProjectSelect)),
+                )
+                    .chain(),
             )
             .add_systems(
                 Update,
@@ -82,6 +98,8 @@ impl Plugin for LauncherPlugin {
                     pages::rebuild_editor_list,
                     pages::rebuild_new_project,
                     pages::rebuild_extensions,
+                    pages::rebuild_prepared_build,
+                    pages::fill_prepared_bar_slots,
                     pages::fill_text_slots,
                 )
                     .chain()

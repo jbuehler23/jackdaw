@@ -15,12 +15,14 @@ use jackdaw_feathers::icons::Icon;
 use jackdaw_feathers::text_edit::{TextEditProps, text_edit};
 use jackdaw_feathers::tokens;
 
+use super::prepared_build::{PreparedBuild, count_line};
 use super::ui::{self, Tone};
 use super::{
     ExtensionsView, IndexStatus, JdJobs, Launcher, LauncherField, LauncherNotice, LauncherPage,
     NewProjectForm, ProjectListView,
 };
 use crate::project_select::PreflightState;
+use jackdaw_feathers::progress::{ProgressBarFill, progress_bar, set_progress_fill};
 
 pub use dialogs::sync_dialog;
 pub use new_project::{create_project, poll_new_project};
@@ -416,6 +418,97 @@ pub fn rebuild_new_project(
     }
     if previous.as_ref() != Some(&*form) {
         *shown = Some(form.clone());
+    }
+}
+
+/// Redraw the prepared Bevy build's line and the New project page's note
+/// when what they say changes, and move the count and bar along while it
+/// builds.
+pub fn rebuild_prepared_build(
+    mut commands: Commands,
+    prepared: Res<PreparedBuild>,
+    form: Res<NewProjectForm>,
+    regions: Query<Entity, With<projects::PreparedBuildRegion>>,
+    fresh: Query<(), Added<projects::PreparedBuildRegion>>,
+    notes: Query<Entity, With<new_project::PreparedBuildNote>>,
+    fresh_notes: Query<(), Added<new_project::PreparedBuildNote>>,
+    mut shown: Local<Option<Option<projects::PreparedRow>>>,
+    mut shown_note: Local<Option<Option<String>>>,
+    mut counts: Query<&mut Text, With<projects::PreparedBuildCount>>,
+    bars: Query<&Children, With<projects::PreparedBuildBarSlot>>,
+    children: Query<&Children>,
+    mut fills: Query<&mut Node, With<ProgressBarFill>>,
+) {
+    let new_note = notes.iter().any(|note| fresh_notes.contains(note));
+    let note = (new_note || prepared.is_changed() || form.is_changed()).then(|| {
+        new_project::prepared_note(
+            prepared.state(),
+            prepared.progress(),
+            prepared.paused(),
+            &form,
+        )
+    });
+    if let Some(note) = note
+        && (new_note || shown_note.as_ref() != Some(&note))
+    {
+        for region in &notes {
+            commands.entity(region).despawn_children();
+            if let Some(note) = &note {
+                commands
+                    .spawn_scene(ui::note(note.clone(), tokens::TEXT_SECONDARY))
+                    .insert(ChildOf(region));
+            }
+        }
+        *shown_note = Some(note);
+    }
+
+    let new_region = regions.iter().any(|region| fresh.contains(region));
+    if !prepared.is_changed() && !new_region {
+        return;
+    }
+    let row = projects::prepared_row(
+        prepared.state(),
+        prepared.progress(),
+        projects::RowExtras {
+            blocked: prepared.blocked(),
+            rebuild_reason: prepared.rebuild_reason(),
+            notice: prepared.notice(),
+        },
+    );
+    let count = count_line(prepared.progress());
+    if new_region || shown.as_ref() != Some(&row) {
+        for region in &regions {
+            commands.entity(region).despawn_children();
+            if let Some(row) = &row {
+                commands
+                    .spawn_scene(projects::prepared_build(row, count.clone()))
+                    .insert(ChildOf(region));
+            }
+        }
+        *shown = Some(row);
+        return;
+    }
+    for mut text in &mut counts {
+        if text.0 != count {
+            text.0.clone_from(&count);
+        }
+    }
+    let fraction = prepared.progress().fraction();
+    for slot in &bars {
+        for bar in slot.iter() {
+            set_progress_fill(bar, fraction, &children, &mut fills);
+        }
+    }
+}
+
+/// Put a progress bar in each new slot for one.
+pub fn fill_prepared_bar_slots(
+    mut commands: Commands,
+    slots: Query<Entity, Added<projects::PreparedBuildBarSlot>>,
+    prepared: Res<PreparedBuild>,
+) {
+    for slot in &slots {
+        commands.spawn((progress_bar(prepared.progress().fraction()), ChildOf(slot)));
     }
 }
 

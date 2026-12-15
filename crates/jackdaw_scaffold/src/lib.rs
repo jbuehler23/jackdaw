@@ -349,20 +349,19 @@ impl FillTicker {
 
 /// Make the project the prepared Bevy build compiles at `dir`: scaffold the
 /// game template there with the default modules when it has no manifest,
-/// as `jd new` does, then hold its Bevy at this editor's commit.
+/// as `jd new` does. The build holds its Bevy at this editor's commit.
 pub fn prepare_warm_project(dir: &Path) -> Result<(), String> {
-    if !dir.join("Cargo.toml").is_file() {
-        scaffold_new_project_with(
-            dir,
-            jackdaw_project_build::warm::WARM_PACKAGE,
-            TemplateKind::Game,
-            &ModuleCatalog::builtin().defaults(),
-        )
-        .map_err(|error| error.to_string())?;
+    if dir.join("Cargo.toml").is_file() {
+        return Ok(());
     }
-    jackdaw_project_build::bevy_source::pin_project(dir)
-        .map(drop)
-        .map_err(|error| error.to_string())
+    scaffold_new_project_with(
+        dir,
+        jackdaw_project_build::warm::WARM_PACKAGE,
+        TemplateKind::Game,
+        &ModuleCatalog::builtin().defaults(),
+    )
+    .map(drop)
+    .map_err(|error| error.to_string())
 }
 
 /// A problem with a freshly created project that its first build would
