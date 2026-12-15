@@ -441,15 +441,23 @@ fn report_runtime_wiring(root: &Path, package_dir: &Path) -> bool {
             );
         }
     }
-    if wiring.pie_available() {
-        println!("  [ ok ] runtime feature: pie enabled");
+    if let Some(line) = pie_report(&wiring) {
+        println!("  [ ok ] {line}");
     } else {
         ok = false;
-        fail(
-            "runtime feature: jackdaw_runtime is missing the `pie` feature, so Play cannot \
-             reach the game",
-            &import_fix,
-        );
+        let (problem, fix) = pie_problem(&wiring, &import_fix);
+        fail(&problem, &fix);
+    }
+    match shipping_warning(&wiring) {
+        Some(warning) => println!("  [warn] {warning}"),
+        None if wiring.pie_via_feature => println!(
+            "  [ ok ] builds to ship: `cargo build --release --no-default-features` leaves \
+             Play's connection out"
+        ),
+        None => {}
+    }
+    if let Some(warning) = windows_linking_warning(&wiring, std::env::consts::OS) {
+        println!("  [warn] {warning}");
     }
     for removed in removed_feature_problems(root, package_dir) {
         ok = false;
@@ -483,6 +491,70 @@ fn report_runtime_wiring(root: &Path, package_dir: &Path) -> bool {
         );
     }
     ok
+}
+
+/// What `jd doctor` reports for a game whose dependency enables `pie`, or
+/// whose own feature such as `dev` does. `None` when neither does.
+fn pie_report(
+    wiring: &jackdaw_project_build::runtime_wiring::RuntimeWiring,
+) -> Option<&'static str> {
+    if wiring.pie_feature {
+        Some("runtime feature: pie enabled")
+    } else if wiring.pie_via_feature {
+        Some("runtime feature: pie enabled by the game's own features")
+    } else {
+        None
+    }
+}
+
+/// Why `jd doctor` fails a game without `pie`, and the fix.
+fn pie_problem(
+    wiring: &jackdaw_project_build::runtime_wiring::RuntimeWiring,
+    import_fix: &str,
+) -> (String, String) {
+    match &wiring.pie_off_by_default {
+        Some(feature) => (
+            format!(
+                "runtime feature: only the feature `{feature}` turns on `pie`, and the editor \
+                 builds the game with its default features, so Play cannot reach the game"
+            ),
+            format!("add \"{feature}\" to `default` under [features] in Cargo.toml"),
+        ),
+        None => (
+            "runtime feature: jackdaw_runtime is missing the `pie` feature, so Play cannot \
+             reach the game"
+                .to_string(),
+            import_fix.to_string(),
+        ),
+    }
+}
+
+/// The warning for a game whose `jackdaw_runtime` dependency lists `pie`
+/// itself, which a build to ship cannot leave out.
+fn shipping_warning(
+    wiring: &jackdaw_project_build::runtime_wiring::RuntimeWiring,
+) -> Option<&'static str> {
+    wiring.pie_feature.then_some(
+        "builds to ship: jackdaw_runtime lists `pie` itself, so `cargo build --release \
+         --no-default-features` still compiles in Play's connection; move it into a default \
+         `dev` feature as \"jackdaw_runtime/pie\"",
+    )
+}
+
+/// The warning for a game on `os` whose default features link Bevy as a
+/// shared library, which does not link on Windows without extra settings.
+fn windows_linking_warning(
+    wiring: &jackdaw_project_build::runtime_wiring::RuntimeWiring,
+    os: &str,
+) -> Option<String> {
+    let feature = wiring.dynamic_linking_by_default.as_ref()?;
+    (os == "windows").then(|| {
+        format!(
+            "dynamic linking: the feature `{feature}` links Bevy as a shared library, which on \
+             Windows fails to link with LNK1189 (more than 65535 exported symbols); remove \
+             \"bevy/dynamic_linking\" from `{feature}` under [features] in Cargo.toml"
+        )
+    })
 }
 
 /// A failed project check, with the command that fixes it.
@@ -752,7 +824,11 @@ fn parse_project_arg(args: &[String]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SdkGrade, grade_sdk, removed_feature_problems};
+    use super::{
+        SdkGrade, grade_sdk, pie_problem, pie_report, removed_feature_problems, shipping_warning,
+        windows_linking_warning,
+    };
+    use jackdaw_project_build::runtime_wiring::RuntimeWiring;
 
     fn game_with_runtime(name: &str, features: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("jackdaw_cli_{name}_{}", std::process::id()));
@@ -798,6 +874,56 @@ mod tests {
     fn current_runtime_features_are_no_problem() {
         let root = game_with_runtime("current-features", "\"navmesh\", \"pie\"");
         assert!(removed_feature_problems(&root, &root).is_empty());
+    }
+
+    #[test]
+    fn pie_on_the_dependency_or_through_a_dev_feature_both_pass() {
+        let on_dependency = RuntimeWiring {
+            pie_feature: true,
+            ..RuntimeWiring::default()
+        };
+        let through_dev = RuntimeWiring {
+            pie_via_feature: true,
+            ..RuntimeWiring::default()
+        };
+        assert!(pie_report(&on_dependency).is_some());
+        assert!(pie_report(&through_dev).is_some());
+        assert_eq!(pie_report(&RuntimeWiring::default()), None);
+        assert!(shipping_warning(&on_dependency).is_some());
+        assert_eq!(shipping_warning(&through_dev), None);
+    }
+
+    #[test]
+    fn pie_only_in_a_feature_off_by_default_fails_with_the_feature_to_turn_on() {
+        let wiring = RuntimeWiring {
+            pie_off_by_default: Some("editor".to_string()),
+            ..RuntimeWiring::default()
+        };
+        assert_eq!(pie_report(&wiring), None);
+        let (problem, fix) = pie_problem(&wiring, "jd import --apply .");
+        assert!(problem.contains("`editor`"), "{problem}");
+        assert_eq!(
+            fix,
+            "add \"editor\" to `default` under [features] in Cargo.toml"
+        );
+    }
+
+    #[test]
+    fn dynamic_linking_by_default_is_warned_about_on_windows_only() {
+        let wiring = RuntimeWiring {
+            dynamic_linking_by_default: Some("dev".to_string()),
+            ..RuntimeWiring::default()
+        };
+        let warning = windows_linking_warning(&wiring, "windows").unwrap();
+        assert!(
+            warning.contains("LNK1189") && warning.contains("`dev`"),
+            "{warning}"
+        );
+        assert_eq!(windows_linking_warning(&wiring, "linux"), None);
+        assert_eq!(
+            windows_linking_warning(&RuntimeWiring::default(), "windows"),
+            None
+        );
     }
 
     #[test]

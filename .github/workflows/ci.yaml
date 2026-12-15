@@ -504,16 +504,19 @@ jobs:
             echo "no tests/ directory in scaffolded ${{ matrix.template }}; skipping"
           fi
 
-      - name: Check the game without the play feature
+      - name: Check the game without its default features
         if: matrix.template == 'game'
         working-directory: ${{ env.PROJECT }}
         run: |
-          sed -i 's/, "pie"\]/]/' Cargo.toml
-          if grep -q '"pie"' Cargo.toml; then
-            echo "the pie feature is still in Cargo.toml"
+          if ! grep -q '^dev = \[.*"jackdaw_runtime/pie"\]' Cargo.toml; then
+            echo "Cargo.toml has no dev feature that turns on pie"
             exit 1
           fi
-          cargo check --workspace --target-dir "$GITHUB_WORKSPACE/target" --features bevy/dynamic_linking
+          if grep -q '"pie"' Cargo.toml; then
+            echo "jackdaw_runtime enables pie outside the dev feature"
+            exit 1
+          fi
+          cargo check --workspace --target-dir "$GITHUB_WORKSPACE/target" --no-default-features
 
   # Run clippy lints.
   clippy:

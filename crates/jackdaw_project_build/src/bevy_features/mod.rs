@@ -89,7 +89,7 @@ pub const GROUPS: [FeatureGroup; 9] = [
     },
     FeatureGroup {
         label: "Dynamic linking for faster rebuilds",
-        detail: "Links Bevy as a shared library. Leave it off for release builds.",
+        detail: "Links Bevy as a shared library so rebuilds after an edit are quick. Leave it off in builds to ship.",
         feature: "dynamic_linking",
     },
 ];
@@ -140,11 +140,24 @@ pub enum FeatureState {
     Off,
     /// Every part of it is turned on by the rest of the dependency graph.
     Locked,
-    /// Turned on by the game's own feature of this name, which the dialog
-    /// leaves to the game's Cargo.toml.
-    Project(String),
+    /// Turned on by the game's own feature `name`, which the dialog leaves
+    /// to the game's Cargo.toml. `kept_by` says what else turns it on, which
+    /// a build without the game's default features keeps.
+    Project {
+        name: String,
+        kept_by: Option<KeptBy>,
+    },
     /// Off by name, with every part of it turned on by another feature.
     Included,
+}
+
+/// What else turns on a feature the game's own feature does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptBy {
+    /// The features the game's bevy dependency lists.
+    BevyDependency,
+    /// Crates the game depends on.
+    OtherCrates,
 }
 
 impl FeatureState {
@@ -154,14 +167,27 @@ impl FeatureState {
 
     /// Whether the user can change it.
     pub fn is_locked(&self) -> bool {
-        matches!(self, Self::Locked | Self::Project(_) | Self::Included)
+        matches!(self, Self::Locked | Self::Project { .. } | Self::Included)
     }
 
     /// The line shown under the feature, when it needs one.
     pub fn note(&self) -> Option<String> {
         match self {
             Self::Locked => Some(LOCKED_REASON.to_string()),
-            Self::Project(name) => Some(format!("Turned on by this project's own feature {name}.")),
+            Self::Project { name, kept_by } => Some(match kept_by {
+                None => format!(
+                    "Turned on by this project's own feature {name}. Not part of a build made \
+                     with --no-default-features."
+                ),
+                Some(KeptBy::BevyDependency) => format!(
+                    "Turned on by this project's own feature {name} and by its bevy dependency, \
+                     so a build made with --no-default-features keeps it."
+                ),
+                Some(KeptBy::OtherCrates) => format!(
+                    "Turned on by this project's own feature {name} and by crates the game \
+                     uses, so a build made with --no-default-features keeps it."
+                ),
+            }),
             Self::Included => Some(INCLUDED_REASON.to_string()),
             Self::Off => None,
             Self::On {
@@ -248,7 +274,20 @@ impl BevyFeatures {
     /// How `feature` shows for this choice.
     pub fn state(&self, feature: &str, catalog: &BevyCatalog) -> FeatureState {
         if let Some(name) = catalog.by_project.get(feature) {
-            return FeatureState::Project(name.clone());
+            let parts = catalog.leaves(feature);
+            let kept_by = if parts.is_subset(&catalog.graph_forced) {
+                Some(KeptBy::OtherCrates)
+            } else {
+                let mut start = self.enabled(catalog);
+                start.extend(catalog.graph_forced.iter().cloned());
+                parts
+                    .is_subset(&catalog.closure(start))
+                    .then_some(KeptBy::BevyDependency)
+            };
+            return FeatureState::Project {
+                name: name.clone(),
+                kept_by,
+            };
         }
         let parts = catalog.leaves(feature);
         if parts.is_subset(&catalog.forced) {
@@ -395,6 +434,8 @@ pub struct BevyCatalog {
     /// other features.
     concrete: BTreeSet<String>,
     forced: BTreeSet<String>,
+    /// The forced features without those the game's own features add.
+    graph_forced: BTreeSet<String>,
     /// Features the game's own enabled features turn on, with the game
     /// feature that does.
     by_project: BTreeMap<String, String>,
@@ -553,16 +594,18 @@ impl BevyCatalog {
             table,
             concrete,
             forced: BTreeSet::new(),
+            graph_forced: BTreeSet::new(),
             by_project: BTreeMap::new(),
         };
         catalog.forced = catalog.closure(forced.into_iter().collect());
+        catalog.graph_forced = catalog.forced.clone();
         catalog
     }
 
     /// This catalog with `features`, each turned on by the game's own
     /// feature it maps to, counted as built.
     pub fn with_project_features(mut self, features: BTreeMap<String, String>) -> Self {
-        let mut start = self.forced.clone();
+        let mut start = self.graph_forced.clone();
         start.extend(features.keys().cloned());
         self.forced = self.closure(start);
         self.by_project = features;
@@ -791,6 +834,12 @@ impl BevyCatalog {
     /// The features the rest of the graph turns on, with what they include.
     pub fn forced(&self) -> &BTreeSet<String> {
         &self.forced
+    }
+
+    /// The Bevy features the game's own features turn on, each with the
+    /// game feature that does.
+    pub fn project_features(&self) -> &BTreeMap<String, String> {
+        &self.by_project
     }
 
     /// The feature tables of `bevy` and `bevy_internal` this was made from.
@@ -1322,6 +1371,62 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_the_game_turns_on_that_something_else_keeps_says_so() {
+        let catalog = BevyCatalog::from_metadata(
+            &fixture_with(
+                "",
+                r#""default":["dev"],"dev":["bevy/bevy_ui","bevy/file_watcher"]"#,
+                r#""default","dev""#,
+            ),
+            Path::new("/game/Cargo.toml"),
+        )
+        .unwrap();
+        let forced = BevyFeatures::default().state("bevy_ui", &catalog);
+        assert_eq!(
+            forced,
+            FeatureState::Project {
+                name: "dev".to_string(),
+                kept_by: Some(KeptBy::OtherCrates),
+            }
+        );
+        assert!(
+            forced
+                .note()
+                .is_some_and(|note| note.contains("by crates the game uses")),
+            "{forced:?}"
+        );
+
+        let listed = BevyFeatures {
+            default_features: false,
+            features: ["file_watcher".to_string()].into(),
+        };
+        let state = listed.state("file_watcher", &catalog);
+        assert_eq!(
+            state,
+            FeatureState::Project {
+                name: "dev".to_string(),
+                kept_by: Some(KeptBy::BevyDependency),
+            }
+        );
+        assert!(
+            state
+                .note()
+                .is_some_and(|note| note.contains("--no-default-features keeps it")),
+            "{state:?}"
+        );
+        assert_eq!(
+            BevyFeatures::default()
+                .state("file_watcher", &catalog)
+                .note()
+                .as_deref(),
+            Some(
+                "Turned on by this project's own feature dev. Not part of a build made with \
+                 --no-default-features."
+            )
+        );
+    }
+
+    #[test]
     fn a_feature_the_game_turns_on_itself_is_shown_on_with_its_name() {
         let catalog = BevyCatalog::from_metadata(
             &fixture_with(
@@ -1334,11 +1439,20 @@ mod tests {
         .unwrap();
         let choice = BevyFeatures::default();
         let state = choice.state("dynamic_linking", &catalog);
-        assert_eq!(state, FeatureState::Project("dev".to_string()));
+        assert_eq!(
+            state,
+            FeatureState::Project {
+                name: "dev".to_string(),
+                kept_by: None,
+            }
+        );
         assert!(state.is_on() && state.is_locked());
         assert_eq!(
             state.note().as_deref(),
-            Some("Turned on by this project's own feature dev.")
+            Some(
+                "Turned on by this project's own feature dev. Not part of a build made with \
+                 --no-default-features."
+            )
         );
         assert_eq!(choice.with("file_watcher", false, &catalog), choice);
 
@@ -1369,6 +1483,32 @@ mod tests {
             BevyFeatures::default().state("audio", &catalog).note(),
             None
         );
+    }
+
+    #[test]
+    fn a_new_games_dev_feature_turns_on_dynamic_linking_except_on_windows() {
+        for os in ["linux", "macos"] {
+            assert_eq!(
+                new_game::project_features(os).get("dynamic_linking"),
+                Some(&"dev".to_string()),
+                "{os}"
+            );
+        }
+        assert!(new_game::project_features("windows").is_empty());
+
+        let catalog = BevyCatalog::new_game(&crate::modules::ModuleSet::new());
+        let state = BevyFeatures::default().state("dynamic_linking", &catalog);
+        if cfg!(windows) {
+            assert_eq!(state, FeatureState::Off);
+        } else {
+            assert_eq!(
+                state,
+                FeatureState::Project {
+                    name: "dev".to_string(),
+                    kept_by: None,
+                }
+            );
+        }
     }
 
     #[test]

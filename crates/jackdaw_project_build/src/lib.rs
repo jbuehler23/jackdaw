@@ -45,7 +45,7 @@ pub use binary::{
     BuildLoad, DependencyProfileSetting, ProjectBinaryBuild, background_jobs, build_project_binary,
     build_project_binary_cancellable, build_project_binary_with_load, detach_from_host_build,
     game_command, game_run_dir, game_target_dir, missing_dependency_profile, prepare_game_command,
-    profile_manifest,
+    profile_manifest, put_game_libraries_first,
 };
 pub use build::build_running;
 pub use build::{

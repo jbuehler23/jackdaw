@@ -28,9 +28,13 @@ Jackdaw never edits the lockfile, toolchain, or ordinary `target/`.
 The same preview wires in the runtime the editor talks to. Component
 discovery and Play need all three pieces:
 
-1. `jackdaw_runtime` in the game package's `[dependencies]`, with the
-   `physics` and `pie` features. An existing plain declaration only gains
-   `pie`. The manifest is edited in place, keeping its comments and layout.
+1. `jackdaw_runtime` in the game package's `[dependencies]` with the features
+   of the chosen modules, and its `pie` feature turned on by a default `dev`
+   feature, which also links Bevy as a shared library except on Windows. A
+   manifest that already names a `default` or `dev` feature gets `pie` on the
+   dependency instead, with a note on adding `dev` yourself. The manifest is
+   edited in place, keeping its comments and layout. Build the game to ship
+   with `cargo build --release --no-default-features`.
 2. `app.add_plugins(jackdaw_runtime::JackdawPlugin)` in the game plugin's
    `build`.
 3. `DefaultPlugins` passed through `jackdaw_runtime::maybe_windowless` in
@@ -57,7 +61,14 @@ Import does not edit anything it cannot change safely. It lists the step as a
 The manual steps:
 
 ```bash
-cargo add jackdaw_runtime@0.19 --features physics,pie
+cargo add jackdaw_runtime@0.19 --features physics
+```
+
+```toml
+# in Cargo.toml; leave out "bevy/dynamic_linking" on Windows
+[features]
+default = ["dev"]
+dev = ["bevy/dynamic_linking", "jackdaw_runtime/pie"]
 ```
 
 ```rust

@@ -26,8 +26,10 @@ debug = "line-tables-only"
 {{bevy_pin_note}}
 bevy = {{bevy_dependency}}
 # Loads authored scenes (assets/*.bsn). `terrain` and `tilemap` draw authored
-# terrain and tilemaps, and `pie` connects the editor's Play button; drop
-# `pie` for a shipping build.
-# The other features and crates come from the modules in jackdaw.toml.
+# terrain and tilemaps. The other features and crates come from the modules in
+# jackdaw.toml.
 jackdaw_runtime = { {{jackdaw_runtime_dep}}, features = [{{jackdaw_runtime_features}}] }
 {{module_crates}}
+
+[features]
+{{dev_feature}}
