@@ -97,6 +97,37 @@ impl StderrCapture {
     }
 }
 
+/// Whether `pid` names a live process. Where that cannot be asked, it is
+/// taken to be alive.
+pub fn is_alive(pid: u32) -> bool {
+    crate::editor_endpoint::process::is_alive(pid)
+}
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A flag set when this process is interrupted from the terminal, for a
+/// command whose children run in a process group of their own and so do not
+/// receive the interrupt themselves. Interrupting it again ends it at once.
+/// Elsewhere than Unix the flag is never set.
+pub fn interrupt_flag() -> &'static std::sync::atomic::AtomicBool {
+    #[cfg(unix)]
+    {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            extern "C" fn on_interrupt(_: libc::c_int) {
+                if INTERRUPTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    // SAFETY: `_exit` is async-signal-safe.
+                    unsafe { libc::_exit(130) };
+                }
+            }
+            let handler: extern "C" fn(libc::c_int) = on_interrupt;
+            // SAFETY: the handler only touches an atomic and calls `_exit`.
+            unsafe { libc::signal(libc::SIGINT, handler as libc::sighandler_t) };
+        });
+    }
+    &INTERRUPTED
+}
+
 /// Cargo's stderr without its per-crate progress notes, which say nothing
 /// about why a build failed and would bury the lines that do.
 fn without_progress(stderr: &str) -> String {
