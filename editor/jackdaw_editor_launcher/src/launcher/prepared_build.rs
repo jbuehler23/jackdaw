@@ -903,7 +903,7 @@ pub fn hold_prepared_build(prepared: Res<PreparedBuild>) {
     prepared.hold();
 }
 
-/// Stop the build, waiting up to [`STOP_WAIT`] for cargo to go, before this
+/// Stop the build, waiting up to two seconds for cargo to go, before this
 /// process is replaced by another editor.
 pub fn stop_for_handoff(world: &mut World) {
     if let Some(mut prepared) = world.get_resource_mut::<PreparedBuild>() {
