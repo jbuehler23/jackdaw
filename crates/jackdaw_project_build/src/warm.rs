@@ -42,7 +42,7 @@ const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
 # For information about cache directory tags see https://bford.info/cachedir/\n";
 
 /// How often a running build checks whether it was cancelled.
-const CANCEL_POLL: Duration = Duration::from_millis(50);
+pub(crate) const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// What a prepared Bevy build was made with. A game built with the same key
 /// compiles its dependencies to the same units.
@@ -155,6 +155,10 @@ struct WarmStamp {
     /// Why a complete set cannot be copied from.
     #[serde(default)]
     unusable: Option<String>,
+    /// What the last build reported when it failed. Cleared when the next
+    /// build starts.
+    #[serde(default)]
+    failure: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -204,6 +208,8 @@ pub enum WarmStatus {
     Ready,
     /// It finished, and cannot be copied from for this reason.
     Unusable(String),
+    /// The last build failed with this error and none ran since.
+    Failed(String),
     /// None fits, and one made for something else is there.
     Stale(StaleReason),
 }
@@ -218,6 +224,7 @@ impl WarmStatus {
             Self::Building => "the prepared Bevy build has not finished".to_string(),
             Self::Ready => "the prepared Bevy build is ready".to_string(),
             Self::Unusable(reason) => format!("the prepared Bevy build cannot be used: {reason}"),
+            Self::Failed(_) => "the last prepared Bevy build failed".to_string(),
             Self::Stale(reason) => {
                 format!(
                     "the prepared Bevy build is out of date: {}",
@@ -233,6 +240,9 @@ impl WarmStatus {
 pub enum WarmBuildError {
     /// The cancel flag was set. Building again resumes.
     Cancelled,
+    /// Another build, a removal or a fill holds the set. Building again once
+    /// it is done goes ahead.
+    Busy,
     /// A step failed, with what it reported.
     Failed(String),
 }
@@ -241,6 +251,7 @@ impl std::fmt::Display for WarmBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => f.write_str("the prepared Bevy build was stopped"),
+            Self::Busy => f.write_str(BUSY),
             Self::Failed(detail) => write!(f, "the prepared Bevy build failed: {detail}"),
         }
     }
@@ -252,6 +263,12 @@ pub struct WarmBuilt {
     /// Sets this editor made with another compiler, removed once this one
     /// finished.
     pub removed: Vec<PathBuf>,
+}
+
+/// The cargo a developer's plain `cargo build` runs, which a prepared Bevy
+/// build is made with.
+pub fn user_cargo() -> Command {
+    user_toolchain_command("cargo")
 }
 
 /// The folder holding every prepared Bevy build.
@@ -329,12 +346,32 @@ fn lock_path(dir: &Path) -> PathBuf {
     dir.with_file_name(name)
 }
 
+const BUSY: &str = "the prepared Bevy build is being built, removed or copied from right now";
+
+/// Why a set's lock was not taken.
+#[derive(Debug)]
+enum LockError {
+    /// Someone else holds it.
+    Busy,
+    Failed(String),
+}
+
+impl From<LockError> for String {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Busy => BUSY.to_string(),
+            LockError::Failed(detail) => detail,
+        }
+    }
+}
+
 /// The lock file of the set at `dir`, held exclusively or shared.
-fn take_lock(dir: &Path, exclusive: bool) -> Result<File, String> {
+fn take_lock(dir: &Path, exclusive: bool) -> Result<File, LockError> {
     let path = lock_path(dir);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            LockError::Failed(format!("could not create {}: {error}", parent.display()))
+        })?;
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -342,7 +379,9 @@ fn take_lock(dir: &Path, exclusive: bool) -> Result<File, String> {
         .create(true)
         .truncate(false)
         .open(&path)
-        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+        .map_err(|error| {
+            LockError::Failed(format!("could not open {}: {error}", path.display()))
+        })?;
     let taken = if exclusive {
         file.try_lock()
     } else {
@@ -350,12 +389,11 @@ fn take_lock(dir: &Path, exclusive: bool) -> Result<File, String> {
     };
     match taken {
         Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(
-            "the prepared Bevy build is being built, removed or copied from right now".to_string(),
-        ),
-        Err(std::fs::TryLockError::Error(error)) => {
-            Err(format!("could not lock {}: {error}", path.display()))
-        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Busy),
+        Err(std::fs::TryLockError::Error(error)) => Err(LockError::Failed(format!(
+            "could not lock {}: {error}",
+            path.display()
+        ))),
     }
 }
 
@@ -439,10 +477,15 @@ impl WarmSet {
         if let Some(stamp) = self.read_stamp()
             && stamp.key == self.key
         {
-            return match (stamp.complete, stamp.unusable) {
-                (true, Some(reason)) => WarmStatus::Unusable(reason),
-                (true, None) => WarmStatus::Ready,
-                (false, _) => WarmStatus::Building,
+            if stamp.complete {
+                return match stamp.unusable {
+                    Some(reason) => WarmStatus::Unusable(reason),
+                    None => WarmStatus::Ready,
+                };
+            }
+            return match stamp.failure {
+                Some(failure) => WarmStatus::Failed(failure),
+                None => WarmStatus::Building,
             };
         }
         let mut reason = None;
@@ -478,9 +521,9 @@ impl WarmSet {
     /// Build the set, or resume a build that stopped.
     ///
     /// `prepare` scaffolds the game into the folder it is given when there is
-    /// none and holds its Bevy at the editor's commit. `cargo` returns the
-    /// cargo a developer's plain `cargo build` runs; it is run in the project
-    /// with `build --message-format=json`, its target and build directories
+    /// none. `cargo` returns the cargo a developer's plain `cargo build` runs;
+    /// it holds the project's Bevy at the editor's commit, then is run in the
+    /// project with `build --message-format=json`, its target and build directories
     /// held at the project's `target`. Setting `cancel` stops cargo and every
     /// process it started. The stamp is marked complete only when cargo
     /// succeeds, and the set unusable when cargo laid its build folder out
@@ -498,7 +541,21 @@ impl WarmSet {
         std::fs::create_dir_all(&dir).map_err(|error| {
             WarmBuildError::Failed(format!("could not create {}: {error}", dir.display()))
         })?;
-        let lock = take_lock(&dir, true).map_err(WarmBuildError::Failed)?;
+        let lock = take_lock(&dir, true).map_err(|error| match error {
+            LockError::Busy => WarmBuildError::Busy,
+            LockError::Failed(detail) => WarmBuildError::Failed(detail),
+        })?;
+        if let Some(stamp) = self.read_stamp()
+            && stamp.key == self.key
+            && stamp.complete
+        {
+            return match stamp.unusable {
+                None => Ok(WarmBuilt {
+                    removed: Vec::new(),
+                }),
+                Some(reason) => Err(WarmBuildError::Failed(reason)),
+            };
+        }
         let started = now_secs();
         self.write_stamp(&WarmStamp {
             key: self.key.clone(),
@@ -506,6 +563,7 @@ impl WarmSet {
             finished: None,
             complete: false,
             unusable: None,
+            failure: None,
         })
         .map_err(WarmBuildError::Failed)?;
         let mut log = std::fs::OpenOptions::new()
@@ -521,25 +579,44 @@ impl WarmSet {
         let _ = writeln!(log, "build started at {started}");
 
         progress(SetupProgress::Phase("Preparing the project"));
+        let failed = |error: String, log: &mut File| {
+            let _ = writeln!(log, "{error}");
+            let _ = self.write_stamp(&WarmStamp {
+                key: self.key.clone(),
+                started,
+                finished: Some(now_secs()),
+                complete: false,
+                unusable: None,
+                failure: Some(error.clone()),
+            });
+            WarmBuildError::Failed(error)
+        };
         let project = match self.prepare_project(prepare) {
             Ok(project) => project,
-            Err(error) => {
-                let _ = writeln!(log, "{error}");
-                return Err(WarmBuildError::Failed(error));
-            }
+            Err(error) => return Err(failed(error, &mut log)),
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(WarmBuildError::Cancelled);
         }
 
-        if let Some(total) = estimate_units(&project, cargo) {
+        progress(SetupProgress::Phase("Fetching Bevy"));
+        if let Err(error) = crate::bevy_source::pin_project_cancellable(&project, cargo, cancel) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(WarmBuildError::Cancelled);
+            }
+            return Err(failed(error.to_string(), &mut log));
+        }
+        if let Some(total) = estimate_units(&project, cargo, cancel)? {
             progress(SetupProgress::Total(total));
         }
         progress(SetupProgress::Phase("Building Bevy"));
-        if let Err(error) = run_build(&project, &self.key, cargo, load, cancel, &mut log, progress)
-        {
-            let _ = writeln!(log, "{error}");
-            return Err(error);
+        match run_build(&project, &self.key, cargo, load, cancel, &mut log, progress) {
+            Ok(()) => {}
+            Err(WarmBuildError::Failed(error)) => return Err(failed(error, &mut log)),
+            Err(error) => {
+                let _ = writeln!(log, "{error}");
+                return Err(error);
+            }
         }
         let unusable = check_layout(&project).err();
         self.write_stamp(&WarmStamp {
@@ -548,6 +625,7 @@ impl WarmSet {
             finished: Some(now_secs()),
             complete: true,
             unusable: unusable.clone(),
+            failure: None,
         })
         .map_err(WarmBuildError::Failed)?;
         drop(lock);
@@ -682,31 +760,59 @@ fn check_layout(project: &Path) -> Result<(), String> {
     }
 }
 
-/// The number of packages the project's build compiles, from `cargo tree`.
-/// Undercounts a little, since a build script is a unit of its own.
-fn estimate_units(project: &Path, cargo: &dyn Fn() -> Command) -> Option<u32> {
+/// The number of packages the project's build compiles, from `cargo tree`,
+/// which also fetches what the project needs. Undercounts a little, since a
+/// build script is a unit of its own. Runs in a process group of its own and
+/// stops with it when `cancel` is set.
+fn estimate_units(
+    project: &Path,
+    cargo: &dyn Fn() -> Command,
+    cancel: &AtomicBool,
+) -> Result<Option<u32>, WarmBuildError> {
     let mut command = cargo();
     command
         .args(["tree", "-e", "normal,build", "--prefix", "none"])
         .current_dir(project)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     detach_from_host_build(&mut command);
-    let output = command.output().ok()?;
-    if !output.status.success() {
-        return None;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
     }
-    let units: std::collections::BTreeSet<(String, String)> =
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
+    let Ok(mut child) = command.spawn() else {
+        return Ok(None);
+    };
+    let Some(stdout) = child.stdout.take() else {
+        stop(&mut child);
+        return Ok(None);
+    };
+    let lines = lines_on_a_thread(stdout);
+    let mut units = std::collections::BTreeSet::new();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            stop(&mut child);
+            return Err(WarmBuildError::Cancelled);
+        }
+        match lines.recv_timeout(CANCEL_POLL) {
+            Ok(line) => {
                 let mut parts = line.split_whitespace();
-                let name = parts.next()?;
-                let version = parts.next()?.strip_prefix('v')?;
-                Some((name.to_string(), version.to_string()))
-            })
-            .collect();
-    u32::try_from(units.len()).ok().filter(|count| *count > 0)
+                if let (Some(name), Some(version)) = (parts.next(), parts.next())
+                    && let Some(version) = version.strip_prefix('v')
+                {
+                    units.insert((name.to_string(), version.to_string()));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if !child.wait().is_ok_and(|status| status.success()) {
+        return Ok(None);
+    }
+    Ok(u32::try_from(units.len()).ok().filter(|count| *count > 0))
 }
 
 /// The `cargo build` of the prepared project, its target and build
@@ -743,7 +849,7 @@ fn warm_build_command(project: &Path, key: &WarmKey, cargo: &dyn Fn() -> Command
 }
 
 /// Stop `child` and, on Unix, every process in its group.
-fn stop(child: &mut std::process::Child) {
+pub(crate) fn stop(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: signals the process group the child leads; no memory is touched.
@@ -1018,7 +1124,7 @@ fn fill_from(
                 ..FillReport::skipped(status.describe())
             };
         }
-        status @ (WarmStatus::Building | WarmStatus::Unusable(_)) => {
+        status @ (WarmStatus::Building | WarmStatus::Unusable(_) | WarmStatus::Failed(_)) => {
             return FillReport::skipped(status.describe());
         }
     }
@@ -1546,8 +1652,20 @@ mod tests {
             finished: complete.then_some(2),
             complete,
             unusable: None,
+            failure: None,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_stamp_without_a_failure_field_reads_as_no_failure() {
+        let stamp: WarmStamp = serde_json::from_str(
+            r#"{"editor":"0.20.0","bevy":"0.19","rustc":"rustc 1.100.1","cargo":"cargo 1.100.0","target":"x86_64-unknown-linux-gnu","started":1,"finished":2,"complete":true}"#,
+        )
+        .unwrap();
+        assert!(stamp.complete);
+        assert_eq!(stamp.failure, None);
+        assert_eq!(stamp.unusable, None);
     }
 
     #[test]
@@ -1740,6 +1858,8 @@ mod tests {
 
         const FAKE_CARGO: &str = r#"
 case "$1" in
+locate-project)
+  echo "$PWD/Cargo.toml" ;;
 build)
   if [ -f target/resume ]; then
     for n in 1 2 3; do echo "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"unit$n\"},\"fresh\":true}"; done
@@ -1754,6 +1874,7 @@ build)
   for n in 1 2 3; do echo "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"unit$n\"},\"fresh\":false}"; done
   wait ;;
 tree)
+  if [ -f slow_tree ]; then sleep 30 & echo $! > tree.pid; wait; fi
   printf 'prepared-bevy v0.1.0\nbevy v0.19.0\nserde v1.0.0\nserde v1.0.0\n' ;;
 esac
 "#;
@@ -1887,7 +2008,7 @@ esac
         }
 
         #[test]
-        fn a_failed_build_reports_cargos_error_and_stays_incomplete() {
+        fn a_failed_build_is_remembered_until_the_next_build_starts() {
             let root = tempfile::tempdir().unwrap();
             let set = WarmSet::new(root.path(), key("0.21", "rustc 1.100.1"));
             prepare(&set.project_dir()).unwrap();
@@ -1905,7 +2026,98 @@ esac
                 }
                 other => panic!("expected a failure, got {other:?}"),
             }
-            assert_eq!(set.status(), WarmStatus::Building);
+            match set.status() {
+                WarmStatus::Failed(detail) => assert!(detail.contains("boom"), "{detail}"),
+                other => panic!("the failure is remembered, got {other:?}"),
+            }
+
+            let stopped = set.build(
+                &prepare,
+                &fake_cargo,
+                BuildLoad::Foreground,
+                &AtomicBool::new(true),
+                &mut |_| {},
+            );
+            assert_eq!(stopped, Err(WarmBuildError::Cancelled));
+            assert_eq!(
+                set.status(),
+                WarmStatus::Building,
+                "the next build forgets the failure"
+            );
+        }
+
+        #[test]
+        fn a_set_finished_while_a_build_waited_is_not_built_again() {
+            let root = tempfile::tempdir().unwrap();
+            let set = WarmSet::new(root.path(), key("0.21", "rustc 1.100.1"));
+            stamp(&set, true);
+            let result = set.build(
+                &|_: &Path| Err("not scaffolded again".to_string()),
+                &fake_cargo,
+                BuildLoad::Foreground,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            );
+            assert_eq!(
+                result,
+                Ok(WarmBuilt {
+                    removed: Vec::new()
+                })
+            );
+            assert_eq!(set.status(), WarmStatus::Ready);
+            assert!(!set.log_path().exists(), "nothing ran");
+        }
+
+        #[test]
+        fn cancelling_while_the_dependencies_are_fetched_stops_cargo_tree() {
+            let root = tempfile::tempdir().unwrap();
+            let set = WarmSet::new(root.path(), key("0.21", "rustc 1.100.1"));
+            prepare(&set.project_dir()).unwrap();
+            std::fs::write(set.project_dir().join("slow_tree"), "").unwrap();
+            let cancel = AtomicBool::new(false);
+            let pid_file = set.project_dir().join("tree.pid");
+            let started = Instant::now();
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let written = || {
+                        std::fs::read_to_string(&pid_file).is_ok_and(|text| !text.trim().is_empty())
+                    };
+                    while !written() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    cancel.store(true, Ordering::Relaxed);
+                });
+                let mut phases = Vec::new();
+                let result = set.build(
+                    &prepare,
+                    &fake_cargo,
+                    BuildLoad::Foreground,
+                    &cancel,
+                    &mut |event| {
+                        if let SetupProgress::Phase(phase) = event {
+                            phases.push(phase);
+                        }
+                    },
+                );
+                assert_eq!(phases, ["Preparing the project", "Fetching Bevy"]);
+                result
+            });
+            assert_eq!(result, Err(WarmBuildError::Cancelled));
+            assert!(started.elapsed() < Duration::from_secs(20));
+            let child: u32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while jackdaw_env::process::is_alive(child) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !jackdaw_env::process::is_alive(child),
+                "cargo tree's children stop with it"
+            );
         }
 
         #[test]
@@ -1971,7 +2183,7 @@ esac
                 &AtomicBool::new(false),
                 &mut |_| {},
             );
-            assert!(matches!(result, Err(WarmBuildError::Failed(_))));
+            assert_eq!(result, Err(WarmBuildError::Busy));
             assert_eq!(set.status(), WarmStatus::Ready, "the stamp was left alone");
             drop(reading);
         }

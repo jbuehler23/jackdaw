@@ -13,6 +13,7 @@ use jackdaw_releases::Channel;
 
 use super::jd::{self, JobKind};
 use super::model::{EditorFilter, ProjectFilter};
+use super::prepared_build::{PreparedBuild, PreparedBuildTools};
 use super::project_actions::{self, OpenChoice};
 use super::{
     ExtensionFilter, ExtensionItem, ExtensionsView, InstallForm, Launcher, LauncherDialog,
@@ -71,7 +72,12 @@ pub(super) fn add_to_extension(ctx: &mut ExtensionContext) {
         .register_operator::<LauncherExtensionsToggleOp>()
         .register_operator::<LauncherExtensionsRevertOp>()
         .register_operator::<LauncherExtensionsApplyOp>()
-        .register_operator::<LauncherInstallExtensionOp>();
+        .register_operator::<LauncherInstallExtensionOp>()
+        .register_operator::<LauncherPreparedBuildPauseOp>()
+        .register_operator::<LauncherPreparedBuildResumeOp>()
+        .register_operator::<LauncherPreparedBuildRetryOp>()
+        .register_operator::<LauncherPreparedBuildClearOp>()
+        .register_operator::<LauncherPreparedBuildLogOp>();
 }
 
 fn path_param(params: &OperatorParameters, id: &str) -> Option<PathBuf> {
@@ -1671,4 +1677,107 @@ fn refresh(world: &mut World) {
     if world.resource::<Launcher>().0 != data {
         world.resource_mut::<Launcher>().0 = data;
     }
+}
+
+/// Pause preparing Bevy.
+#[operator(
+    id = "launcher.prepared_build_pause",
+    leaves_history = true,
+    label = "Pause Preparing Bevy",
+    description = "Stop building the prepared Bevy build that new projects are filled from. \
+                   It stays paused across launches until resumed.",
+    allows_undo = false
+)]
+pub fn launcher_prepared_build_pause(
+    _: In<OperatorParameters>,
+    mut prepared: ResMut<PreparedBuild>,
+) -> OperatorResult {
+    if prepared.pause() {
+        OperatorResult::Finished
+    } else {
+        OperatorResult::Cancelled
+    }
+}
+
+/// Resume preparing Bevy.
+#[operator(
+    id = "launcher.prepared_build_resume",
+    leaves_history = true,
+    label = "Resume Preparing Bevy",
+    description = "Build the prepared Bevy build that new projects are filled from, carrying \
+                   on from what an earlier build finished.",
+    allows_undo = false
+)]
+pub fn launcher_prepared_build_resume(
+    _: In<OperatorParameters>,
+    mut prepared: ResMut<PreparedBuild>,
+    tools: Res<PreparedBuildTools>,
+) -> OperatorResult {
+    if prepared.resume(*tools) {
+        OperatorResult::Finished
+    } else {
+        OperatorResult::Cancelled
+    }
+}
+
+/// Prepare Bevy again after a failure.
+#[operator(
+    id = "launcher.prepared_build_retry",
+    leaves_history = true,
+    label = "Retry Preparing Bevy",
+    description = "Build the prepared Bevy build again after it failed.",
+    allows_undo = false
+)]
+pub fn launcher_prepared_build_retry(
+    _: In<OperatorParameters>,
+    mut prepared: ResMut<PreparedBuild>,
+    tools: Res<PreparedBuildTools>,
+) -> OperatorResult {
+    if prepared.retry(*tools) {
+        OperatorResult::Finished
+    } else {
+        OperatorResult::Cancelled
+    }
+}
+
+/// Remove the prepared Bevy build.
+#[operator(
+    id = "launcher.prepared_build_clear",
+    leaves_history = true,
+    label = "Remove Prepared Bevy Build",
+    description = "Remove this editor's prepared Bevy build and pause preparing it until \
+                   resumed. Not while it builds.",
+    allows_undo = false
+)]
+pub fn launcher_prepared_build_clear(
+    _: In<OperatorParameters>,
+    mut prepared: ResMut<PreparedBuild>,
+    tools: Res<PreparedBuildTools>,
+) -> OperatorResult {
+    if prepared.clear(*tools) {
+        OperatorResult::Finished
+    } else {
+        OperatorResult::Cancelled
+    }
+}
+
+/// Open the prepared Bevy build's log.
+#[operator(
+    id = "launcher.prepared_build_log",
+    leaves_history = true,
+    label = "Open Prepared Bevy Build Log",
+    description = "Open the log of the prepared Bevy build with the system's viewer.",
+    allows_undo = false
+)]
+pub fn launcher_prepared_build_log(
+    _: In<OperatorParameters>,
+    prepared: Res<PreparedBuild>,
+) -> OperatorResult {
+    let Some(log) = prepared.log_path().filter(|log| log.is_file()) else {
+        return OperatorResult::Cancelled;
+    };
+    if let Err(error) = jackdaw_editor_core::project_window::open_with_desktop(&log) {
+        warn!("launcher.prepared_build_log: {}: {error}", log.display());
+    }
+    OperatorResult::Finished
 }

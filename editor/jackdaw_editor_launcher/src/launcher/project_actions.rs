@@ -128,6 +128,7 @@ fn hand_off(world: &mut World, executable: &Path, project: &Path) {
         return;
     }
     let handoff = world.resource::<EditorHandoff>().0;
+    super::prepared_build::stop_for_handoff(world);
     handoff(executable, project);
 }
 
