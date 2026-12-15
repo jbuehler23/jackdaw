@@ -69,7 +69,7 @@ fn background_jobs_env() -> usize {
 
 /// Apply `load` to a cargo invocation. Call after
 /// [`detach_from_host_build`], which clears inherited cargo variables.
-fn apply_load(command: &mut Command, load: BuildLoad) {
+pub(crate) fn apply_load(command: &mut Command, load: BuildLoad) {
     if load == BuildLoad::Foreground {
         return;
     }
@@ -764,7 +764,7 @@ fn extractor_command(binary: &Path, spec: &ShimSpec, project_crates: &[String]) 
 
 /// Each line `stdout` gives, read on a thread of its own so the reader can stop
 /// waiting on it.
-fn lines_on_a_thread(stdout: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+pub(crate) fn lines_on_a_thread(stdout: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     let (send, lines) = mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {

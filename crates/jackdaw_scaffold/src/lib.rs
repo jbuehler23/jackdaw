@@ -212,7 +212,7 @@ pub fn run_new_cli(args: &[String]) -> ExitCode {
     let Some(raw_name) = first_positional(args, &["--path", "--modules"]) else {
         eprintln!(
             "jd new: usage: jd new <name> [--extension] [--path <dir>] [--no-git] \
-             [--modules <list> | --no-modules]"
+             [--modules <list> | --no-modules] [--no-prepared-build]"
         );
         return ExitCode::FAILURE;
     };
@@ -259,6 +259,9 @@ pub fn run_new_cli(args: &[String]) -> ExitCode {
             for a in &report.actions {
                 println!("  {a}");
             }
+            if kind == TemplateKind::Game && !args.iter().any(|a| a == "--no-prepared-build") {
+                fill_new_project(&dest);
+            }
             if !args.iter().any(|a| a == "--no-git") {
                 init_git_repository(&dest);
             }
@@ -289,6 +292,77 @@ pub fn run_new_cli(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Fill a game just scaffolded at `dest` from the prepared Bevy build and
+/// seed its lockfile, printing progress while the copy runs, then the line
+/// saying what happened and a hint when making the build would help.
+#[expect(clippy::print_stdout, reason = "jd new reports the copy as it runs")]
+fn fill_new_project(dest: &Path) {
+    let mut ticker = FillTicker::default();
+    let report = jackdaw_project_build::warm::fill(
+        dest,
+        jackdaw_project_build::warm::LockfileSeeding::IfMissing,
+        &mut |progress| {
+            if let Some(line) = ticker.line(progress, std::time::Instant::now()) {
+                println!("  {line}");
+            }
+        },
+    );
+    println!("  {}", report.summary());
+    if let Some(hint) = report.hint() {
+        println!("  {hint}");
+    }
+}
+
+/// Decides which fill progress `jd new` prints: the start, then a line every
+/// ten percent or every five seconds, whichever comes first.
+#[derive(Default)]
+struct FillTicker {
+    last: Option<(u8, std::time::Instant)>,
+}
+
+impl FillTicker {
+    fn line(
+        &mut self,
+        progress: jackdaw_project_build::warm::FillProgress,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        let percent = progress.percent();
+        let due = match self.last {
+            None => true,
+            Some((last_percent, at)) => {
+                percent >= last_percent.saturating_add(10)
+                    || now.duration_since(at) >= std::time::Duration::from_secs(5)
+            }
+        };
+        if !due || (percent == 100 && self.last.is_some_and(|(last, _)| last == 100)) {
+            return None;
+        }
+        self.last = Some((percent, now));
+        Some(format!(
+            "copying the prepared Bevy build: {percent}% of {}",
+            jackdaw_project_build::warm::human_bytes(progress.total_bytes)
+        ))
+    }
+}
+
+/// Make the project the prepared Bevy build compiles at `dir`: scaffold the
+/// game template there with the default modules when it has no manifest,
+/// as `jd new` does, then hold its Bevy at this editor's commit.
+pub fn prepare_warm_project(dir: &Path) -> Result<(), String> {
+    if !dir.join("Cargo.toml").is_file() {
+        scaffold_new_project_with(
+            dir,
+            jackdaw_project_build::warm::WARM_PACKAGE,
+            TemplateKind::Game,
+            &ModuleCatalog::builtin().defaults(),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    jackdaw_project_build::bevy_source::pin_project(dir)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// A problem with a freshly created project that its first build would
@@ -3136,6 +3210,35 @@ pub(crate) use jackdaw_project_build::detect::detect_plugin;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jd_new_prints_fill_progress_in_steps() {
+        use jackdaw_project_build::warm::FillProgress;
+        let at = |copied_bytes| FillProgress {
+            files: 1,
+            copied_bytes,
+            total_bytes: 5_700_000_000,
+        };
+        let start = std::time::Instant::now();
+        let mut ticker = super::FillTicker::default();
+        assert_eq!(
+            ticker.line(at(1), start).as_deref(),
+            Some("copying the prepared Bevy build: 0% of 5.7 GB")
+        );
+        assert_eq!(ticker.line(at(285_000_000), start), None);
+        assert!(ticker.line(at(570_000_000), start).is_some());
+        assert_eq!(ticker.line(at(600_000_000), start), None);
+        let later = start + std::time::Duration::from_secs(6);
+        assert!(ticker.line(at(620_000_000), later).is_some());
+        assert!(ticker.line(at(5_700_000_000), later).is_some());
+        assert_eq!(
+            ticker.line(
+                at(5_700_000_000),
+                later + std::time::Duration::from_secs(10)
+            ),
+            None
+        );
+    }
+
     /// A fixture manifest on the Bevy this build supports: its `bevy = "0.20"`
     /// lines ask for whatever this build would scaffold.
     fn with_bevy(text: &str) -> String {

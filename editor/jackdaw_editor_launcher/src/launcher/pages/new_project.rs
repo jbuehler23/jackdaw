@@ -2,6 +2,8 @@
 //! location, and what creating it will write.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bevy::feathers::controls::{
     ButtonVariant, FeathersDisclosureToggle, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
@@ -696,7 +698,20 @@ fn footer(form: &NewProjectForm) -> impl Scene {
 
 /// A project being scaffolded by this editor.
 #[derive(Resource)]
-pub struct NewProjectTask(Task<Result<PathBuf, String>>);
+pub struct NewProjectTask {
+    task: Task<Result<PathBuf, String>>,
+    /// How much of the prepared Bevy build has been copied into it, or
+    /// [`NOT_COPYING`].
+    fill_percent: Arc<AtomicU8>,
+}
+
+/// [`NewProjectTask::fill_percent`] before a copy starts.
+const NOT_COPYING: u8 = u8::MAX;
+
+/// The page's status line while the prepared Bevy build is copied.
+fn copying_status(percent: u8) -> String {
+    format!("Copying the prepared Bevy build, {percent}%")
+}
 
 /// Create the project `form` describes and open it: with this editor's own
 /// templates, or with the chosen install's `jd new`.
@@ -768,8 +783,10 @@ pub fn create_project(world: &mut World, form: NewProjectForm) {
             let features = (form.template != Template::Extension
                 && form.bevy_features != form.template.bevy_features())
             .then(|| form.bevy_features.clone());
+            let percent = Arc::new(AtomicU8::new(NOT_COPYING));
+            let copied = Arc::clone(&percent);
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                crate::new_project::scaffold_project_choosing(
+                crate::new_project::scaffold_project_reporting(
                     &name,
                     &location,
                     form.template.kind(),
@@ -777,10 +794,14 @@ pub fn create_project(world: &mut World, form: NewProjectForm) {
                     form.template.starter(),
                     form.git,
                     features.as_ref(),
+                    &mut |progress| copied.store(progress.percent(), Ordering::Relaxed),
                 )
                 .map_err(|error| error.to_string())
             });
-            world.insert_resource(NewProjectTask(task));
+            world.insert_resource(NewProjectTask {
+                task,
+                fill_percent: percent,
+            });
             set_status(world, None, true);
         }
     }
@@ -801,7 +822,11 @@ pub fn poll_new_project(world: &mut World) {
     let Some(mut task) = world.get_resource_mut::<NewProjectTask>() else {
         return;
     };
-    let Some(result) = future::block_on(future::poll_once(&mut task.0)) else {
+    let Some(result) = future::block_on(future::poll_once(&mut task.task)) else {
+        let percent = task.fill_percent.load(Ordering::Relaxed);
+        if percent != NOT_COPYING {
+            set_status(world, Some(copying_status(percent)), true);
+        }
         return;
     };
     world.remove_resource::<NewProjectTask>();
@@ -816,5 +841,16 @@ pub fn poll_new_project(world: &mut World) {
             super::super::open_project(world, dest);
         }
         Err(error) => set_status(world, Some(error), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_status_line_names_the_share_of_the_prepared_build_copied() {
+        assert_eq!(
+            super::copying_status(42),
+            "Copying the prepared Bevy build, 42%"
+        );
     }
 }

@@ -100,6 +100,7 @@ fn the_shipped_binary_scaffolds_without_a_checkout() {
         .arg(&projects)
         // Make sure nothing in the environment points back at a checkout.
         .env_remove("JACKDAW_DEV_CHECKOUT")
+        .env("JACKDAW_CONFIG_DIR", dir.join("config"))
         .current_dir(&projects)
         .output()
         .expect("run jd new");
@@ -108,6 +109,17 @@ fn the_shipped_binary_scaffolds_without_a_checkout() {
         "jd new failed:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "  not filled from the prepared Bevy build: there is no prepared Bevy build yet\n"
+        ),
+        "jd new says why the project was not filled:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  run `jd warm` once"),
+        "and how to make the prepared Bevy build:\n{stdout}"
     );
 
     let project = projects.join("standalone-game");

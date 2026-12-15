@@ -66,7 +66,7 @@ impl EditorEndpoint {
 }
 
 /// Asking the OS about another process by pid.
-mod process {
+pub(crate) mod process {
     /// Whether `pid` names a live process.
     #[cfg(target_os = "linux")]
     pub fn is_alive(pid: u32) -> bool {

@@ -26,6 +26,9 @@ fn main() -> ExitCode {
         Some("open") => jd::editor_cli::open_command(&args[1..]),
         Some("editor") => jd::editor_cli::editor_command(&args[1..]),
         Some("clean") => jd::clean::clean_command(&args[1..]),
+        Some("warm") => {
+            jackdaw_cli_internal::run_warm(&args[1..], &jackdaw_scaffold::prepare_warm_project)
+        }
         Some("self") => jd::editor_cli::self_command(&args[1..]),
         Some("upgrade") => jackdaw_scaffold::run_upgrade_cli(&args[1..]),
         Some("export-terrain") => export_terrain(&args[1..]),
@@ -62,10 +65,15 @@ struct CommandSpec {
 const SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "new",
-        flags: &["--extension", "--no-git", "--no-modules"],
+        flags: &[
+            "--extension",
+            "--no-git",
+            "--no-modules",
+            "--no-prepared-build",
+        ],
         values: &["--path", "--modules"],
         usage: "jd new <name> [--extension] [--path <dir>] [--no-git] \
-                [--modules <list> | --no-modules]",
+                [--modules <list> | --no-modules] [--no-prepared-build]",
     },
     CommandSpec {
         name: "import",
@@ -103,6 +111,12 @@ const SPECS: &[CommandSpec] = &[
         flags: &[],
         values: &[],
         usage: "jd setup",
+    },
+    CommandSpec {
+        name: "warm",
+        flags: &["--status", "--clear", "--all"],
+        values: &[],
+        usage: "jd warm [--status | --clear [--all]]",
     },
     CommandSpec {
         name: "doctor",
@@ -245,7 +259,8 @@ fn print_usage() {
            --path <dir>               create it under <dir> instead of here\n    \
            --no-git                   skip initialising a git repository\n    \
            --modules <list>           the game's modules, e.g. navmesh,multiplayer\n    \
-           --no-modules               start the game with no modules\n  \
+           --no-modules               start the game with no modules\n    \
+           --no-prepared-build        do not copy the prepared Bevy build into it\n  \
          import [path]              Preview integration for an existing Bevy project\n    \
            --apply                    write the previewed changes\n    \
            --package <name>           in a workspace, which member is the game\n    \
@@ -259,6 +274,10 @@ fn print_usage() {
          build [--project <path>]   Build project code for the editor\n  \
          run [--project <path>]     Build and run the game\n  \
          setup                      Prepare the pinned SDK\n  \
+         warm                       Prepare Bevy once so new projects compile only their code\n    \
+           --status                   list every prepared Bevy build and its state\n    \
+           --clear                    remove the one this editor and compiler use\n    \
+           --clear --all              remove every prepared Bevy build\n  \
          clean [--cargo]            Remove the project's .jackdaw/target build cache\n    \
                                     (close the editor first; --cargo also runs cargo clean)\n  \
          doctor [--project <path>]  Check build prerequisites and a project's setup\n  \
