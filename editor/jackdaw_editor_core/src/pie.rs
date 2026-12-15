@@ -2465,6 +2465,7 @@ fn spawn_instance(
     if let Some(settings) = world.get_resource::<crate::play_settings::PlaySettings>() {
         command.envs(&settings.env).args(&settings.args);
     }
+    crate::project_build::put_game_libraries_first(&mut command, binary);
 
     let mode = world
         .get_resource::<PieWindowMode>()

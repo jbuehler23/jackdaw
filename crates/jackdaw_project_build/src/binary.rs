@@ -231,6 +231,17 @@ pub fn build_project_binary_cancellable(
             log: no_binary_message(spec),
         })?;
 
+    let library_dirs = game_library_dirs(
+        &binary,
+        effective_build_dir(&spec.project_root, build_dir.as_deref()).as_deref(),
+        project_target_libdir(&spec.project_root).as_deref(),
+    );
+    if let Err(error) = record_library_dirs(&binary, &library_dirs) {
+        report(BuildEvent::Log(format!(
+            "warning: could not record where the game finds its shared libraries: {error}"
+        )));
+    }
+
     if let Some(build_dir) = &build_dir {
         report_intermediates_cleanup(
             crate::shared_build::clean_unshared_intermediates(
@@ -941,7 +952,7 @@ fn is_host_build_var(name: &str) -> bool {
 pub fn prepare_game_command(command: &mut Command, binary: &Path) {
     jackdaw_env::without_console_window(command);
     detach_from_host_build(command);
-    apply_dynamic_library_path(command, binary);
+    put_game_libraries_first(command, binary);
 }
 
 /// Where Play and `jd run` run a copy of the built game from.
@@ -1009,13 +1020,171 @@ fn launch_copy(binary: &Path, dir: &Path) -> std::io::Result<PathBuf> {
     Ok(copy)
 }
 
-/// `inherited` with `first` ahead of it.
-fn search_path_after(first: PathBuf, inherited: Option<OsString>) -> Option<OsString> {
-    let mut paths = vec![first];
-    if let Some(inherited) = &inherited {
-        paths.extend(std::env::split_paths(inherited));
+/// `inherited` with `first` ahead of it. Without `inherited`, `defaults`
+/// follow, standing in for the loader's own defaults that setting the
+/// variable replaces. An entry the variable cannot hold is left out and
+/// logged.
+fn search_path_after(
+    first: Vec<PathBuf>,
+    inherited: Option<OsString>,
+    defaults: Vec<PathBuf>,
+) -> Option<OsString> {
+    let mut paths = first;
+    match &inherited {
+        Some(inherited) => paths.extend(std::env::split_paths(inherited)),
+        None => paths.extend(defaults),
     }
-    std::env::join_paths(paths).ok()
+    let kept: Vec<PathBuf> = paths
+        .into_iter()
+        .filter(|path| {
+            let joinable = std::env::join_paths([path]).is_ok();
+            if !joinable {
+                tracing::warn!(
+                    "left {} off the library search path, which cannot hold it",
+                    path.display()
+                );
+            }
+            joinable
+        })
+        .collect();
+    std::env::join_paths(kept).ok()
+}
+
+/// The folders the loader searches by default that setting
+/// [`dynamic_library_path_var`] replaces, as `cargo run` adds them back.
+fn loader_defaults() -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let mut defaults = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        defaults.push(PathBuf::from(home).join("lib"));
+    }
+    defaults.push(PathBuf::from("/usr/local/lib"));
+    defaults.push(PathBuf::from("/usr/lib"));
+    defaults
+}
+
+/// The file beside a built game that lists the folders it loads shared
+/// libraries from.
+const LIBRARY_DIRS_FILE: &str = ".jackdaw-library-dirs";
+
+/// The folders a game built at `binary` loads shared libraries from, in the
+/// order `cargo run` searches them: the binary's folder, its `deps`, the
+/// same profile's `deps` in `build_dir`, and the toolchain's `target_libdir`.
+fn game_library_dirs(
+    binary: &Path,
+    build_dir: Option<&Path>,
+    target_libdir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let Some(dir) = binary.parent() else {
+        return Vec::new();
+    };
+    let mut candidates = vec![dir.to_path_buf(), dir.join("deps")];
+    if let Some(build_dir) = build_dir
+        && let Some(profile) = dir.file_name()
+    {
+        candidates.push(build_dir.join(profile).join("deps"));
+    }
+    if let Some(target_libdir) = target_libdir {
+        candidates.push(target_libdir.to_path_buf());
+    }
+    let mut dirs = Vec::new();
+    for candidate in candidates {
+        if !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+/// The build directory cargo used, for `configured` as the game build gave
+/// it. A path set with one of cargo's templates is asked of cargo.
+fn effective_build_dir(project_root: &Path, configured: Option<&str>) -> Option<PathBuf> {
+    let configured = configured?;
+    if configured.contains('{') {
+        return crate::shared_build::cargo_build_directory(project_root, configured)
+            .map(PathBuf::from);
+    }
+    Some(PathBuf::from(configured))
+}
+
+/// The library folder of the toolchain that builds `project_root`, where its
+/// standard library sits.
+fn project_target_libdir(project_root: &Path) -> Option<PathBuf> {
+    let mut command = user_toolchain_command("rustc");
+    command
+        .args(["--print", "target-libdir"])
+        .current_dir(project_root);
+    detach_from_host_build(&mut command);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let dir = text.trim();
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// Write `dirs` beside `binary`, one per line, for the commands that later
+/// run it. A folder the file cannot hold is left out and logged.
+fn record_library_dirs(binary: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
+    let mut contents = Vec::new();
+    for dir in dirs {
+        match library_dir_line(dir) {
+            Some(line) => {
+                contents.extend_from_slice(&line);
+                contents.push(b'\n');
+            }
+            None => tracing::warn!(
+                "left {} out of the game's library folders, since its path cannot be recorded",
+                dir.display()
+            ),
+        }
+    }
+    std::fs::write(binary.with_file_name(LIBRARY_DIRS_FILE), contents)
+}
+
+/// `dir` as one line of [`LIBRARY_DIRS_FILE`], or `None` when it holds a
+/// line break.
+#[cfg(unix)]
+fn library_dir_line(dir: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let bytes = dir.as_os_str().as_bytes();
+    (!bytes.contains(&b'\n')).then(|| bytes.to_vec())
+}
+
+/// `dir` as one line of [`LIBRARY_DIRS_FILE`], or `None` when it holds a
+/// line break or is not Unicode.
+#[cfg(not(unix))]
+fn library_dir_line(dir: &Path) -> Option<Vec<u8>> {
+    let text = dir.to_str()?;
+    (!text.contains('\n')).then(|| text.as_bytes().to_vec())
+}
+
+/// The folders [`record_library_dirs`] wrote beside `binary`.
+fn recorded_library_dirs(binary: &Path) -> Option<Vec<PathBuf>> {
+    let contents = std::fs::read(binary.with_file_name(LIBRARY_DIRS_FILE)).ok()?;
+    let dirs: Vec<PathBuf> = contents
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(library_dir_from_line)
+        .collect();
+    (!dirs.is_empty()).then_some(dirs)
+}
+
+/// The folder one line of [`LIBRARY_DIRS_FILE`] names.
+#[cfg(unix)]
+fn library_dir_from_line(line: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    Some(PathBuf::from(OsStr::from_bytes(line)))
+}
+
+/// The folder one line of [`LIBRARY_DIRS_FILE`] names.
+#[cfg(not(unix))]
+fn library_dir_from_line(line: &[u8]) -> Option<PathBuf> {
+    let line = std::str::from_utf8(line).ok()?;
+    Some(PathBuf::from(line.trim_end_matches('\r')))
 }
 
 /// The environment variable holding the dynamic library search path.
@@ -1029,21 +1198,34 @@ fn dynamic_library_path_var() -> &'static str {
     }
 }
 
-/// Put the directory holding `binary` on the dynamic library search path for
-/// `command`.
+/// Put the folders a game built at `binary` loads shared libraries from at
+/// the front of the dynamic library search path for `command`, as `cargo run`
+/// does, keeping the value the command already sets, or else the inherited
+/// one. Call it again after setting a game's own environment.
 ///
-/// `cargo run` does this before launching a binary, and a game built with
-/// `bevy/dynamic_linking` does not start without it: cargo places the bevy
-/// dylib beside the executable, and only Windows searches there by default.
-fn apply_dynamic_library_path(command: &mut Command, binary: &Path) {
-    let Some(dir) = binary.parent() else {
-        return;
-    };
-    if !dir.is_dir() {
+/// A game built with `bevy/dynamic_linking` does not start without them: it
+/// needs the Bevy library from the build's `deps` and the toolchain's
+/// standard library.
+pub fn put_game_libraries_first(command: &mut Command, binary: &Path) {
+    if !binary.parent().is_some_and(Path::is_dir) {
         return;
     }
+    let dirs =
+        recorded_library_dirs(binary).unwrap_or_else(|| game_library_dirs(binary, None, None));
     let variable = dynamic_library_path_var();
-    if let Some(joined) = search_path_after(dir.to_path_buf(), inherited_search_path(variable)) {
+    let current = match command.get_envs().find(|(key, _)| *key == variable) {
+        Some((_, value)) => value.map(OsStr::to_os_string),
+        None => inherited_search_path(variable),
+    };
+    let already_first = current.as_ref().is_some_and(|current| {
+        std::env::split_paths(current)
+            .collect::<Vec<_>>()
+            .starts_with(&dirs)
+    });
+    if already_first {
+        return;
+    }
+    if let Some(joined) = search_path_after(dirs, current, loader_defaults()) {
         command.env(variable, joined);
     }
 }
@@ -1225,13 +1407,98 @@ mod tests {
     #[test]
     fn a_games_own_libraries_come_before_the_inherited_ones() {
         let inherited = std::env::join_paths([Path::new("/usr/lib")]).unwrap();
-        let joined = search_path_after(PathBuf::from("/game/debug"), Some(inherited)).unwrap();
+        let defaults = vec![PathBuf::from("/usr/local/lib")];
+        let joined = search_path_after(
+            vec![PathBuf::from("/game/debug")],
+            Some(inherited),
+            defaults.clone(),
+        )
+        .unwrap();
         assert_eq!(
             std::env::split_paths(&joined).collect::<Vec<_>>(),
             [PathBuf::from("/game/debug"), PathBuf::from("/usr/lib")]
         );
-        let alone = search_path_after(PathBuf::from("/game/debug"), None).unwrap();
+        let alone =
+            search_path_after(vec![PathBuf::from("/game/debug")], None, Vec::new()).unwrap();
         assert_eq!(alone, OsString::from("/game/debug"));
+        let with_defaults =
+            search_path_after(vec![PathBuf::from("/game/debug")], None, defaults).unwrap();
+        assert_eq!(
+            std::env::split_paths(&with_defaults).collect::<Vec<_>>(),
+            [
+                PathBuf::from("/game/debug"),
+                PathBuf::from("/usr/local/lib")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_game_finds_its_libraries_in_the_shared_build_dir_and_the_projects_toolchain() {
+        let binary = Path::new("/game/.jackdaw/target/game/debug/game");
+        let toolchain = Path::new("/rustup/toolchains/1.92-x86_64/lib/rustlib/x86_64/lib");
+        assert_eq!(
+            game_library_dirs(binary, Some(Path::new("/game/target")), Some(toolchain)),
+            [
+                PathBuf::from("/game/.jackdaw/target/game/debug"),
+                PathBuf::from("/game/.jackdaw/target/game/debug/deps"),
+                PathBuf::from("/game/target/debug/deps"),
+                toolchain.to_path_buf(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_game_built_without_a_shared_build_dir_lists_each_folder_once() {
+        let binary = Path::new("/game/.jackdaw/target/game/debug/game");
+        let expected = [
+            PathBuf::from("/game/.jackdaw/target/game/debug"),
+            PathBuf::from("/game/.jackdaw/target/game/debug/deps"),
+        ];
+        assert_eq!(game_library_dirs(binary, None, None), expected);
+        assert_eq!(
+            game_library_dirs(binary, Some(Path::new("/game/.jackdaw/target/game")), None),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_plain_build_dir_is_taken_as_it_is() {
+        assert_eq!(
+            effective_build_dir(Path::new("/game"), Some("/game/target")),
+            Some(PathBuf::from("/game/target"))
+        );
+        assert_eq!(effective_build_dir(Path::new("/game"), None), None);
+    }
+
+    #[test]
+    fn play_searches_the_folders_the_build_recorded() {
+        let project = tempfile::tempdir().unwrap();
+        let jackdaw_dir = project.path().join(".jackdaw");
+        let built_dir = game_target_dir(&jackdaw_dir).join("debug");
+        std::fs::create_dir_all(&built_dir).unwrap();
+        let built = built_dir.join("game");
+        std::fs::write(&built, "binary").unwrap();
+        let shared = project.path().join("target/debug/deps");
+        let toolchain = project.path().join("toolchain/lib");
+        let dirs = game_library_dirs(
+            &built,
+            Some(&project.path().join("target")),
+            Some(&toolchain),
+        );
+        record_library_dirs(&built, &dirs).unwrap();
+
+        let command = game_command(&built, &jackdaw_dir);
+
+        let library_path = command
+            .get_envs()
+            .find(|(key, _)| *key == dynamic_library_path_var())
+            .and_then(|(_, value)| value)
+            .expect("the library path is set");
+        let searched: Vec<PathBuf> = std::env::split_paths(library_path).collect();
+        assert_eq!(
+            &searched[..4],
+            [built_dir.clone(), built_dir.join("deps"), shared, toolchain]
+        );
     }
 
     #[test]
@@ -1952,6 +2219,77 @@ mod tests {
         assert_eq!(
             std::env::split_paths(library_path).next().as_deref(),
             Some(built_dir.as_path())
+        );
+    }
+
+    fn library_path_of(command: &Command) -> Vec<PathBuf> {
+        let value = command
+            .get_envs()
+            .find(|(key, _)| *key == dynamic_library_path_var())
+            .and_then(|(_, value)| value)
+            .expect("the library path is set");
+        std::env::split_paths(value).collect()
+    }
+
+    #[test]
+    fn a_games_libraries_stay_ahead_of_a_library_path_the_run_sets() {
+        let project = tempfile::tempdir().unwrap();
+        let jackdaw_dir = project.path().join(".jackdaw");
+        let built_dir = game_target_dir(&jackdaw_dir).join("debug");
+        std::fs::create_dir_all(&built_dir).unwrap();
+        let built = built_dir.join("game");
+        std::fs::write(&built, "binary").unwrap();
+        let dirs = game_library_dirs(&built, Some(&project.path().join("target")), None);
+        record_library_dirs(&built, &dirs).unwrap();
+
+        let mut command = game_command(&built, &jackdaw_dir);
+        command.env(dynamic_library_path_var(), "/user/lib");
+        put_game_libraries_first(&mut command, &built);
+
+        let mut expected = dirs.clone();
+        expected.push(PathBuf::from("/user/lib"));
+        assert_eq!(library_path_of(&command), expected);
+
+        put_game_libraries_first(&mut command, &built);
+        assert_eq!(
+            library_path_of(&command),
+            expected,
+            "applied twice, listed once"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_the_search_path_cannot_hold_is_left_out_alone() {
+        let joined = search_path_after(
+            vec![
+                PathBuf::from("/game/debug"),
+                PathBuf::from("/odd:name/deps"),
+            ],
+            Some(OsString::from("/usr/lib")),
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(joined, OsString::from("/game/debug:/usr/lib"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_path_is_not_unicode_is_still_recorded() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let odd = root.path().join(OsStr::from_bytes(b"game-\xff"));
+        let built_dir = odd.join("debug");
+        std::fs::create_dir_all(&built_dir).unwrap();
+        let built = built_dir.join("game");
+        let broken = root.path().join("line\nbreak");
+        let dirs = vec![built_dir.clone(), broken, built_dir.join("deps")];
+
+        record_library_dirs(&built, &dirs).unwrap();
+
+        assert_eq!(
+            recorded_library_dirs(&built),
+            Some(vec![built_dir.clone(), built_dir.join("deps")])
         );
     }
 

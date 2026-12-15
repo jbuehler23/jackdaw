@@ -21,6 +21,31 @@ pub const WINDOWLESS_FN: &str = "maybe_windowless";
 /// The feature without which Play cannot reach the game at all.
 pub const PIE_FEATURE: &str = "pie";
 
+/// The game's own default feature for builds made while editing, which a
+/// build to ship leaves out with `--no-default-features`.
+pub const DEV_FEATURE: &str = "dev";
+
+/// The Bevy feature that links Bevy as a shared library.
+pub const DYNAMIC_LINKING_FEATURE: &str = "dynamic_linking";
+
+/// Whether a game's `dev` feature links Bevy as a shared library on `os`, as
+/// `std::env::consts::OS` names it. Not on Windows, where Bevy's shared
+/// library needs linker settings a game does not set.
+pub fn dev_links_bevy_dynamically(os: &str) -> bool {
+    os != "windows"
+}
+
+/// The entries of a game's `dev` feature: Bevy linked as a shared library
+/// when `dynamic_linking` is set, and the runtime's `pie`.
+pub fn dev_feature_entries(dynamic_linking: bool) -> Vec<String> {
+    let mut entries = Vec::new();
+    if dynamic_linking {
+        entries.push(format!("bevy/{DYNAMIC_LINKING_FEATURE}"));
+    }
+    entries.push(format!("{RUNTIME_CRATE}/{PIE_FEATURE}"));
+    entries
+}
+
 /// How a package declares `jackdaw_runtime`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RuntimeDependency {
@@ -35,14 +60,21 @@ pub enum RuntimeDependency {
 }
 
 /// Which parts of the runtime wiring a package has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeWiring {
     /// How the package declares `jackdaw_runtime`.
     pub dependency: RuntimeDependency,
     /// The dependency always enables `pie`, directly or through the workspace.
     pub pie_feature: bool,
-    /// One of the package's own features enables `jackdaw_runtime/pie`.
+    /// One of the package's own features that a default build turns on
+    /// enables `jackdaw_runtime/pie`.
     pub pie_via_feature: bool,
+    /// A feature of the package that enables `jackdaw_runtime/pie` but that a
+    /// default build leaves off, when no default one does.
+    pub pie_off_by_default: Option<String>,
+    /// A feature of the package that a default build turns on and that links
+    /// Bevy as a shared library.
+    pub dynamic_linking_by_default: Option<String>,
     /// The enclosing workspace declares `jackdaw_runtime` for members to inherit.
     pub workspace_declares: bool,
     /// Some source file in the package names `JackdawPlugin`.
@@ -165,23 +197,61 @@ fn read_dependency(package_dir: &Path, wiring: &mut RuntimeWiring) {
             && workspace_runtime
                 .as_ref()
                 .is_some_and(|inherited| has_feature(inherited, PIE_FEATURE)));
-    let enables = [
-        format!("{key}/{PIE_FEATURE}"),
-        format!("{key}?/{PIE_FEATURE}"),
-    ];
-    wiring.pie_via_feature = manifest
+    let features = manifest
         .get("features")
         .and_then(toml::Value::as_table)
-        .is_some_and(|features| {
-            features.values().any(|list| {
-                list.as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item.as_str()
-                            .is_some_and(|s| enables.iter().any(|e| e == s))
-                    })
-                })
-            })
-        });
+        .cloned()
+        .unwrap_or_default();
+    let on_by_default = default_features(&features);
+    let pie = |name: &str| enables(&features, name, key, PIE_FEATURE);
+    wiring.pie_via_feature = on_by_default.iter().any(|name| pie(name));
+    if !wiring.pie_via_feature {
+        wiring.pie_off_by_default = features.keys().find(|name| pie(name)).cloned();
+    }
+    wiring.dynamic_linking_by_default = on_by_default
+        .iter()
+        .find(|name| enables(&features, name, "bevy", DYNAMIC_LINKING_FEATURE))
+        .cloned();
+}
+
+/// The package features a default build turns on: `default` and every
+/// feature it reaches.
+fn default_features(features: &toml::Table) -> Vec<String> {
+    let mut reached: Vec<String> = Vec::new();
+    let mut pending = vec!["default".to_string()];
+    while let Some(name) = pending.pop() {
+        if reached.contains(&name) || !features.contains_key(&name) {
+            continue;
+        }
+        for entry in feature_entries(features, &name) {
+            if !entry.contains('/') && !entry.starts_with("dep:") {
+                pending.push(entry.to_string());
+            }
+        }
+        reached.push(name);
+    }
+    reached
+}
+
+/// The entries of the package feature `name`.
+fn feature_entries<'a>(features: &'a toml::Table, name: &str) -> Vec<&'a str> {
+    features
+        .get(name)
+        .and_then(toml::Value::as_array)
+        .map(|items| items.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Whether the package feature `name` enables `feature` of the dependency
+/// `dependency`.
+fn enables(features: &toml::Table, name: &str, dependency: &str, feature: &str) -> bool {
+    let wanted = [
+        format!("{dependency}/{feature}"),
+        format!("{dependency}?/{feature}"),
+    ];
+    feature_entries(features, name)
+        .iter()
+        .any(|entry| wanted.iter().any(|spelling| spelling == entry))
 }
 
 fn has_feature(entry: &toml::Value, feature: &str) -> bool {
@@ -334,12 +404,13 @@ mod tests {
     }
 
     #[test]
-    fn pie_enabled_through_a_package_feature_counts() {
+    fn pie_enabled_through_a_default_package_feature_counts() {
         for spelling in ["jackdaw_runtime/pie", "jackdaw_runtime?/pie"] {
             let dir = package(
                 "featurepie",
                 &format!(
-                    "[package]\nname = \"g\"\n\n[features]\neditor = [\"{spelling}\"]\n\n\
+                    "[package]\nname = \"g\"\n\n[features]\ndefault = [\"play\"]\n\
+                     play = [\"editor\"]\neditor = [\"{spelling}\"]\n\n\
                      [dependencies]\njackdaw_runtime = \"0.19\"\n"
                 ),
                 &[],
@@ -347,7 +418,52 @@ mod tests {
             let wiring = RuntimeWiring::inspect(&dir);
             assert!(!wiring.pie_feature && wiring.pie_via_feature, "{spelling}");
             assert!(wiring.pie_available());
+            assert_eq!(wiring.pie_off_by_default, None);
         }
+    }
+
+    #[test]
+    fn pie_only_in_a_feature_a_default_build_leaves_off_does_not_count() {
+        let dir = package(
+            "offpie",
+            "[package]\nname = \"g\"\n\n[features]\ndefault = [\"fast\"]\nfast = []\n\
+             editor = [\"jackdaw_runtime/pie\"]\n\n[dependencies]\njackdaw_runtime = \"0.19\"\n",
+            &[],
+        );
+        let wiring = RuntimeWiring::inspect(&dir);
+        assert!(!wiring.pie_available());
+        assert_eq!(wiring.pie_off_by_default.as_deref(), Some("editor"));
+    }
+
+    #[test]
+    fn a_game_with_pie_in_its_default_dev_feature_is_complete() {
+        let dir = package(
+            "devfeature",
+            &format!(
+                "[package]\nname = \"g\"\n\n[dependencies]\n\
+                 jackdaw_runtime = {{ version = \"0.19\", features = [\"terrain\"] }}\n\n\
+                 [features]\ndefault = [\"dev\"]\ndev = [{}]\n",
+                dev_feature_entries(true)
+                    .iter()
+                    .map(|entry| format!("\"{entry}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            &[
+                (
+                    "lib.rs",
+                    "fn b(app: &mut App) { app.add_plugins(JackdawPlugin); }\n",
+                ),
+                (
+                    "main.rs",
+                    "fn main() { let p = maybe_windowless(DefaultPlugins); }\n",
+                ),
+            ],
+        );
+        let wiring = RuntimeWiring::inspect(&dir);
+        assert!(!wiring.pie_feature && wiring.pie_via_feature);
+        assert!(wiring.complete());
+        assert_eq!(wiring.dynamic_linking_by_default.as_deref(), Some("dev"));
     }
 
     #[test]

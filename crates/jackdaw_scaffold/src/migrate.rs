@@ -96,8 +96,9 @@ pub fn windowless_note() -> String {
 /// The dependency line a project without `jackdaw_runtime` needs.
 fn runtime_dependency_note() -> String {
     format!(
-        "add the runtime: cargo add {} --features physics,pie",
-        crate::project_jackdaw_source().cargo_add("jackdaw_runtime")
+        "add the runtime: cargo add {} --features physics, {}",
+        crate::project_jackdaw_source().cargo_add("jackdaw_runtime"),
+        crate::dev_feature_instructions(std::env::consts::OS)
     )
 }
 

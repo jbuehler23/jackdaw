@@ -29,6 +29,20 @@ pub(super) fn catalog(modules: &ModuleSet) -> BevyCatalog {
         )
         .map(ToString::to_string);
     BevyCatalog::new(table(FACADE_TABLE), table(INTERNAL_TABLE), forced)
+        .with_project_features(project_features(std::env::consts::OS))
+}
+
+/// The Bevy features a new game's own `dev` feature turns on when created
+/// on `os`, each with the name of that feature.
+pub(super) fn project_features(os: &str) -> BTreeMap<String, String> {
+    let mut features = BTreeMap::new();
+    if crate::runtime_wiring::dev_links_bevy_dynamically(os) {
+        features.insert(
+            crate::runtime_wiring::DYNAMIC_LINKING_FEATURE.to_string(),
+            crate::runtime_wiring::DEV_FEATURE.to_string(),
+        );
+    }
+    features
 }
 
 /// The Bevy features the crates every new game depends on turn on.

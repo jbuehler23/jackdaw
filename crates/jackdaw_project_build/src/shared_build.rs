@@ -260,7 +260,7 @@ fn remove_all(dirs: Vec<PathBuf>) -> IntermediatesCleanup {
 
 /// The build directory cargo uses for a build of `project_root` that sets
 /// `build.build-dir` to `build_dir`, as `cargo metadata` reports it.
-fn cargo_build_directory(project_root: &Path, build_dir: &str) -> Option<String> {
+pub(crate) fn cargo_build_directory(project_root: &Path, build_dir: &str) -> Option<String> {
     let mut command = user_toolchain_command("cargo");
     command
         .args(["metadata", "--no-deps", "--format-version", "1", "--config"])

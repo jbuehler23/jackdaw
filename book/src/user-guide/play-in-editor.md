@@ -42,6 +42,19 @@ line tables only, so it has no local variables to show. Setting `debug = true`
 under `[profile.dev.package."*"]` keeps full debug info, on code still
 optimized.
 
+The editor builds the game with its default features, as `cargo run` does. A
+new project's default `dev` feature turns on the runtime's `pie` feature, which
+Play needs, and links Bevy as a shared library so a rebuild after an edit is
+quick. A project created on Windows leaves the shared library out, since it
+does not link there without extra settings. A project created elsewhere has it
+on; to build it on Windows, remove `"bevy/dynamic_linking"` from `dev` in
+`Cargo.toml`, as `jd doctor` points out. To build the game to ship, leave the
+feature out:
+
+```bash
+cargo build --release --no-default-features
+```
+
 The Play menu lists the **run configurations** in your
 project's `jackdaw.toml` (`[[run]]` entries carrying a name, environment
 variables, arguments, an instance count, and a working directory). A
