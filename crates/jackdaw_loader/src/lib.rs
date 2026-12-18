@@ -11,10 +11,11 @@
 //! registers the extension through
 //! [`jackdaw_api_internal::lifecycle::register_dylib_extension`].
 //!
-//! Loaded libraries live in [`LoadedDylibs`] as long as the `App`
-//! lives. Unloading a library while systems still reference code
-//! inside it is UB, so libraries are only dropped when the `App` is
-//! destroyed.
+//! Loaded libraries live in [`LoadedDylibs`] and are intentionally kept
+//! mapped until process exit. Unloading a library while the `World` or
+//! `App` is still tearing down (for example during `World::clear_entities`,
+//! which can drop `LoadedDylibs` before components or resources registered
+//! by that extension) would call into unmapped drop glue and segfault.
 //!
 //! # Compatibility
 //!
@@ -30,6 +31,7 @@
 pub use jackdaw_package as package;
 pub mod quarantine;
 
+use std::mem::ManuallyDrop;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
@@ -100,13 +102,17 @@ pub fn register_library_types(
     }
 }
 
-/// Keeps `libloading::Library` handles alive for the lifetime of the
-/// `App`. The resource is inserted by [`DylibLoaderPlugin::build`]
-/// and never drained; dropping a `Library` while systems still
-/// reference its code is UB.
+/// Keeps `libloading::Library` handles mapped until process exit.
+///
+/// The resource is inserted by [`DylibLoaderPlugin::build`] and never
+/// drained. Each handle is wrapped in [`ManuallyDrop`] so dropping the
+/// resource during `World::clear_entities` cannot `dlclose` an extension
+/// before components, resources, or type-registry entries referencing its
+/// code and drop glue have been dropped. The OS reclaims the mappings when
+/// the process exits.
 #[derive(Resource, Default)]
 pub struct LoadedDylibs {
-    libs: Vec<libloading::Library>,
+    libs: Vec<ManuallyDrop<libloading::Library>>,
 }
 
 #[derive(Resource, Default)]
@@ -406,7 +412,10 @@ fn open_and_construct(
     let ctor: ExtensionCtor = match unsafe { lib.get::<ExtensionCtor>(EXTENSION_CTOR_SYMBOL) } {
         Ok(sym) => *sym,
         Err(_) => {
-            world.resource_mut::<LoadedDylibs>().libs.push(lib);
+            world
+                .resource_mut::<LoadedDylibs>()
+                .libs
+                .push(ManuallyDrop::new(lib));
             return Err(LoadError::NoExtensionEntry);
         }
     };
@@ -414,7 +423,10 @@ fn open_and_construct(
     if let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() {
         register_library_types(&lib, path, &mut registry.write());
     }
-    world.resource_mut::<LoadedDylibs>().libs.push(lib);
+    world
+        .resource_mut::<LoadedDylibs>()
+        .libs
+        .push(ManuallyDrop::new(lib));
 
     #[expect(
         clippy::disallowed_methods,
@@ -469,9 +481,8 @@ pub fn probe(path: &Path) -> Result<String, LoadError> {
     let (_, extension) = open_and_construct(&mut world, path)?;
     let id = extension.id();
     drop(extension);
-    // The library stays mapped for the rest of the process: code it handed
-    // out may still be referenced.
-    std::mem::forget(world.remove_resource::<LoadedDylibs>());
+    // `LoadedDylibs` wraps each handle in `ManuallyDrop`, so dropping `world`
+    // frees the container while keeping the library mapped until process exit.
     Ok(id)
 }
 
@@ -636,5 +647,20 @@ mod tests {
         let handoff = register_library_types(&this_process(), Path::new("old"), &mut registry);
         assert_eq!(handoff, TypeHandoff::ProcessList);
         assert!(registry.contains(std::any::TypeId::of::<LocalProbe>()));
+    }
+
+    #[test]
+    fn loaded_dylibs_clears_without_dropping_library_handles() {
+        let mut world = World::new();
+        world.init_resource::<LoadedDylibs>();
+        world
+            .resource_mut::<LoadedDylibs>()
+            .libs
+            .push(ManuallyDrop::new(this_process()));
+        assert_eq!(world.resource::<LoadedDylibs>().len(), 1);
+        assert!(!world.resource::<LoadedDylibs>().is_empty());
+
+        world.clear_all();
+        assert!(world.get_resource::<LoadedDylibs>().is_none());
     }
 }
