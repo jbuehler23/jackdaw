@@ -186,6 +186,7 @@ impl Plugin for InspectorPlugin {
             .add_observer(bindings_card::on_binding_combobox_change)
             .add_observer(bindings_card::on_binding_button_click)
             .add_observer(reflect_fields::on_reflect_list_button_click)
+            .add_observer(project_component_display::follow_variant_write)
             .add_observer(bindings_card::on_binding_checkbox_change)
             .add_observer(bindings_card::on_binding_text_commit)
             .add_observer(custom_props_display::on_custom_property_checkbox_commit)

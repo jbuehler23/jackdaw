@@ -846,3 +846,94 @@ fn undoing_a_project_enum_variant_change_puts_the_patch_back() {
         "the component is back as it was added, got:\n{written}"
     );
 }
+
+/// Pick `variant` on the stance card, and return the value rows the card then
+/// shows, by field path.
+fn pick_stance(app: &mut App, variant: &str) -> Vec<String> {
+    let items = menu_items(app);
+    let (row, _) = items
+        .iter()
+        .find(|(_, caption)| caption == variant)
+        .unwrap_or_else(|| panic!("the menu offers {variant}, got {items:?}"));
+    choose(app, *row);
+    settle(app);
+    stance_rows(app)
+}
+
+fn stance_rows(app: &mut App) -> Vec<String> {
+    let mut rows = app
+        .world_mut()
+        .query::<&jackdaw::inspector::InspectorFieldRow>();
+    let mut paths: Vec<String> = rows
+        .iter(app.world())
+        .filter(|row| row.type_path == STANCE)
+        .map(|row| row.field_path.clone())
+        .collect();
+    // The app under test shows the entity in two inspectors.
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The value the stance is held at, when it is on `Hold`.
+fn held_at(app: &App, group: Entity) -> Option<BsnValue> {
+    match authored(app, group, STANCE, "")? {
+        BsnValue::TupleStruct(hold) if hold.type_path == format!("{STANCE}::Hold") => {
+            hold.values.first().cloned()
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn an_enum_component_changes_variant_from_its_card() {
+    let (mut app, _tmp, scene, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    pick_stance(&mut app, "Rest");
+    assert_eq!(
+        authored(&app, group, STANCE, ""),
+        Some(BsnValue::Type(format!("{STANCE}::Rest")))
+    );
+
+    save_and_reopen(&mut app, &scene);
+    let group = select_the_group(&mut app);
+    pick_stance(&mut app, "Guard");
+    assert_eq!(
+        authored(&app, group, STANCE, ""),
+        Some(BsnValue::Type(format!("{STANCE}::Guard")))
+    );
+}
+
+#[test]
+fn an_enum_component_edits_the_value_its_variant_carries() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    let added = authored(&app, group, STANCE, "");
+    assert_eq!(pick_stance(&mut app, "Hold"), [".Hold[0]"]);
+    set_field(&mut app, group, STANCE, ".Hold[0]", "2.5");
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(2.5)));
+
+    call(&mut app, "history.undo", &[]);
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(0.0)));
+    call(&mut app, "history.undo", &[]);
+    assert_eq!(authored(&app, group, STANCE, ""), added);
+    assert!(stance_rows(&mut app).is_empty(), "the card follows");
+}
+
+#[test]
+fn an_enum_component_left_at_its_default_shows_the_value_that_carries() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let mut schema = schema_with_stances();
+    schema.components[0].default = Some(serde_json::json!({ STANCE: { "Hold": 1.5 } }));
+    app.world_mut()
+        .resource_mut::<jackdaw::project_types::ProjectTypes>()
+        .update(&schema, &default());
+    let group = select_the_group(&mut app);
+    app.world_mut()
+        .entity_mut(group)
+        .insert(jackdaw::inspector::InspectorDirty);
+    settle(&mut app);
+    assert_eq!(stance_rows(&mut app), [".Hold[0]"]);
+    set_field(&mut app, group, STANCE, ".Hold[0]", "2.5");
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(2.5)));
+}

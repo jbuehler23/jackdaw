@@ -358,7 +358,7 @@ fn spawn_item_value(
     clippy::too_many_arguments,
     reason = "an enum row is a field row: where it goes, what it holds, and the context every control needs"
 )]
-fn spawn_enum_field(
+pub(crate) fn spawn_enum_field(
     commands: &mut Commands,
     parent: Entity,
     ctx: &SchemaFieldContext,
