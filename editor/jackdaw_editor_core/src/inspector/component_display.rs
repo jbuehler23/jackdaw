@@ -1284,15 +1284,21 @@ fn build_inspector_cards(
             );
             commands.entity(card.section).insert(InspectorCardKey(key));
             jackdaw_feathers::utils::attach_or_despawn(commands, inspector_entity, card.section);
-            match schema {
-                Some(_) => {
+            // A variant is drawn from the schema of the enum it belongs to.
+            let described = schema.or(enclosing.filter(|base| {
+                base.kind == jackdaw_schema::TypeKind::Enum
+                    && project_types.is_project_component(&base.type_path)
+            }));
+            match described {
+                Some(described) => {
+                    let type_path = described.type_path.clone();
                     commands.queue(move |world: &mut World| {
                         super::project_component_display::fill_project_component_fields(
                             world,
                             card.body,
                             source_entity,
                             node,
-                            &type_path.clone(),
+                            &type_path,
                         );
                     });
                 }

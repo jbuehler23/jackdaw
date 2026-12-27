@@ -52,7 +52,7 @@ pub(crate) fn inspector_card(
         return OperatorResult::Cancelled;
     };
     let open = params.as_bool("open").unwrap_or(true);
-    collapse.0.insert(name.to_string(), !open);
+    collapse.set(name, !open);
     if let Some(primary) = selection.primary() {
         commands.entity(primary).insert(super::InspectorDirty);
     }

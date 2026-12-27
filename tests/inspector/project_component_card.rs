@@ -7,11 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::ui_widgets::ListItem;
+use bevy::ui_widgets::{ListItem, ValueChange};
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{CallOperatorSettings, ExecutionContext};
 use jackdaw_bsn::BsnValue;
+use jackdaw_feathers::panel_card::{DisclosureSection, panel_card_open};
 use jackdaw_scene_types::PropertyValue;
 
 use crate::util;
@@ -845,4 +846,161 @@ fn undoing_a_project_enum_variant_change_puts_the_patch_back() {
         !written.contains("Stance::Rest") && written.contains(STANCE),
         "the component is back as it was added, got:\n{written}"
     );
+}
+
+/// Pick `variant` on the stance card, and return the value rows the card then
+/// shows, by field path.
+fn pick_stance(app: &mut App, variant: &str) -> Vec<String> {
+    let items = menu_items(app);
+    let (row, _) = items
+        .iter()
+        .find(|(_, caption)| caption == variant)
+        .unwrap_or_else(|| panic!("the menu offers {variant}, got {items:?}"));
+    choose(app, *row);
+    settle(app);
+    stance_rows(app)
+}
+
+fn stance_rows(app: &mut App) -> Vec<String> {
+    let mut rows = app
+        .world_mut()
+        .query::<&jackdaw::inspector::InspectorFieldRow>();
+    let mut paths: Vec<String> = rows
+        .iter(app.world())
+        .filter(|row| row.type_path == STANCE)
+        .map(|row| row.field_path.clone())
+        .collect();
+    // The app under test shows the entity in two inspectors.
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The value the stance is held at, when it is on `Hold`.
+fn held_at(app: &App, group: Entity) -> Option<BsnValue> {
+    match authored(app, group, STANCE, "")? {
+        BsnValue::TupleStruct(hold) if hold.type_path == format!("{STANCE}::Hold") => {
+            hold.values.first().cloned()
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn an_enum_component_changes_variant_from_its_card() {
+    let (mut app, _tmp, scene, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    pick_stance(&mut app, "Rest");
+    assert_eq!(
+        authored(&app, group, STANCE, ""),
+        Some(BsnValue::Type(format!("{STANCE}::Rest")))
+    );
+
+    save_and_reopen(&mut app, &scene);
+    let group = select_the_group(&mut app);
+    pick_stance(&mut app, "Guard");
+    assert_eq!(
+        authored(&app, group, STANCE, ""),
+        Some(BsnValue::Type(format!("{STANCE}::Guard")))
+    );
+}
+
+#[test]
+fn an_enum_component_edits_the_value_its_variant_carries() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    let added = authored(&app, group, STANCE, "");
+    assert_eq!(pick_stance(&mut app, "Hold"), [".Hold[0]"]);
+    set_field(&mut app, group, STANCE, ".Hold[0]", "2.5");
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(2.5)));
+
+    call(&mut app, "history.undo", &[]);
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(0.0)));
+    call(&mut app, "history.undo", &[]);
+    assert_eq!(authored(&app, group, STANCE, ""), added);
+    assert!(stance_rows(&mut app).is_empty(), "the card follows");
+}
+
+#[test]
+fn an_enum_component_left_at_its_default_shows_the_value_that_carries() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let mut schema = schema_with_stances();
+    schema.components[0].default = Some(serde_json::json!({ STANCE: { "Hold": 1.5 } }));
+    app.world_mut()
+        .resource_mut::<jackdaw::project_types::ProjectTypes>()
+        .update(&schema, &default());
+    let group = select_the_group(&mut app);
+    app.world_mut()
+        .entity_mut(group)
+        .insert(jackdaw::inspector::InspectorDirty);
+    settle(&mut app);
+    assert_eq!(stance_rows(&mut app), [".Hold[0]"]);
+    toggle_stance_cards(&mut app, true);
+    set_field(&mut app, group, STANCE, ".Hold[0]", "2.5");
+    assert_eq!(held_at(&app, group), Some(BsnValue::Float(2.5)));
+    assert_stance_cards(&mut app, &format!("{STANCE}::Hold"), true);
+}
+
+/// Every stance card: its disclosure toggle, the card, and the type path it
+/// stands for.
+fn stance_cards(app: &mut App) -> Vec<(Entity, Entity, String)> {
+    let mut toggles = app.world_mut().query::<(Entity, &DisclosureSection)>();
+    let world = app.world();
+    toggles
+        .iter(world)
+        .filter_map(|(toggle, card)| {
+            let type_path = jackdaw::inspector::component_card_type_path(world, card.0)?;
+            let is_stance = type_path.starts_with(STANCE);
+            is_stance.then(|| (toggle, card.0, type_path.to_string()))
+        })
+        .collect()
+}
+
+/// Open or fold the stance cards with the toggle in their headers.
+fn toggle_stance_cards(app: &mut App, open: bool) {
+    for (toggle, ..) in stance_cards(app) {
+        app.world_mut().trigger(ValueChange {
+            source: toggle,
+            value: open,
+            is_final: true,
+        });
+    }
+    settle(app);
+}
+
+#[track_caller]
+fn assert_stance_cards(app: &mut App, type_path: &str, open: bool) {
+    let cards = stance_cards(app);
+    assert!(!cards.is_empty(), "a stance card stands");
+    for (_, card, shown) in cards {
+        assert_eq!(shown, type_path, "the variant the card stands for");
+        assert_eq!(panel_card_open(app.world(), card), Some(open), "{shown}");
+    }
+}
+
+#[test]
+fn an_enum_component_card_stays_as_it_was_left_when_its_variant_changes() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    assert_stance_cards(&mut app, STANCE, false);
+
+    toggle_stance_cards(&mut app, true);
+    pick_stance(&mut app, "Hold");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Hold"), true);
+    pick_stance(&mut app, "Rest");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Rest"), true);
+
+    // Folding the card on one variant holds on the others too.
+    toggle_stance_cards(&mut app, false);
+    set_field(&mut app, group, STANCE, "", "Guard");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Guard"), false);
+    for _ in 0..3 {
+        call(&mut app, "history.undo", &[]);
+    }
+    assert_stance_cards(&mut app, STANCE, false);
+
+    // The operator takes the name the card shows.
+    let name = PropertyValue::from("Stance::Hold".to_string());
+    call(&mut app, "inspector.card", &[("name", name)]);
+    assert_stance_cards(&mut app, STANCE, true);
 }

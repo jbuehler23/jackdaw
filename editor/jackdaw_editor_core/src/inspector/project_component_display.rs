@@ -12,15 +12,16 @@
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
 
-use jackdaw_bsn::{BsnStructData, BsnValue, SceneBsnAst};
+use jackdaw_bsn::{BsnStructData, BsnValue, SceneBsnAst, patch_type_path};
 use jackdaw_feathers::icons::{EditorFont, IconFont};
 use jackdaw_schema::{TypeKind, TypeSchema};
 use serde_json::Value;
 
+use crate::commands::FieldWritten;
 use crate::project_types::ProjectTypes;
 use crate::schema_values;
 
-use super::schema_fields::{SchemaFieldContext, spawn_schema_fields};
+use super::schema_fields::{SchemaFieldContext, spawn_enum_field, spawn_schema_fields};
 
 /// Render every field of a project component onto `body`. Values come from
 /// the authored document patch where present, otherwise from the schema
@@ -38,7 +39,10 @@ pub(crate) fn fill_project_component_fields(
     else {
         return;
     };
-    let value = project_component_json(world, node, &schema);
+    let value = match schema.kind {
+        TypeKind::Enum => project_enum_json(world, node, &schema),
+        _ => project_component_json(world, node, &schema),
+    };
     let registry = world.resource::<AppTypeRegistry>().clone();
     let server = world.get_resource::<AssetServer>().cloned();
     let editor_font = world.resource::<EditorFont>().0.clone();
@@ -60,9 +64,64 @@ pub(crate) fn fill_project_component_fields(
             editor_font: &editor_font,
             icon_font: &icon_font,
         };
-        spawn_schema_fields(&mut commands, body, &ctx, &schema, &value, "", 0);
+        if schema.kind == TypeKind::Enum {
+            spawn_enum_field(&mut commands, body, &ctx, "", &schema, &value, "", 0);
+        } else {
+            spawn_schema_fields(&mut commands, body, &ctx, &schema, &value, "", 0);
+        }
         state.apply(world);
     });
+}
+
+/// Rebuild the card of a project enum once a write leaves the document on
+/// another variant than the card stands for, so its rows are that variant's.
+pub(crate) fn follow_variant_write(
+    written: On<FieldWritten>,
+    ast: Res<SceneBsnAst>,
+    types: Res<ProjectTypes>,
+    inspectors: Query<&super::InspectorTarget>,
+    cards: Query<&super::ComponentDisplayTypePath>,
+    mut rebuild: ResMut<super::PendingInspectorRebuild>,
+) {
+    let is_enum = types
+        .component(&written.type_path)
+        .is_some_and(|schema| schema.kind == TypeKind::Enum);
+    if !is_enum || !inspectors.iter().any(|shown| shown.0 == written.entity) {
+        return;
+    }
+    let spelled = ast
+        .ast_for(written.entity)
+        .and_then(|node| ast.find_patch_by_type_path(node, &written.type_path))
+        .and_then(|patch| patch_type_path(ast.get_patch(patch)?));
+    if !cards.iter().any(|card| Some(card.0.as_str()) == spelled) {
+        rebuild.0 = Some(written.entity);
+    }
+}
+
+/// The variant a project enum component holds, as the JSON its rows read: the
+/// authored one, or the type's default when the document names only the type.
+pub(crate) fn project_enum_json(world: &World, node: Entity, schema: &TypeSchema) -> Value {
+    let authored = || {
+        let ast = world.get_resource::<SceneBsnAst>()?;
+        let value = jackdaw_bsn::get_bsn_field(ast, node, &schema.type_path, "")
+            .filter(|value| !matches!(value, BsnValue::Type(path) if *path == schema.type_path))?;
+        let types = world.get_resource::<ProjectTypes>()?;
+        schema_values::json_for_bsn(world, types, &schema.type_path, &value)
+    };
+    if let Some(value) = authored() {
+        return value;
+    }
+    let mut default = schema_values::type_default_json(schema).unwrap_or_default();
+    // The serializer writes a variant's only unnamed value bare; rows read a list.
+    for variant in &schema.variants {
+        if let [field] = variant.fields.as_slice()
+            && field.name == "0"
+            && let Some(held) = default.get_mut(&variant.name)
+        {
+            *held = Value::Array(vec![held.take()]);
+        }
+    }
+    default
 }
 
 /// The component's current value as JSON: what the document authors, and the

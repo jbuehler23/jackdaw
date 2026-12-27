@@ -2401,7 +2401,6 @@ pub(crate) fn json_field_edit(
         // field's authored value comes straight from the extracted schema type.
         drop(registry);
         return project_field_edit_to_bsn_value(world, entity, type_path, field_path, value)
-            .map(|new_value| (field_path.to_string(), new_value))
             .ok_or_else(|| refused(format!("`{field_path}` does not take {value}")));
     };
     if field_path.is_empty() {
@@ -2583,35 +2582,50 @@ fn authorable(
         .ok()
 }
 
-/// Convert a field edit on a project (schema-reported) component into the
-/// [`jackdaw_bsn::BsnValue`] to author, without an editor registration. The
-/// value is read as the field's schema type, so a type the editor does know --
-/// a colour, an asset path -- converts through its own registration, and a
+/// Convert a field edit on a project (schema-reported) component into the path
+/// and the [`jackdaw_bsn::BsnValue`] to author, without an editor registration.
+/// The value is read as the field's schema type, so a type the editor does know
+/// -- a colour, an asset path -- converts through its own registration, and a
 /// value the type does not take is refused rather than authored as its own
 /// JSON text.
 ///
 /// A path reaching past the field itself is merged into the field's current
 /// value, so `tint.Srgba.red` writes one channel of the colour the field
 /// already holds and the answer is still the whole field, which is what
-/// [`set_project_field`] authors.
+/// [`set_project_field`] authors. A path into the variant of an enum component
+/// merges the same way into the whole component, whose path is empty.
 fn project_field_edit_to_bsn_value(
     world: &World,
     entity: Entity,
     type_path: &str,
     field_path: &str,
     value: &serde_json::Value,
-) -> Option<jackdaw_bsn::BsnValue> {
+) -> Option<(String, jackdaw_bsn::BsnValue)> {
+    use crate::inspector::project_component_display::project_enum_json;
     use crate::schema_values::{self, Step};
 
     let types = world.get_resource::<crate::project_types::ProjectTypes>()?;
     let schema = types.component(type_path)?;
     let steps = schema_values::parse_path(field_path);
     let Some(Step::Field(name)) = steps.first() else {
-        return schema_values::bsn_for_json(world, types, type_path, value);
+        let whole = schema_values::bsn_for_json(world, types, type_path, value)?;
+        return Some((String::new(), whole));
     };
+    if schema.kind == jackdaw_schema::TypeKind::Enum {
+        let ast = world.get_resource::<jackdaw_bsn::SceneBsnAst>()?;
+        let mut held = project_enum_json(world, ast.ast_for(entity)?, schema);
+        // Only the variant the component is on has fields to edit.
+        held.get(name)?;
+        if !schema_values::json_set(&mut held, &steps, value.clone()) {
+            return None;
+        }
+        let whole = schema_values::bsn_for_json(world, types, type_path, &held)?;
+        return Some((String::new(), whole));
+    }
     let field = schema.fields.iter().find(|f| &f.name == name)?;
     if steps.len() == 1 {
-        return schema_values::bsn_for_json(world, types, &field.type_path, value);
+        let whole = schema_values::bsn_for_json(world, types, &field.type_path, value)?;
+        return Some((field_path.to_string(), whole));
     }
 
     let mut held = authored_project_field_json(world, entity, types, schema, field)?;
@@ -2619,7 +2633,8 @@ fn project_field_edit_to_bsn_value(
         warn!("`{field_path}` does not reach into the value `{type_path}` holds");
         return None;
     }
-    schema_values::bsn_for_json(world, types, &field.type_path, &held)
+    let whole = schema_values::bsn_for_json(world, types, &field.type_path, &held)?;
+    Some((field_path.to_string(), whole))
 }
 
 /// One field of a project component as JSON: what the document authors for it,
