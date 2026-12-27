@@ -7,11 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::ui_widgets::ListItem;
+use bevy::ui_widgets::{ListItem, ValueChange};
 use jackdaw::selection::Selection;
 use jackdaw_api::prelude::*;
 use jackdaw_api_internal::operator::{CallOperatorSettings, ExecutionContext};
 use jackdaw_bsn::BsnValue;
+use jackdaw_feathers::panel_card::{DisclosureSection, panel_card_open};
 use jackdaw_scene_types::PropertyValue;
 
 use crate::util;
@@ -934,6 +935,72 @@ fn an_enum_component_left_at_its_default_shows_the_value_that_carries() {
         .insert(jackdaw::inspector::InspectorDirty);
     settle(&mut app);
     assert_eq!(stance_rows(&mut app), [".Hold[0]"]);
+    toggle_stance_cards(&mut app, true);
     set_field(&mut app, group, STANCE, ".Hold[0]", "2.5");
     assert_eq!(held_at(&app, group), Some(BsnValue::Float(2.5)));
+    assert_stance_cards(&mut app, &format!("{STANCE}::Hold"), true);
+}
+
+/// Every stance card: its disclosure toggle, the card, and the type path it
+/// stands for.
+fn stance_cards(app: &mut App) -> Vec<(Entity, Entity, String)> {
+    let mut toggles = app.world_mut().query::<(Entity, &DisclosureSection)>();
+    let world = app.world();
+    toggles
+        .iter(world)
+        .filter_map(|(toggle, card)| {
+            let type_path = jackdaw::inspector::component_card_type_path(world, card.0)?;
+            let is_stance = type_path.starts_with(STANCE);
+            is_stance.then(|| (toggle, card.0, type_path.to_string()))
+        })
+        .collect()
+}
+
+/// Open or fold the stance cards with the toggle in their headers.
+fn toggle_stance_cards(app: &mut App, open: bool) {
+    for (toggle, ..) in stance_cards(app) {
+        app.world_mut().trigger(ValueChange {
+            source: toggle,
+            value: open,
+            is_final: true,
+        });
+    }
+    settle(app);
+}
+
+#[track_caller]
+fn assert_stance_cards(app: &mut App, type_path: &str, open: bool) {
+    let cards = stance_cards(app);
+    assert!(!cards.is_empty(), "a stance card stands");
+    for (_, card, shown) in cards {
+        assert_eq!(shown, type_path, "the variant the card stands for");
+        assert_eq!(panel_card_open(app.world(), card), Some(open), "{shown}");
+    }
+}
+
+#[test]
+fn an_enum_component_card_stays_as_it_was_left_when_its_variant_changes() {
+    let (mut app, _tmp, _, _) = app_with_stances();
+    let group = select_the_group(&mut app);
+    assert_stance_cards(&mut app, STANCE, false);
+
+    toggle_stance_cards(&mut app, true);
+    pick_stance(&mut app, "Hold");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Hold"), true);
+    pick_stance(&mut app, "Rest");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Rest"), true);
+
+    // Folding the card on one variant holds on the others too.
+    toggle_stance_cards(&mut app, false);
+    set_field(&mut app, group, STANCE, "", "Guard");
+    assert_stance_cards(&mut app, &format!("{STANCE}::Guard"), false);
+    for _ in 0..3 {
+        call(&mut app, "history.undo", &[]);
+    }
+    assert_stance_cards(&mut app, STANCE, false);
+
+    // The operator takes the name the card shows.
+    let name = PropertyValue::from("Stance::Hold".to_string());
+    call(&mut app, "inspector.card", &[("name", name)]);
+    assert_stance_cards(&mut app, STANCE, true);
 }

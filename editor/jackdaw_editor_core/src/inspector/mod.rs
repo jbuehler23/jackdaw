@@ -81,14 +81,24 @@ pub struct InspectorFieldDecorationSystems;
 pub struct InspectorSyncSystems;
 
 /// Remembers each inspector card's collapsed state across rebuilds, keyed by
-/// the card's display name. A name not present defaults to collapsed.
+/// the card's display name. A name not present defaults to collapsed. The
+/// variants of an enum (`Stance::Hold`) share the state of the enum (`Stance`),
+/// so its card does not fold when it moves to another variant.
 #[derive(Resource, Default)]
 pub struct InspectorCollapseState(pub(crate) std::collections::HashMap<String, bool>);
 
 impl InspectorCollapseState {
     /// Collapsed state for `name`; unknown names default to collapsed (true).
     pub(crate) fn collapsed(&self, name: &str) -> bool {
-        self.0.get(name).copied().unwrap_or(true)
+        self.0.get(Self::key(name)).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn set(&mut self, name: &str, collapsed: bool) {
+        self.0.insert(Self::key(name).to_string(), collapsed);
+    }
+
+    fn key(name: &str) -> &str {
+        name.split("::").next().unwrap_or(name)
     }
 }
 
@@ -270,7 +280,7 @@ fn persist_inspector_collapse(
     mut state: ResMut<InspectorCollapseState>,
 ) {
     if let Ok(name) = names.get(toggled.entity) {
-        state.0.insert(name.0.clone(), !toggled.open);
+        state.set(&name.0, !toggled.open);
     }
 }
 
