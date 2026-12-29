@@ -582,7 +582,7 @@ impl EntityTemplate {
         match self {
             Self::Empty => "Empty Entity",
             Self::Cube => "Cube",
-            Self::Sphere => "Sphere",
+            Self::Sphere => "Icosphere",
             Self::PointLight => "Point Light",
             Self::DirectionalLight => "Directional Light",
             Self::SpotLight => "Spot Light",
@@ -653,7 +653,7 @@ pub fn create_entity(
         EntityTemplate::Sphere => {
             let id = commands
                 .spawn((
-                    Name::new("Sphere"),
+                    Name::new("Icosphere"),
                     crate::brush::Brush::sphere(0.5),
                     Transform::default(),
                     Visibility::default(),
@@ -2984,7 +2984,7 @@ pub(crate) fn entity_add_cube(params: In<OperatorParameters>, world: &mut World)
 
 #[operator(
     id = "entity.add.sphere",
-    label = "Sphere",
+    label = "Icosphere",
     description = "Add a sphere brush, optionally sized, placed, materialled, named and parented.",
     allows_undo = false,
     params(
@@ -3018,7 +3018,10 @@ pub(crate) fn entity_add_cube(params: In<OperatorParameters>, world: &mut World)
             doc = "Palette name or material file path for every face. Defaults to the last used."
         ),
         parent(Entity, doc = "Node that adopts it. Defaults to top level."),
-        name(String, doc = "Name for the new node. Defaults to \"Sphere\"."),
+        name(
+            String,
+            doc = "Name for the new node. Defaults to \"Icosphere\", or \"Sphere\" for a uv sphere."
+        ),
     )
 )]
 pub(crate) fn entity_add_sphere(

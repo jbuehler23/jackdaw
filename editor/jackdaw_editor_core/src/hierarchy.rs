@@ -2226,7 +2226,7 @@ pub(crate) fn hierarchy_open_context_menu(
             "Save Scene as Prefab...".into(),
         ),
         ("hierarchy.add_cube".into(), "Add Child Cube".into()),
-        ("hierarchy.add_sphere".into(), "Add Child Sphere".into()),
+        ("hierarchy.add_sphere".into(), "Add Child Icosphere".into()),
         ("hierarchy.add_light".into(), "Add Child Light".into()),
         ("hierarchy.add_empty".into(), "Add Child Empty".into()),
     ];

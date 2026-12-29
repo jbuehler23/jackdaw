@@ -10,7 +10,7 @@ files.
 
 ### Quick add
 
-Outliner panel, click **Add Entity** and pick `Cube` or `Sphere`.
+Outliner panel, click **Add Entity** and pick `Cube` or `Icosphere`.
 You get a unit primitive at the origin, selected and ready
 to move. This is the fastest path when you just need a
 block.

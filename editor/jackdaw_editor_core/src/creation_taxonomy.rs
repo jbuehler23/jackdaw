@@ -196,7 +196,7 @@ fn builtin(taxonomy: &mut CreationTaxonomy) {
             op_action::<EntityAddAnimationPlayerOp>(),
         ),
         entry("geometry", "Cube", op_action::<EntityAddCubeOp>()),
-        entry("geometry", "Sphere", op_action::<EntityAddSphereOp>()),
+        entry("geometry", "Icosphere", op_action::<EntityAddSphereOp>()),
         entry("geometry", "Plane", op_action::<EntityAddPlaneOp>()),
         entry("geometry", "Cylinder", op_action::<EntityAddCylinderOp>()),
         entry("geometry", "Wedge", op_action::<EntityAddWedgeOp>()),
