@@ -1944,7 +1944,7 @@ fn a_call_reports_only_the_entities_it_spawned_itself() {
         .expect("a live entity id");
     assert_eq!(
         app.world().get::<Name>(entity).map(Name::as_str),
-        Some("Sphere"),
+        Some("Icosphere"),
         "a call was handed an entity another one spawned"
     );
 }

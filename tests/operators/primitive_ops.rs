@@ -589,3 +589,22 @@ fn a_refused_call_leaves_the_selection_alone() {
         Some(house)
     );
 }
+
+#[test]
+fn a_new_sphere_is_named_for_the_shape_it_gets() {
+    let mut app = scene_app();
+    for (params, expected) in [
+        (json!({}), "Icosphere"),
+        (json!({ "kind": "ico", "subdivisions": 1 }), "Icosphere"),
+        (json!({ "kind": "uv" }), "Sphere"),
+        (json!({ "segments": 12 }), "Sphere"),
+        (json!({ "name": "Boulder" }), "Boulder"),
+    ] {
+        let sphere = created(&mut app, "entity.add.sphere", params.clone());
+        assert_eq!(
+            app.world().get::<Name>(sphere).map(Name::as_str),
+            Some(expected),
+            "{params}"
+        );
+    }
+}

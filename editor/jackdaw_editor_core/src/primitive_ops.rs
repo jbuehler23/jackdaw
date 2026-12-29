@@ -314,7 +314,11 @@ impl PrimitiveRequest {
             }
         }
 
-        let placement = Placement::read(world, params)?;
+        let mut placement = Placement::read(world, params)?;
+        // The template is named for its default icosphere.
+        if shape.uv && placement.name.is_none() {
+            placement.name = Some("Sphere".to_owned());
+        }
 
         Ok(Self {
             template,
@@ -322,6 +326,16 @@ impl PrimitiveRequest {
             size,
             placement,
         })
+    }
+
+    /// What the undo history calls the addition.
+    fn history_label(&self) -> String {
+        let kind = if self.shape.uv {
+            "Sphere"
+        } else {
+            self.template.label()
+        };
+        format!("Add {kind}")
     }
 
     /// The brush to put in place of the template's, or `None` when the call
@@ -406,7 +420,7 @@ pub(crate) fn add_primitive(
             return OperatorResult::Cancelled;
         }
     };
-    let label = format!("Add {}", template.label());
+    let label = request.history_label();
     let parent = request.placement.parent;
     add_as_one_entry(world, label, parent, move |world, parent| {
         let brush = request.brush(world);
